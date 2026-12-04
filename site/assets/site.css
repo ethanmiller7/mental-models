@@ -126,6 +126,10 @@ tbody tr:last-child td { border-bottom: 0; }
 th { color: var(--dim); font-weight: 650; white-space: nowrap; }
 .choice-table th:not(:first-child), .choice-table td:not(:first-child) { text-align: right; }
 .choice-table td:nth-child(2), .choice-table td:nth-child(3), .choice-table td:nth-child(4) { white-space: nowrap; }
+.prop-choice-table tbody + tbody { border-top: 1px solid var(--stroke-subtle); }
+.prop-choice-table .prop-player { min-width: 145px; vertical-align: top; white-space: normal; }
+.prop-player-name { display: block; margin-bottom: 3px; color: var(--text); font-weight: 700; }
+.prop-choice-table .prop-side { padding-left: 9px; text-align: left; }
 .contract { font-weight: 660; }
 .contract-market-link { color: var(--purple-bright); font-size: .73rem; display: inline-block; margin-top: 3px; }
 .contract-market-link:hover { text-decoration: underline; }

@@ -34,13 +34,6 @@ function displayedScore(projection) {
   return {away: away / 10, home: (total - away) / 10, total: total / 10};
 }
 
-function selectionName(market, side) {
-  if (marketCategory(market) === "Player Props" && /^(yes|no)$/i.test(side?.label)) {
-    return `${market.label} · ${side.label}`;
-  }
-  return side?.label || side?.contract || market.label || market.family || DASH;
-}
-
 export function gameCard(game, now) {
   const frozen = freezeView(game, now);
   const projection = frozen.eligible ? game.projection : {};
@@ -58,8 +51,8 @@ export function gameCard(game, now) {
       ${best ? badge(best.tier, best.edge) : ""}
     </div>
     <div class="game-grid">
-      <span class="column-label">Team</span><span class="column-label">Model<br>Win %</span>
-      <span class="column-label">Polymarket<br>Win %</span><span class="column-label">Projected<br>Score</span>
+      <span class="column-label">Team</span><span class="column-label" title="How often the team wins in the simulations">Model<br>Win %</span>
+      <span class="column-label">Polymarket<br>Win %</span><span class="column-label" title="Average points scored across the simulations">Projected<br>Score</span>
       ${teamLabel(game.away, "Away")}${displayNumber(pct(modelAway), "model")}
       ${displayNumber(pct(winnerSide(markets, game.away, "away")?.face), "market")}${displayNumber(decimal(score?.away))}
       ${teamLabel(game.home, "Home")}${displayNumber(pct(modelHome), "model")}
@@ -80,14 +73,21 @@ const gameTabs = (hasProps) => [
   ["visuals", "Interactive Visuals"], ["nuggets", "Broadcast Nuggets"], ["injuries", "Injuries"],
 ];
 
+const choiceHeadings = `<th scope="col">Face Model %</th><th scope="col">Face Polymarket %</th>
+  <th scope="col">Face Edge %</th><th scope="col">Tier</th>`;
+
+function choiceCells(side) {
+  return `<td>${pct(side.model)}</td><td>${pct(side.face)}</td>
+    <td class="choice-edge ${edgeClass(side.edge)}">${edgeLabel(side.edge)}</td>
+    <td>${badge(side.tier, side.edge) || DASH}</td>`;
+}
+
 function choiceTable(rows) {
   return `<div class="scroll-table"><table class="choice-table">
-    <thead><tr><th scope="col">Selection</th><th scope="col">Face Model %</th><th scope="col">Face Polymarket %</th>
-    <th scope="col">Face Edge %</th><th scope="col">Tier</th></tr></thead>
+    <thead><tr><th scope="col">Selection</th>${choiceHeadings}</tr></thead>
     <tbody>${rows.map(({market, side, link}) => `<tr>
-      <td><span class="contract">${safe(selectionName(market, side))}</span>${link ? marketLink(market) : ""}</td>
-      <td>${pct(side.model)}</td><td>${pct(side.face)}</td><td class="choice-edge ${edgeClass(side.edge)}">${edgeLabel(side.edge)}</td>
-      <td>${badge(side.tier, side.edge) || DASH}</td>
+      <td><span class="contract">${safe(side.label || side.contract || market.label || market.family || DASH)}</span>${link ? marketLink(market) : ""}</td>
+      ${choiceCells(side)}
     </tr>`).join("")}</tbody>
   </table></div>`;
 }
@@ -103,7 +103,8 @@ function rulesFor(markets) {
     const words = typeof raw === "string" ? raw : "";
     const id = market.id ? `<span>Market ID ${safe(market.id)}</span>` : "";
     if (!words && !id) return "";
-    return `<details class="contract-rules"><summary>${safe(market.label ?? market.family)} contract terms</summary>
+    const label = [propPlayer(market), market.label ?? market.family].filter(Boolean).join(" · ");
+    return `<details class="contract-rules"><summary>${safe(label)} contract terms</summary>
       ${id}${words ? `<p>${safe(words)}</p>` : ""}</details>`;
   }).join("");
 }
@@ -122,20 +123,45 @@ function linesTab(markets, projection) {
   </section>`).join("");
 }
 
+function propChoiceTable(lines) {
+  return `<div class="scroll-table"><table class="choice-table prop-choice-table">
+    <thead><tr><th scope="col">Player and line</th><th scope="col" class="prop-side">Selection</th>${choiceHeadings}</tr></thead>
+    ${lines.map(({player, market}) => `<tbody>${market.sides.map((side, i) => `<tr>
+      ${i === 0 ? `<th scope="rowgroup" rowspan="${market.sides.length}" class="prop-player">
+        <span class="prop-player-name">${safe(player)}</span>
+        ${safe(market.label || market.family || DASH)}${marketLink(market)}</th>` : ""}
+      <td class="prop-side">${safe(side.label || side.contract || DASH)}</td>${choiceCells(side)}
+    </tr>`).join("")}</tbody>`).join("")}
+  </table></div>`;
+}
+
 function propsTab(markets) {
-  const players = new Map();
+  const props = new Map();
   for (const market of markets) {
-    const name = propPlayer(market);
-    if (!name || !market.sides?.length || market.main === false) continue;
-    if (!players.has(name)) players.set(name, []);
-    players.get(name).push(market);
+    const player = propPlayer(market);
+    const family = market.family || market.stat;
+    if (!player || !family || !market.sides?.length || market.main === false) continue;
+    if (!props.has(family)) {
+      const label = market.label?.replace(/^(?:Over\s+\d+(?:\.\d+)?|\d+(?:\.\d+)?\+)\s+/i, "");
+      props.set(family, {label: label || family.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), lines: []});
+    }
+    const primary = market.sides.find((side) => ["yes", "over"].includes(side.key)) ?? market.sides[0];
+    const line = valueOf(market.line, market.threshold) ?? -Infinity;
+    const probability = valueOf(primary.model) ?? -Infinity;
+    props.get(family).lines.push({player, market, line, probability});
   }
-  if (!players.size) return empty("Player props unavailable", "Polymarket US has no verified player props for this matchup yet.");
-  return Array.from(players).sort(([a], [b]) => a.localeCompare(b)).map(([player, picked]) =>
-    `<section class="panel"><div class="section-title"><h2>${safe(player)}</h2></div>
-      ${choiceTable(picked.flatMap((market) => market.sides.map((side, i) => ({market, side, link: i === 0}))))}
-      ${rulesFor(picked)}
-    </section>`).join("");
+  if (!props.size) return empty("Player props unavailable", "Polymarket US has no verified player props for this matchup yet.");
+  return Array.from(props.values()).sort((a, b) => a.label.localeCompare(b.label)).map(({label, lines}) => {
+    lines.sort((a, b) => {
+      if (a.line !== b.line) return b.line - a.line;
+      if (a.probability !== b.probability) return b.probability - a.probability;
+      return a.player.localeCompare(b.player);
+    });
+    return `<section class="panel"><div class="section-title"><h2>${safe(label)}</h2></div>
+      ${propChoiceTable(lines)}
+      ${rulesFor(lines.map(({market}) => market))}
+    </section>`;
+  }).join("");
 }
 
 function sourceLink(source, label = "Source") {
