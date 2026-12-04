@@ -93,6 +93,8 @@ h3 { font-size: 1rem; font-weight: 690; }
 .game-number { text-align: center; font-size: .86rem; font-weight: 650; }
 .game-number.model { color: #e7d6fa; }
 .game-number.market { color: var(--muted); }
+.score-win-note { color: var(--muted); font-size: .72rem; line-height: 1.45; margin: 0 17px 13px; }
+.score-win-note strong { color: #e7d6fa; }
 .card-foot { border-top: 1px solid var(--stroke-subtle); padding: 12px 17px; }
 .card-foot-group { display: flex; gap: 16px; align-items: center; }
 .card-foot strong { color: #eee9f6; margin-left: 3px; white-space: nowrap; }
@@ -126,10 +128,20 @@ tbody tr:last-child td { border-bottom: 0; }
 th { color: var(--dim); font-weight: 650; white-space: nowrap; }
 .choice-table th:not(:first-child), .choice-table td:not(:first-child) { text-align: right; }
 .choice-table td:nth-child(2), .choice-table td:nth-child(3), .choice-table td:nth-child(4) { white-space: nowrap; }
-.prop-choice-table tbody + tbody { border-top: 1px solid var(--stroke-subtle); }
-.prop-choice-table .prop-player { min-width: 145px; vertical-align: top; white-space: normal; }
+.prop-nav { justify-self: start; }
+.prop-nav .view-link span { margin-left: 4px; color: var(--dim); font-variant-numeric: tabular-nums; }
+.prop-choice-table .prop-player { width: 55%; vertical-align: top; white-space: normal; }
+.prop-choice-table tr:last-child .prop-player { border-bottom: 0; }
+.prop-choice-table td { vertical-align: top; }
 .prop-player-name { display: block; margin-bottom: 3px; color: var(--text); font-weight: 700; }
-.prop-choice-table .prop-side { padding-left: 9px; text-align: left; }
+.prop-pick { display: block; color: #efdcff; }
+.prop-player .badge, .prop-pass { margin-top: 5px; }
+.prop-pass { display: block; color: var(--dim); font-size: .73rem; }
+.prop-contract summary { position: relative; width: fit-content; padding-right: 14px; list-style: none; cursor: pointer; }
+.prop-contract summary::-webkit-details-marker { display: none; }
+.prop-contract summary::after { position: absolute; top: 0; right: 0; color: var(--purple-bright); content: "▸"; }
+.prop-contract[open] summary::after { content: "▾"; }
+.prop-contract .contract-rules { overflow-wrap: anywhere; font-weight: 400; }
 .contract { font-weight: 660; }
 .contract-market-link { color: var(--purple-bright); font-size: .73rem; display: inline-block; margin-top: 3px; }
 .contract-market-link:hover { text-decoration: underline; }
@@ -216,6 +228,11 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
   .detail-versus .team-name { font-size: .9rem; }
   .detail-time, .card-clock, .freeze-state { font-size: .7rem; }
   .panel { padding: 12px; }
+  .prop-choice-table .prop-player { width: 36%; }
+  .prop-choice-table th, .prop-choice-table td { padding-right: 4px; padding-left: 4px; }
+  .prop-choice-table th { font-size: .72rem; white-space: normal; }
+  .prop-choice-table td { font-size: .76rem; }
+  .prop-player .badge { white-space: normal; }
   .kpi { padding: 8px; }
   .kpi strong { font-size: 1rem; }
   .kpi span { font-size: .68rem; }

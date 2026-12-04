@@ -28,8 +28,8 @@ The slate shows games for the current Central Time date. Results includes the fr
 
 - The site displays projected scores and winner probabilities alongside Polymarket US main lines.
 - The projected total is the mean combined score across simulations. The Over and Under probabilities come from each simulated score compared with the Polymarket line.
-- NFL and NBA props use verified Polymarket US contracts. The site displays one eligible rung per player and stat family. College sports use game lines.
-- Face edge is the displayed model probability minus the displayed Polymarket probability. Paper results use the settlement value of the contract, including fractional payouts where supported.
+- NFL and NBA props use verified Polymarket US contracts. Each player and stat shows one main line and one side, selected by edge among the qualifying sides. Stay Away holds props with no side that qualifies. College sports use game lines.
+- Edge is the displayed model probability minus the displayed Polymarket probability. Paper results use the settlement value of the contract, including fractional payouts where supported.
 - Coverage varies by sport, game, and market. Incomplete official settlement evidence can leave a grade pending until the source appears.
 - Broadcast Nuggets queries historical evidence separately from the modeling inputs.
 

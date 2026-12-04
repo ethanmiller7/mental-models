@@ -177,7 +177,7 @@ function tableHtml(rows, filters, loading, remaining = 0, archiveError = false) 
   </tr>`).join("");
   return `<div class="scroll-table"><table>
     <thead><tr><th scope="col">Date</th><th scope="col">Sport</th><th scope="col">Matchup</th><th scope="col">Exact contract</th>
-      <th scope="col">Frozen Model %</th><th scope="col">Frozen Poly %</th><th scope="col">Face Edge %</th>
+      <th scope="col">Frozen Model %</th><th scope="col">Frozen Polymarket %</th><th scope="col" title="Model % minus Polymarket %">Edge</th>
       <th scope="col">Tier</th><th scope="col">Final score or stat</th><th scope="col">Grade</th></tr></thead>
     <tbody>${body}</tbody>
   </table></div>${foot}`;
