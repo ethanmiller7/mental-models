@@ -1,0 +1,402 @@
+"""Point-in-time collection, projection, freezing, and grading."""
+
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import timedelta
+import logging
+import os
+
+from pipeline.common import SPORTS, Http, day, instant, now, read_json, stamp, write_json
+from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
+from pipeline.ledger.metrics import fit_parameters, logistic, logit, tier
+from pipeline.ledger.settlement import grade_market
+from pipeline.models.joint_score import InsufficientHistory, forecast_game, prepare_ratings
+from pipeline.models.props import project_props
+from pipeline.models.ratings import identity
+from pipeline.nuggets.history import build_nuggets
+from pipeline.sources.polymarket import Polymarket
+
+LOG = logging.getLogger(__name__)
+PREGAME_WINDOW = timedelta(minutes=65)
+GRADE_BATCH = 40
+GRADE_RETRY = timedelta(minutes=20)
+
+
+def _source(label, operation, *args, **kwargs):
+    try:
+        return operation(*args, **kwargs)
+    except (RuntimeError, OSError, ValueError) as error:
+        LOG.warning("%s unavailable: %s", label, error)
+        return None
+
+
+def _parallel(items, operation, workers=6):
+    if not items:
+        return {}
+    with ThreadPoolExecutor(max_workers=min(workers, len(items))) as pool:
+        future = {pool.submit(operation, item): key for key, item in items.items()}
+        return {future[task]: task.result() for task in as_completed(future)}
+
+
+def _enriched_history(team_games, players, recent):
+    boxes = defaultdict(list)
+    for player in players or ():
+        if player.get("game_id"):
+            boxes[str(player["game_id"])].append(player)
+    games = {str(game["id"]): game for game in team_games or ()}
+    for game in recent:
+        games.setdefault(str(game["id"]), game)
+    return [{**game, "players": boxes.get(identifier) or game.get("players", [])}
+            for identifier, game in games.items()]
+
+
+def _injuries(conditions, tags):
+    output = []
+    for injury in conditions.get("injuries") or ():
+        keys = (identity(injury.get(field)) for field in ("id", "player_id", "name"))
+        applied = next((tags[key] for key in keys if key in tags), {})
+        probability = applied.get("play_probability", injury.get("play_probability"))
+        impact = applied.get("has_estimated_score_impact", False)
+        tag = None
+        if impact and probability is not None:
+            tag = "Factored into model" if probability in {0, 1} else "Uncertain — model blends scenarios"
+        output.append({**injury, "probability": probability, "factored": impact, "tag": tag})
+    return output
+
+
+def _prop_forecasts(market, side, forecast, calibration):
+    model = forecast.get("sides", {}).get(side["key"])
+    independent = forecast.get("independent_sides", {}).get(side["key"])
+    raw = side.get("face")
+    if model is None:
+        return {"raw": raw}
+    if raw is None:
+        return {"raw": None, "independent": independent, "blend": model}
+    parameters = calibration.get(market["family"], {})
+    primary = next((value for value in market["sides"] if value.get("long")), market["sides"][0])
+    recalibrated = logistic(parameters.get("market_intercept", 0) + parameters.get("market_slope", 1) * logit(primary["face"]))
+    default_blend = model
+    if "n" in parameters and independent is not None:
+        source = independent if side["key"] == primary["key"] else 1 - independent
+        primary_raw = primary["face"]
+        blended = logistic(logit(primary_raw) + parameters["alpha"] + parameters["beta"] * (logit(source) - logit(primary_raw)))
+        default_blend = blended if side["key"] == primary["key"] else 1 - blended
+    return {"raw": raw, "recalibrated": recalibrated if side["key"] == primary["key"] else 1 - recalibrated,
+            "independent": independent, "blend": default_blend}
+
+
+def _market_view(market, game_values, prop_values, calibration):
+    key = str(market["id"])
+    prop = market["category"] == "player_props"
+    props = prop_values.get(key, {}) if prop else {}
+    results = []
+    for side in sorted(market["sides"], key=lambda value: not bool(value.get("long"))):
+        values = (_prop_forecasts(market, side, props, calibration) if prop
+                  else game_values.get(key, {}).get(side["key"], {"raw": side.get("face")}))
+        model = values.get("blend")
+        face = side.get("face")
+        results.append({**side, "model": model, "edge": model - face if model is not None and face is not None else None,
+                        "tier": tier(model, face), "forecasts": values})
+    return {**market, "main": True, "sides": results, **({"prop_projection": {
+        name: props.get(name) for name in ("expected", "play_probability", "training_games", "reason")
+    }} if prop else {})}
+
+
+def _forecast_view(game, markets, conditions, history, calibration, captured, ratings):
+    forecast = forecast_game(game, history, markets, conditions, captured, calibration,
+                             ratings=ratings) if ratings is not None else None
+    displayed = {**game, "captured_at": stamp(captured), "injuries": _injuries(conditions, {}),
+                 "injury_coverage": conditions.get("injury_coverage"), "weather": conditions.get("weather"),
+                 "nuggets": build_nuggets(game, history, conditions, captured), "projection": None, "visuals": {}}
+    props, lines = {}, {}
+    if forecast:
+        props = project_props(game, markets, history, conditions, forecast["simulation"], as_of=captured)
+        lines = forecast["markets"]
+        displayed.update({"projection": {**forecast["projected"], **{
+            f"{key}_win": value for key, value in forecast["win"].items()
+        }}, "independent_projection": forecast["independent_projected"], "visuals": forecast["visuals"],
+            "training": {**{key: value for key, value in forecast["training"].items() if key != "injury_tags"},
+                         "as_of": stamp(ratings.context_as_of)},
+            "injuries": _injuries(conditions, forecast["training"].get("injury_tags", {}))})
+    displayed["markets"] = [_market_view(market, lines, props, calibration) for market in markets]
+    return displayed
+
+
+def _working_game(previous, game):
+    if previous.get("start") != game["start"]:
+        return game
+    return {**previous, **game}
+
+
+class Pipeline:
+    def __init__(self, state, *, sports=None, markets=None, clock=now):
+        self.state = state
+        self.clock = clock
+        self.journal = Journal(state)
+        self.slate_path = state / "working" / "slate.json"
+        self.retries_path = state / "working" / "settlement_retries.json"
+        self.calibration_path = state / "working" / "calibration.json"
+        client = Http()
+        if sports is None:
+            from pipeline.sources.sports import SportsSources
+
+            sports = SportsSources(client, state / "cache", {
+                "working_dir": state / "working", "cfbd_api_key": os.getenv("CFBD_API_KEY"),
+            })
+        self.sports = sports
+        self.markets = markets if markets is not None else Polymarket(client)
+
+    def _schedule(self, date, sports):
+        return _parallel({sport: sport for sport in sports}, lambda sport: _source(
+            f"{sport} schedule", self.sports.schedule, sport, date))
+
+    def _history(self, sport, date, tracked):
+        team_games = _source(f"{sport} game history", self.sports.history, sport, date)
+        players = (_source(f"{sport} player history", self.sports.player_history, sport, date)
+                   if sport in {"NBA", "NFL"} else [])
+        recent = [record for game in tracked if game["sport"] == sport
+                  and (record := self.journal.at("verified_finals", game)) is not None]
+        return _enriched_history(team_games, players, recent), self.clock()
+
+    def _quote(self, game, events, pre_cutoff):
+        frozen = self.journal.at("frozen", game) if not pre_cutoff else None
+        retained = [line["id"] for line in frozen["game"]["markets"]] if frozen else []
+        options = {"retain_ids": retained} if retained else {}
+        offered = (_source(f"{game_key(game)} Polymarket US lines", self.markets.markets_for_game, game, events, **options)
+                   if events is not None else None)
+        quote_at = self.clock()
+        conditions = (_source(f"{game_key(game)} conditions", self.sports.conditions, game) or {}) if pre_cutoff else {}
+        return offered, quote_at, conditions, self.clock()
+
+    def _quotes(self, entries):
+        event_sports = {game["sport"] for game, _ in entries.values()}
+        event_lists = _parallel({sport: sport for sport in event_sports}, lambda sport: _source(
+            f"{sport} Polymarket US events", self.markets.fetch_events, sport))
+        quote_jobs = {}
+        for key, (game, pre_cutoff) in entries.items():
+            quote_now = self.clock()
+            start = instant(game["start"])
+            if quote_now < start:
+                quote_jobs[key] = (game, event_lists[game["sport"]], pre_cutoff and quote_now <= start - FREEZE_LEAD)
+        return event_lists, _parallel(quote_jobs, lambda job: self._quote(*job))
+
+    def _save_slate(self, previous, games, date, testing, sources):
+        keep_from = date - timedelta(days=3)
+        retained = sorted((game for game in games.values() if day(game["start"]) >= keep_from),
+                          key=lambda game: (game["start"], game["sport"], game["id"]))
+        latest = {"games": retained, "date": str(date), "testing_started_at": testing, "sources": sources}
+        if {key: value for key, value in previous.items() if key != "generated_at"} != latest:
+            write_json(self.slate_path, {**latest, "generated_at": stamp(self.clock())})
+
+    def morning(self):
+        self.refresh(warm_history=True)
+
+    def refresh(self, *, active_only=False, warm_history=False, forecast_upcoming=True):
+        started = self.clock()
+        date = day(started)
+        previous = read_json(self.slate_path, {})
+        games = {game_key(game): game for game in previous.get("games", ())}
+        testing = dict(previous.get("testing_started_at", {}))
+        sources = {sport: dict(status) for sport, status in previous.get("sources", {}).items()}
+        fresh = previous.get("date") == str(date)
+        selected = SPORTS
+        if active_only and fresh:
+            selected = sorted({game["sport"] for game in games.values()
+                               if self._near_game(game, started)})
+            if not selected:
+                LOG.info("No games near the pregame or closing window")
+                return
+        schedules = self._schedule(date, selected)
+        for sport, schedule in schedules.items():
+            status = sources.setdefault(sport, {})
+            status["schedule"] = "available" if schedule is not None else "unavailable"
+            if schedule is None:
+                continue
+            incoming = {game_key(game): game for game in schedule}
+            for key, game in list(games.items()):
+                if (game["sport"] == sport and day(game["start"]) == date and game["status"] == "upcoming"
+                        and key not in incoming and not self.journal.at("frozen", game)):
+                    del games[key]
+            for key, game in incoming.items():
+                games[key] = _working_game(games.get(key, {}), game)
+
+        entries, forecast_sports = {}, set()
+        for key, game in games.items():
+            start = instant(game["start"])
+            ready = day(start) == date and (not active_only or self._near_game(game, started))
+            pre_cutoff = started <= start - FREEZE_LEAD
+            if started >= start - FREEZE_LEAD:
+                self._mark_boundaries(game, started)
+            if not ready or game["status"] != "upcoming" or started >= start or schedules.get(game["sport"]) is None:
+                continue
+            if not forecast_upcoming:
+                continue
+            entries[key] = (game, pre_cutoff)
+            if pre_cutoff:
+                forecast_sports.add(game["sport"])
+
+        history_sports = set(SPORTS) if warm_history else forecast_sports
+        recent = [game for game in games.values() if date - timedelta(days=3) <= day(game["start"]) <= date]
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            history_task = pool.submit(_parallel, {sport: sport for sport in history_sports},
+                                       lambda sport: self._history(sport, date, recent), 4)
+            event_lists, quotes = self._quotes(entries)
+            histories = history_task.result()
+        for sport, event_list in event_lists.items():
+            sources.setdefault(sport, {})["polymarket_us"] = "available" if event_list is not None else "unavailable"
+        for sport, (history, _) in histories.items():
+            sources.setdefault(sport, {})["historical_games"] = len(history)
+
+        candidate_inputs = {}
+        rating_groups = defaultdict(list)
+        for key, (offered, quote_at, conditions, conditions_at) in quotes.items():
+            game, _ = entries[key]
+            start = instant(game["start"])
+            if offered is not None:
+                self.journal.save_quote(game, offered, quote_at)
+            if game["sport"] not in histories or (offered is None and game.get("markets")):
+                continue
+            history, history_at = histories[game["sport"]]
+            captured = max(conditions_at, history_at)
+            if captured <= start - FREEZE_LEAD:
+                candidate_inputs[key] = (offered or [], conditions, captured)
+                rating_groups[game["sport"]].append((game, captured))
+
+        def fit(sport):
+            group = rating_groups[sport]
+            try:
+                return prepare_ratings([game for game, _ in group], histories[sport][0],
+                                       min(captured for _, captured in group))
+            except InsufficientHistory as error:
+                LOG.info("%s forecast unavailable: %s", sport, error)
+                return None
+
+        ratings = _parallel({sport: sport for sport in rating_groups}, fit, workers=3)
+
+        calibration = read_json(self.calibration_path, {})
+        updated_count = 0
+        # Record games with the nearest cutoff first. Each candidate carries the
+        # latest actual input time even when simulation finishes later.
+        for key in sorted(candidate_inputs, key=lambda key: entries[key][0]["start"]):
+            offered, conditions, captured = candidate_inputs[key]
+            game, _ = entries[key]
+            sport = game["sport"]
+            observed = {name: value for name, value in game.items()
+                        if name not in {"projection", "independent_projection", "visuals", "markets", "training",
+                                        "injuries", "weather", "injury_coverage", "nuggets", "freeze", "captured_at"}}
+            view = _forecast_view(observed, offered, conditions, histories[sport][0],
+                                  calibration.get(sport, {}), captured, ratings[sport])
+            games[key] = view
+            self.journal.save_candidate(game, view, captured)
+            if view["projection"] and any(side.get("face") is not None for market in offered for side in market["sides"]):
+                testing.setdefault(sport, stamp(captured))
+            updated_count += bool(view["projection"])
+            self._mark_boundaries(game, self.clock())
+        for game in games.values():
+            self._mark_boundaries(game, self.clock())
+        self.journal.trim_working(started)
+        self._save_slate(previous, games, date, testing, sources)
+        LOG.info("Refreshed %d upcoming projections from %d scheduled games", updated_count, len(games))
+
+    @staticmethod
+    def _near_game(game, when):
+        if game["status"] in {"canceled", "postponed"}:
+            return False
+        return -timedelta(minutes=30) <= instant(game["start"]) - when <= PREGAME_WINDOW
+
+    def _mark_boundaries(self, game, observed):
+        if instant(game["start"]) - FREEZE_LEAD <= observed and game["status"] not in {"canceled", "postponed"}:
+            self.journal.freeze(game, observed)
+        self.journal.close(game, observed)
+
+    def grade(self):
+        self.refresh(forecast_upcoming=False)
+        checked = self.clock()
+        slate = read_json(self.slate_path, {})
+        latest = {game_key(game): game for game in slate.get("games", ())}
+        retries = read_json(self.retries_path, {})
+        pending = []
+        for frozen in self.journal.scan("frozen"):
+            game = frozen["game"]
+            key = game_key(game)
+            if instant(game["start"]) + timedelta(hours=1) > checked and latest.get(key, {}).get("status") not in {
+                "final", "canceled", "postponed"
+            }:
+                continue
+            grades = self.journal.grades(game) or {}
+            settled = grades.get("markets", {})
+            game_complete = grades.get("verified_final") or grades.get("status") == "canceled"
+            if game_complete and all(str(row["id"]) in settled for row in game["markets"]):
+                retries.pop(key, None)
+                continue
+            retry = retries.get(key, {})
+            if "after" not in retry or instant(retry["after"]) <= checked:
+                pending.append((retry.get("after", game["start"]), key, latest.get(key, game), frozen, settled))
+        work = {key: (game, frozen, settled) for _, key, game, frozen, settled in sorted(pending)[:GRADE_BATCH]}
+        finished = _parallel(work, lambda job: self._grade_game(*job), workers=5)
+        counts = sum(value[0] for value in finished.values())
+        for key, (_, complete) in finished.items():
+            if complete:
+                retries.pop(key, None)
+            else:
+                attempt = retries.get(key, {}).get("count", 0) + 1
+                next_check = checked + GRADE_RETRY * min(48, 2 ** min(attempt - 1, 6))
+                retries[key] = {"count": attempt, "after": stamp(next_check)}
+        write_json(self.retries_path, retries)
+        LOG.info("Recorded %d contract grades across %d reviewed games", counts, len(work))
+
+    def _grade_game(self, latest, frozen, settled):
+        game = frozen["game"]
+        details = _source(f"{game_key(game)} official final", self.sports.details, latest)
+        if not details or details.get("status") not in {"final", "canceled", "postponed"}:
+            return 0, False
+        if any(str(details[side]["id"]) != str(game[side]["id"]) for side in ("away", "home")):
+            LOG.error("%s teams changed before settlement", game_key(game))
+            return 0, False
+        source_final = details.get("verified_final", False)
+        if source_final:
+            actual = {field: details["score"][field] for field in ("away", "home")}
+            final_observed = stamp(self.clock())
+            self.journal.record("grades", game, {"game_id": game["id"], "sport": game["sport"],
+                                "verified_final": True, "status": "final", "recorded_at": final_observed, "actual": actual,
+                                "source": details.get("details_source")})
+            training_keys = ("id", "sport", "start", "status", "away", "home", "score", "neutral", "conference_game",
+                             "venue", "season", "week", "season_type", "final_at", "players", "details_source")
+            training = {key: details[key] for key in training_keys if key in details}
+            self.journal.record("verified_finals", game, {**training, "observed_at": final_observed})
+        if details.get("status") == "final" and not source_final:
+            return 0, False
+
+        def settle(market):
+            outcome = grade_market(details, market, allow_verified_box=source_final)
+            if outcome is None and market.get("slug"):
+                official = _source(f"{market['id']} Polymarket US settlement", self.markets.fetch_settlement, market["slug"])
+                if official is not None:
+                    outcome = grade_market(details, market, official)
+            return outcome
+
+        unresolved = {str(market["id"]): market for market in game["markets"] if str(market["id"]) not in settled}
+        grades = _parallel(unresolved, settle, workers=4)
+        count = 0
+        for outcome in grades.values():
+            if outcome is not None:
+                self.journal.record_market_grade(game, outcome)
+                count += 1
+        complete = bool((source_final or details.get("status") == "canceled")
+                        and len(settled) + count == len(game["markets"]))
+        if complete and not source_final:
+            self.journal.record("grades", game, {"game_id": game["id"], "sport": game["sport"],
+                                "status": "canceled", "recorded_at": stamp(self.clock()), "actual": "Canceled",
+                                "source": details.get("details_source")})
+        return count, complete
+
+    def audit(self):
+        rows = []
+        for frozen in self.journal.scan("frozen"):
+            game = frozen["game"]
+            rows.extend(ledger_rows(frozen, self.journal.grades(game), self.journal.at("closing", game)))
+        old = read_json(self.calibration_path, {})
+        fitted = fit_parameters(rows, old)
+        write_json(self.calibration_path, fitted)
+        LOG.info("Audited %d frozen contract sides; fitted %d sport/family calibration groups",
+                 len(rows), sum(len(groups) for groups in fitted.values()))

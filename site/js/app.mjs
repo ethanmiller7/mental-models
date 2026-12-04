@@ -1,0 +1,304 @@
+import {
+  SPORTS, dateKey, dateLabel, freezeView, hasStarted, loadFeed, readRoute, routeLink, rowsForPendingGames,
+  scheduledForToday, sportName, testDay, timeLabel, validDate,
+} from "./data.mjs";
+import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
+import {resultsShell, updateResults} from "./results.mjs";
+
+const SLOT = 300_000;
+const STALE_AFTER = 35 * 60_000;
+const view = document.querySelector("#view");
+const sports = document.querySelector("#sports");
+const views = document.querySelector("#views");
+const testing = document.querySelector("#testing");
+const statusDot = document.querySelector("#status-dot");
+const feedStatus = document.querySelector("#feed-status");
+const heading = document.querySelector("#page-title");
+const dateLine = document.querySelector("#date-line");
+const announcement = document.querySelector("#announcement");
+const defaultFilters = () => ({search: "", category: "", tier: "", grade: "", page: 1});
+
+let route = readRoute(location.hash);
+let slate = null;
+let slateFailed = false;
+let fetching = false;
+let lastFetch = 0;
+let index = null;
+let indexFailed = false;
+let indexRequest = null;
+let renderedHtml = "";
+let renderedResults = null;
+let clockTimer;
+let searchTimer;
+
+const perSport = new Map(SPORTS.map(({id}) => [id, {
+  filters: defaultFilters(), chunks: new Map(), pending: new Set(), required: 1, error: false,
+}]));
+
+const chosenSport = () => SPORTS.find(({id}) => id === route.sport);
+const choices = () => slate?.games?.filter((game) => game.sport === route.sport) ?? [];
+const manifests = (sport) => index?.archives?.[sport] ?? [];
+
+function setStatus(now) {
+  const checked = slate?.generated_at;
+  if (slateFailed) {
+    feedStatus.textContent = slate ? "Update delayed" : "Schedule unavailable";
+    statusDot.dataset.state = "stale";
+    return;
+  }
+  if (!validDate(checked)) {
+    feedStatus.textContent = slate ? "Awaiting first update" : "Loading data";
+    statusDot.dataset.state = "";
+    return;
+  }
+  const delayed = now - new Date(checked).getTime() >= STALE_AFTER;
+  feedStatus.textContent = `${delayed ? "Last checked" : "Updated"} ${timeLabel(checked)}`;
+  statusDot.dataset.state = delayed ? "stale" : "fresh";
+  feedStatus.title = `${dateLabel(checked)} · ${timeLabel(checked)}`;
+}
+
+function renderNav() {
+  for (const link of sports.querySelectorAll("[data-sport]")) {
+    if (link.dataset.sport === route.sport) link.setAttribute("aria-current", "page");
+    else link.removeAttribute("aria-current");
+  }
+  views.innerHTML = [["today", "Today’s Games"], ["results", "Results"]].map(([id, label]) =>
+    `<a class="view-link" href="${routeLink(route.sport, id)}"${route.view === id ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+}
+
+function replaceView(html) {
+  if (!renderedResults && renderedHtml === html) return false;
+  renderedResults = null;
+  renderedHtml = html;
+  view.innerHTML = html;
+  return true;
+}
+
+function renderResults(now) {
+  const state = perSport.get(route.sport);
+  if (!renderedResults || renderedResults.sport !== route.sport || renderedResults.index !== index) {
+    const focus = view.contains(document.activeElement) ? document.activeElement : null;
+    const selected = focus?.type === "search" ? [focus.selectionStart, focus.selectionEnd] : null;
+    const drawerOpen = view.querySelector(".health-drawer")?.open;
+    view.innerHTML = resultsShell(index, route.sport, state.filters, chosenSport().props);
+    renderedHtml = "";
+    renderedResults = {sport: route.sport, index};
+    if (drawerOpen) view.querySelector(".health-drawer").open = true;
+    if (focus && Object.hasOwn(state.filters, focus.name)) {
+      const replacement = view.querySelector(`[name="${focus.name}"]`);
+      replacement?.focus({preventScroll: true});
+      if (selected && selected[0] !== null) replacement?.setSelectionRange(...selected);
+    }
+  }
+  const files = manifests(route.sport);
+  const loaded = files.filter((file) => state.chunks.get(file.path)?.version === file.version);
+  const archiveRows = loaded.flatMap((file) => state.chunks.get(file.path).rows)
+    .filter((row) => hasStarted({start: row.start, status: row.status}, now));
+  const seen = new Set(archiveRows.map((row) => String(row.game_id)));
+  const pending = rowsForPendingGames(choices(), now, seen);
+  const rows = [...archiveRows, ...pending].sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
+  updateResults(view, rows, index, route.sport, state.filters, {
+    loading: Boolean(indexRequest || state.pending.size),
+    remaining: files.length - loaded.length,
+    error: indexFailed || state.error,
+  });
+}
+
+function scheduleClock(now) {
+  clearTimeout(clockTimer);
+  let next = Math.floor(now / 30_000) * 30_000 + 30_000;
+  for (const game of choices()) {
+    const start = new Date(game.start).getTime();
+    const cutoff = validDate(game.freeze?.cutoff) ? new Date(game.freeze.cutoff).getTime() : start - 900_000;
+    if (start > now) next = Math.min(next, start);
+    if (cutoff > now) next = Math.min(next, cutoff);
+  }
+  clockTimer = setTimeout(render, Math.max(next - now + 25, 25));
+}
+
+function render() {
+  const now = Date.now();
+  setStatus(now);
+  const game = route.view === "game" ? choices().find((item) => String(item.id) === route.id) : null;
+  const title = route.view === "results" ? "Results" : route.view === "game" ? "Matchup" : "Today’s Games";
+  heading.textContent = title;
+  dateLine.textContent = route.view === "today" ? `${sportName(route.sport)} · ${dateLabel(now)}` : sportName(route.sport);
+  document.title = `${route.sport} ${title} | Mental Models`;
+  const testingDay = testDay(slate?.testing_started_at?.[route.sport], now);
+  testing.innerHTML = testingDay ? `<div class="testing" role="note">
+    <svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5"/><path d="M10 9v5m0-8v1" stroke="currentColor" stroke-width="1.5"/></svg>
+    <strong>TESTING MODE — TRACKING ONLY (Day ${testingDay} of 7 — Do Not Place Live Bets Yet)</strong></div>` : "";
+  view.setAttribute("aria-busy", String(!slate && !slateFailed && route.view !== "results"));
+
+  if (route.view === "results") {
+    renderResults(now);
+  } else if (!slate && !slateFailed) {
+    replaceView(empty("Loading today’s data"));
+  } else if (!slate) {
+    replaceView(`${empty("Schedule unavailable", "The latest schedule could not be loaded.")}
+      <p class="retry-box"><button type="button" class="control" data-action="retry-slate">Retry</button></p>`);
+  } else if (route.view === "game") {
+    if (!game) {
+      replaceView(`${empty("Matchup unavailable", "This matchup has moved off the current schedule.")}
+        <p class="retry-box"><a class="back-link" href="${routeLink(route.sport, "today")}">← Today’s Games</a></p>`);
+    } else {
+      const hub = gameHub(game, route, now, chosenSport().props);
+      if (replaceView(hub.html) && hub.tab === "visuals") bindChart(view, game, hub.markets);
+    }
+  } else {
+    const today = choices().filter((item) => scheduledForToday(item, now));
+    const checkedToday = validDate(slate.generated_at) && dateKey(slate.generated_at) === dateKey(now);
+    if (today.length) {
+      replaceView(`<div class="slate">${today.map((item) => gameCard(item, now)).join("")}</div>`);
+    } else if (slateFailed || !checkedToday || slate.sources?.[route.sport]?.schedule === "unavailable") {
+      replaceView(empty("Today’s schedule is awaiting an update", "Games will appear here after the next successful schedule check."));
+    } else {
+      replaceView(empty("No upcoming games today", "Open Results for games that already started."));
+    }
+  }
+  scheduleClock(now);
+}
+
+async function fetchSlate() {
+  if (fetching) return;
+  fetching = true;
+  lastFetch = Date.now();
+  try {
+    const next = await loadFeed("data/slate.json");
+    if (next.schema !== 1 || !Array.isArray(next.games)) throw new Error("Invalid schedule feed");
+    slate = next;
+    slateFailed = false;
+  } catch {
+    slateFailed = true;
+  } finally {
+    fetching = false;
+    render();
+  }
+}
+
+async function fetchIndex() {
+  if (indexRequest) return indexRequest;
+  indexRequest = (async () => {
+    try {
+      const data = await loadFeed("data/results.json");
+      if (data.schema !== 1 || !data.archives || !Array.isArray(data.summary)) throw new Error("Invalid results index");
+      if (!index || JSON.stringify(index) !== JSON.stringify(data)) index = data;
+      indexFailed = false;
+    } catch {
+      indexFailed = true;
+    } finally {
+      indexRequest = null;
+      if (route.view === "results") render();
+    }
+  })();
+  if (route.view === "results") render();
+  return indexRequest;
+}
+
+async function loadChunks(sport, retries = false) {
+  const state = perSport.get(sport);
+  if (retries) state.error = false;
+  if (state.error) return;
+  const targetCount = state.filters.search.trim() ? Infinity : state.required;
+  const files = manifests(sport).slice(0, targetCount);
+  const awaiting = files.filter((file) => !state.pending.has(file.path) && state.chunks.get(file.path)?.version !== file.version);
+
+  async function load(file) {
+    state.pending.add(file.path);
+    try {
+      const data = await loadFeed(file.path);
+      if (data.schema !== 1 || data.sport !== sport || !Array.isArray(data.games)) throw new Error("Invalid results archive");
+      const rows = data.games.flatMap(({rows, id, ...game}) => rows.map((row) => ({...game, ...row, sport, game_id: id})));
+      state.chunks.set(file.path, {rows, version: file.version});
+    } catch {
+      state.error = true;
+    } finally {
+      state.pending.delete(file.path);
+    }
+  }
+
+  for (let i = 0; i < awaiting.length && !state.error; i += 3) {
+    const batch = Promise.all(awaiting.slice(i, i + 3).filter((file) => !state.pending.has(file.path)).map(load));
+    if (route.sport === sport && route.view === "results") render();
+    await batch;
+  }
+  if (route.sport === sport && route.view === "results") render();
+}
+
+async function loadResults(sport, {refresh = false, retries = false} = {}) {
+  if (!index || refresh || indexFailed) await fetchIndex();
+  await loadChunks(sport, retries);
+}
+
+sports.innerHTML = SPORTS.map(({id, name, icon}) => `<a class="sport-link" data-sport="${id}" aria-label="${name}" href="${routeLink(id, "today")}">
+  <img class="sport-icon" src="${icon}" alt="" decoding="async" data-mark>${id}</a>`).join("");
+
+document.addEventListener("error", (event) => {
+  if (!(event.target instanceof HTMLImageElement) || !event.target.hasAttribute("data-mark")) return;
+  event.target.hidden = true;
+  if (event.target.nextElementSibling) event.target.nextElementSibling.hidden = false;
+}, true);
+
+function changeRoute() {
+  route = readRoute(location.hash);
+  clearTimeout(searchTimer);
+  renderNav();
+  render();
+  announcement.textContent = `${sportName(route.sport)} ${heading.textContent}`;
+  if (route.view === "results") void loadResults(route.sport);
+}
+
+window.addEventListener("hashchange", changeRoute);
+document.querySelector(".skip-link").addEventListener("click", (event) => {
+  event.preventDefault();
+  document.querySelector("#content").focus();
+});
+
+view.addEventListener("submit", (event) => {
+  if (event.target.id === "ledger-filters") event.preventDefault();
+});
+
+function changeFilter(event) {
+  if (route.view !== "results" || !event.target.closest("#ledger-filters")) return;
+  if ((event.type === "input") !== (event.target.name === "search")) return;
+  const data = perSport.get(route.sport);
+  if (!Object.hasOwn(data.filters, event.target.name)) return;
+  data.filters[event.target.name] = event.target.value;
+  data.filters.page = 1;
+  renderResults(Date.now());
+  if (event.target.name === "search") {
+    clearTimeout(searchTimer);
+    const sport = route.sport;
+    searchTimer = setTimeout(() => void loadResults(sport), 300);
+  }
+}
+
+view.addEventListener("input", changeFilter);
+view.addEventListener("change", changeFilter);
+view.addEventListener("click", (event) => {
+  const button = event.target.closest("button");
+  if (!button) return;
+  if (button.dataset.action === "retry-slate") void fetchSlate();
+  if (route.view !== "results") return;
+  const state = perSport.get(route.sport);
+  if (button.dataset.page) {
+    state.filters.page = Number(button.dataset.page);
+    renderResults(Date.now());
+  } else if (button.dataset.action === "older") {
+    if (!state.error && !indexFailed) state.required += 1;
+    void loadResults(route.sport, {retries: true});
+  }
+});
+
+function poll() {
+  if (document.hidden) return;
+  render();
+  if (Date.now() - lastFetch < SLOT) return;
+  void fetchSlate();
+  if (route.view === "results") void loadResults(route.sport, {refresh: true});
+}
+
+document.addEventListener("visibilitychange", poll);
+setInterval(poll, SLOT);
+changeRoute();
+void fetchSlate();

@@ -1,0 +1,420 @@
+"""Point-in-time historical game and player observations from published releases."""
+from __future__ import annotations
+
+from collections import defaultdict
+import csv
+from datetime import date, datetime, timedelta
+from functools import lru_cache
+import gzip
+import io
+import json
+import logging
+from pathlib import Path
+from zoneinfo import ZoneInfo
+
+from .cfbd import CollegeFootballData
+
+LOG = logging.getLogger(__name__)
+SDV = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download"
+NFLVERSE = "https://github.com/nflverse/nflverse-data/releases/download"
+NFL_GAMES = "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv"
+BASKETBALL_RELEASES = {
+    "NBA": ("nba", "nba"),
+    "CBB": ("mens_college_basketball", "mbb"),
+    "WCBB": ("womens_college_basketball", "wbb"),
+}
+# Franchise ID remains stable across present-day naming differences and relocations.
+NFL_TEAM_IDS = {
+    "ARI": "22", "ATL": "1", "BAL": "33", "BUF": "2", "CAR": "29", "CHI": "3", "CIN": "4",
+    "CLE": "5", "DAL": "6", "DEN": "7", "DET": "8", "GB": "9", "HOU": "34", "IND": "11",
+    "JAC": "30", "JAX": "30", "KC": "12", "LA": "14", "LAR": "14", "LAC": "24", "LV": "13",
+    "MIA": "15", "MIN": "16", "NE": "17", "NO": "18", "NYG": "19", "NYJ": "20", "OAK": "13",
+    "PHI": "21", "PIT": "23", "SD": "24", "SEA": "26", "SF": "25", "STL": "14",
+    "TB": "27", "TEN": "10", "WAS": "28", "WSH": "28",
+}
+NBA_PLAYER_KEYS = {
+    "minutes": "minutes", "points": "points", "rebounds": "rebounds", "assists": "assists",
+    "steals": "steals", "blocks": "blocks", "turnovers": "turnovers",
+    "three_point_field_goals_made": "threes", "three_point_field_goals_attempted": "threes_attempted",
+    "field_goals_made": "field_goals_made", "field_goals_attempted": "field_goals_attempted",
+    "free_throws_made": "free_throws_made", "free_throws_attempted": "free_throws_attempted",
+    "offensive_rebounds": "offensive_rebounds", "defensive_rebounds": "defensive_rebounds",
+    "plus_minus": "plus_minus",
+}
+NFL_PLAYER_KEYS = {
+    "attempts": "pass_attempts", "completions": "pass_completions",
+    "passing_yards": "passing_yards", "passing_tds": "passing_tds",
+    "passing_interceptions": "interceptions", "passing_epa": "passing_epa",
+    "carries": "rushing_attempts", "rushing_yards": "rushing_yards",
+    "rushing_tds": "rushing_tds", "receiving_yards": "receiving_yards",
+    "receptions": "receptions", "targets": "targets", "receiving_tds": "receiving_tds",
+    "special_teams_tds": "return_tds", "def_tds": "defensive_tds",
+    "fumbles_lost_total": "fumbles_lost", "fantasy_points_ppr": "fantasy_points_ppr",
+}
+TEAM_BASKETBALL_KEYS = {
+    "field_goals_made": "field_goals_made", "field_goals_attempted": "field_goals_attempted",
+    "free_throws_made": "free_throws_made", "free_throws_attempted": "free_throws_attempted",
+    "three_point_field_goals_made": "threes", "three_point_field_goals_attempted": "threes_attempted",
+    "offensive_rebounds": "offensive_rebounds", "defensive_rebounds": "defensive_rebounds",
+    "total_rebounds": "rebounds", "total_turnovers": "turnovers", "assists": "assists",
+    "blocks": "blocks", "steals": "steals", "sc_poss": "sc_poss",
+}
+
+
+def _numbers(row, fields):
+    from .sports import number
+
+    return {dest: value for src, dest in fields.items() if (value := number(row.get(src))) is not None}
+
+
+def _json_cache(path, refresh, loader):
+    try:
+        age = datetime.now().timestamp() - path.stat().st_mtime
+        if age < refresh:
+            return json.loads(path.read_text())
+    except (OSError, ValueError):
+        pass
+    try:
+        result = loader()
+    except (RuntimeError, OSError, ValueError) as exc:
+        LOG.warning("Historical refresh %s failed: %s", path.stem, exc)
+        try:
+            return json.loads(path.read_text())
+        except (OSError, ValueError):
+            return None
+    path.parent.mkdir(parents=True, exist_ok=True)
+    temporary = path.with_suffix(".tmp")
+    temporary.write_text(json.dumps(result, separators=(",", ":"), allow_nan=False))
+    temporary.replace(path)
+    return result
+
+
+class Historical:
+    def __init__(self, client, cache_dir: Path, config):
+        self.client = client
+        self.cache_dir = cache_dir / "history"
+        self.seasons = max(1, min(8, int(config.get("history_seasons", 2))))
+        self.refresh = max(3600, int(config.get("history_refresh_seconds", 12 * 3600)))
+        self.nfl_pbp = config.get("nflverse_pbp", True)
+        working = Path(config.get("working_dir", cache_dir))
+        self.cfbd = CollegeFootballData(client, cache_dir / "cfbd", working / "cfbd", config.get("cfbd_api_key"))
+
+    def _asset(self, release, filename):
+        url = f"{SDV}/{release}/{filename}"
+        try:
+            import pyarrow.parquet as parquet
+        except ImportError:
+            parquet = None
+        if parquet is not None:
+            try:
+                raw = self.client.get_bytes(url.removesuffix(".csv") + ".parquet")
+                data = parquet.read_table(io.BytesIO(raw))
+                yield from data.to_pylist()
+                return
+            except (RuntimeError, OSError, ValueError) as exc:
+                LOG.warning("Parquet asset %s unavailable, using CSV: %s", filename, exc)
+        raw = self.client.get_bytes(url)
+        yield from csv.DictReader(io.StringIO(raw.decode("utf-8-sig")))
+
+    @staticmethod
+    def _years(sport, before, count):
+        current = before.year
+        if sport in BASKETBALL_RELEASES and before.month >= 8:
+            current += 1
+        if sport == "NFL" and before.month <= 2 or sport == "CFB" and before.month == 1:
+            current -= 1
+        return range(current, current - count, -1)
+
+    @lru_cache(maxsize=24)
+    def _basketball_games(self, sport, year, refresh):
+        from .sports import number, possession_estimate, truth, utc
+
+        key, stem = BASKETBALL_RELEASES[sport]
+
+        def refreshed():
+            schedule_release = f"espn_{key}_schedules"
+            schedules = self._asset(schedule_release, f"{stem}_schedule_{year}.csv")
+            games = {}
+            for row in schedules:
+                if not truth(row.get("status_type_completed")) or row.get("status_type_name") != "STATUS_FINAL":
+                    continue
+                score = {side: number(row.get(f"{side}_score")) for side in ("away", "home")}
+                start = row.get("start_date") or row.get("date")
+                if not start or any(value is None for value in score.values()):
+                    continue
+                try:
+                    timestamp = utc(str(start))
+                except ValueError:
+                    continue
+                event_id = str(row.get("game_id") or row.get("id") or "")
+                if not event_id or not row.get("home_id") or not row.get("away_id"):
+                    continue
+                games[event_id] = {
+                    "id": event_id, "sport": sport, "start": timestamp, "status": "final",
+                    "score": score, "season": year, "neutral": truth(row.get("neutral_site")),
+                    "conference_game": truth(row.get("conference_competition")),
+                    "venue": {
+                        "id": str(row.get("venue_id") or ""),
+                        "name": row.get("venue_full_name"), "city": row.get("venue_address_city"),
+                        "state": row.get("venue_address_state"), "indoor": truth(row.get("venue_indoor")),
+                    },
+                    "source": f"{SDV}/{schedule_release}/{stem}_schedule_{year}.csv",
+                }
+                for side in ("away", "home"):
+                    games[event_id][side] = {
+                        "id": str(row[f"{side}_id"]), "name": row.get(f"{side}_display_name"),
+                        "abbr": row.get(f"{side}_abbreviation"), "logo": row.get(f"{side}_logo"),
+                        "score": score[side],
+                        "conference_id": str(row.get(f"{side}_conference_id") or "") or None,
+                    }
+            try:
+                for row in self._asset(f"espn_{key}_team_boxscores", f"team_box_{year}.csv"):
+                    game = games.get(str(row.get("game_id")))
+                    side = row.get("team_home_away")
+                    if game and side in {"away", "home"} and game[side]["id"] == str(row.get("team_id")):
+                        stats = _numbers(row, TEAM_BASKETBALL_KEYS)
+                        stats["possessions"] = stats.pop("sc_poss", None) or possession_estimate(stats)
+                        game[side]["stats"] = stats
+            except (RuntimeError, OSError, ValueError) as exc:
+                LOG.warning("Basketball archived box scores %s %s unavailable: %s", sport, year, exc)
+            return list(games.values())
+
+        return _json_cache(self.cache_dir / f"{sport}-{year}-games.json", refresh, refreshed) or []
+
+    @lru_cache(maxsize=1)
+    def _nfl_schedule(self):
+        from .sports import number, utc
+
+        def refreshed():
+            payload = self.client.get_text(NFL_GAMES)
+            games = {}
+            for row in csv.DictReader(io.StringIO(payload)):
+                if not row.get("espn") or not row.get("gametime") or not row.get("gameday"):
+                    continue
+                if row["away_team"] not in NFL_TEAM_IDS or row["home_team"] not in NFL_TEAM_IDS:
+                    continue
+                start = datetime.fromisoformat(row["gameday"] + "T" + row["gametime"])
+                start = start.replace(tzinfo=ZoneInfo("America/New_York"))
+                score = {side: number(row[f"{side}_score"]) for side in ("away", "home")}
+                is_final = all(value is not None for value in score.values())
+                game = {
+                    "id": row["espn"], "source_id": row["game_id"], "sport": "NFL",
+                    "score": score, "status": "final" if is_final else "upcoming", "start": utc(start.isoformat()),
+                    "neutral": row.get("location") == "Neutral", "week": number(row.get("week")),
+                    "season": number(row.get("season")), "source": NFL_GAMES, "venue": {
+                        "id": row.get("stadium_id"), "name": row.get("stadium"),
+                        "roof": row.get("roof") or None,
+                    },
+                    "conditions": {"weather": {
+                        "wind_mph": number(row.get("wind")), "temperature_f": number(row.get("temp")),
+                        "roof": row.get("roof") or None, "source": NFL_GAMES, "kind": "historical_observation",
+                    }} if is_final else {},
+                }
+                for side in ("away", "home"):
+                    abbr = row[f"{side}_team"]
+                    game[side] = {
+                        "id": NFL_TEAM_IDS[abbr], "name": abbr, "abbr": abbr, "score": score[side],
+                        "qb_id": row.get(f"{side}_qb_id") or None if is_final else None,
+                        "qb_name": row.get(f"{side}_qb_name") or None if is_final else None,
+                        "rest_days": number(row.get(f"{side}_rest")), "coach": row.get(f"{side}_coach") or None,
+                    }
+                games[row["game_id"]] = game
+            return games
+
+        return _json_cache(self.cache_dir / "nfl-games.json", self.refresh, refreshed) or {}
+
+    @lru_cache(maxsize=12)
+    def _nfl_play_stats(self, year, refresh):
+        from .sports import number
+
+        def refreshed():
+            url = f"{NFLVERSE}/pbp/play_by_play_{year}.csv.gz"
+            zipped = self.client.get_bytes(url)
+            teams, drives, longest, first_td = {}, defaultdict(dict), defaultdict(dict), defaultdict(dict)
+            with io.TextIOWrapper(gzip.GzipFile(fileobj=io.BytesIO(zipped))) as file:
+                for row in csv.DictReader(file):
+                    game_id, team = row.get("game_id"), row.get("posteam")
+                    if not game_id or not team:
+                        continue
+                    key = game_id, team
+                    stats = teams.setdefault(key, defaultdict(float))
+                    if row.get("touchdown") == "1" and row.get("td_team"):
+                        scoring_key = game_id, row["td_team"]
+                        teams.setdefault(scoring_key, defaultdict(float))["touchdowns"] += 1
+                        if row.get("td_player_id"):
+                            first_td[game_id].setdefault("any", row["td_player_id"])
+                            first_td[game_id].setdefault(row["td_team"], row["td_player_id"])
+                    if row.get("field_goal_result") == "made":
+                        stats["field_goals"] += 1
+                        drive = drives[key].get(row.get("fixed_drive"))
+                        if drive is not None:
+                            drive["points"] = 3
+                    if row.get("safety") == "1" and row.get("defteam"):
+                        scoring_key = game_id, row["defteam"]
+                        teams.setdefault(scoring_key, defaultdict(float))["safeties"] += 1
+                    play_type = row.get("play_type")
+                    if play_type not in {"pass", "run"}:
+                        continue
+                    stats["plays"] += 1
+                    if row.get("fixed_drive"):
+                        drive = drives[key].setdefault(row["fixed_drive"], {"start": None, "reached_40": False, "points": 0})
+                        yardline = number(row.get("yardline_100"))
+                        if drive["start"] is None and yardline is not None:
+                            drive["start"] = 100 - yardline
+                        drive["reached_40"] |= yardline is not None and yardline <= 40
+                        if row.get("touchdown") == "1" and row.get("td_team") == team:
+                            drive["points"] = 7
+                    if row.get("complete_pass") == "1" and (receiver := row.get("receiver_player_id")):
+                        rec_yards = number(row.get("receiving_yards"))
+                        if rec_yards is not None:
+                            longest[game_id][receiver] = max(longest[game_id].get(receiver, 0), rec_yards)
+                    if row.get("qb_kneel") == "1" or row.get("qb_spike") == "1":
+                        continue
+                    epa, wp, yards = number(row.get("epa")), number(row.get("wp")), number(row.get("yards_gained"))
+                    if epa is None or wp is None or not .05 <= wp <= .95:
+                        continue
+                    family = "passing" if play_type == "pass" else "rushing"
+                    stats[f"{family}_epa_sum"] += epa
+                    stats[f"{family}_plays"] += 1
+                    stats[f"{family}_successes"] += float(epa > 0)
+                    stats[f"{family}_yards"] += yards or 0
+                    stats[f"{family}_explosives"] += float((yards or 0) >= (20 if play_type == "pass" else 12))
+            games = defaultdict(dict)
+            for (game_id, team), stats in teams.items():
+                game_drives = list(drives[game_id, team].values())
+                stats["drives"] = len(game_drives)
+                start_points = [drive["start"] for drive in game_drives if drive["start"] is not None]
+                chances = [drive for drive in game_drives if drive["reached_40"] or drive["points"]]
+                if start_points:
+                    stats["average_start_yardline"] = round(sum(start_points) / len(start_points), 3)
+                if chances:
+                    stats["finishing_drive_points"] = round(sum(drive["points"] for drive in chances) / len(chances), 3)
+                for family in ("passing", "rushing"):
+                    plays = stats.get(f"{family}_plays", 0)
+                    if plays:
+                        stats[f"{family}_epa"] = round(stats[f"{family}_epa_sum"] / plays, 4)
+                        stats[f"{family}_success_rate"] = round(stats[f"{family}_successes"] / plays, 4)
+                        stats[f"{family}_explosive_rate"] = round(stats[f"{family}_explosives"] / plays, 4)
+                games[game_id][team] = dict(stats)
+            return {"teams": dict(games), "longest": dict(longest), "first_td": dict(first_td)}
+
+        return _json_cache(self.cache_dir / f"NFL-{year}-pbp-summary-v2.json", refresh, refreshed) or {}
+
+    @lru_cache(maxsize=12)
+    def _cfb_games(self, year, refresh):
+        from .sports import number, truth, utc
+
+        def refreshed():
+            release = "espn_cfb_schedules"
+            games = []
+            for row in self._asset(release, f"cfb_schedule_{year}.csv"):
+                if str(row.get("status")) not in {"STATUS_FINAL", "Final", "final"}:
+                    continue
+                score = {side: number(row.get(f"{side}_score")) for side in ("away", "home")}
+                if any(value is None for value in score.values()) or not row.get("game_date"):
+                    continue
+                if not row.get("home_id") or not row.get("away_id"):
+                    continue
+                game = {
+                    "id": str(row["game_id"]), "sport": "CFB", "start": utc(str(row["game_date"])), "status": "final",
+                    "score": score, "season": year, "week": number(row.get("week")),
+                    "neutral": truth(row.get("neutral_site")), "venue": {"name": row.get("venue")},
+                    "conference_game": truth(row.get("conference_competition")),
+                    "source": f"{SDV}/{release}/cfb_schedule_{year}.csv",
+                }
+                for side in ("away", "home"):
+                    game[side] = {
+                        "id": str(row[f"{side}_id"]), "name": row.get(f"{side}_team"),
+                        "abbr": row.get(f"{side}_abbreviation"), "score": score[side],
+                    }
+                games.append(game)
+            return games
+
+        return _json_cache(self.cache_dir / f"CFB-{year}-games.json", refresh, refreshed) or []
+
+    def history(self, sport: str, before: date):
+        from .sports import CENTRAL
+
+        games = []
+        for index, year in enumerate(self._years(sport, before, self.seasons)):
+            max_age = self.refresh if index == 0 else 45 * 86400
+            if sport in BASKETBALL_RELEASES:
+                games.extend(self._basketball_games(sport, year, max_age))
+            elif sport == "CFB":
+                games.extend(self.cfbd.enrich(self._cfb_games(year, max_age), year))
+            elif sport == "NFL":
+                play_stats = self._nfl_play_stats(year, max_age).get("teams", {}) if self.nfl_pbp else {}
+                for source_id, game in self._nfl_schedule().items():
+                    if game["status"] != "final" or game["season"] != year:
+                        continue
+                    view = dict(game)
+                    per_team = play_stats.get(source_id, {})
+                    for side in ("away", "home"):
+                        team = dict(game[side])
+                        if team["abbr"] in per_team:
+                            team["stats"] = per_team[team["abbr"]]
+                        view[side] = team
+                    games.append(view)
+        return sorted(
+            [game for game in games if datetime.fromisoformat(game["start"]).astimezone(CENTRAL).date() < before],
+            key=lambda game: (game["start"], game["id"]),
+        )
+
+    @lru_cache(maxsize=8)
+    def _player_stats(self, sport, year, refresh):
+        from .sports import number, truth, utc
+
+        def refreshed():
+            results = []
+            if sport == "NBA":
+                rows = self._asset("espn_nba_player_boxscores", f"player_box_{year}.csv")
+                for row in rows:
+                    if not row.get("athlete_id") or not row.get("game_date_time"):
+                        continue
+                    stats = _numbers(row, NBA_PLAYER_KEYS)
+                    results.append({
+                        "id": str(row["athlete_id"]), "team_id": str(row.get("team_id") or ""),
+                        "name": row.get("athlete_display_name"), "position": row.get("athlete_position_abbreviation"),
+                        "stats": stats, "participated": False if truth(row.get("did_not_play"))
+                        else True if (stats.get("minutes") or 0) > 0 else None,
+                        "game_id": str(row.get("game_id")), "start": utc(str(row["game_date_time"])),
+                        "starter": truth(row.get("starter")),
+                    })
+            if sport == "NFL":
+                url = f"{NFLVERSE}/stats_player/stats_player_week_{year}.csv"
+                games = self._nfl_schedule()
+                pbp = self._nfl_play_stats(year, refresh) if self.nfl_pbp else {}
+                raw = self.client.get_text(url)
+                for row in csv.DictReader(io.StringIO(raw)):
+                    source_id = row.get("game_id")
+                    game = games.get(source_id)
+                    if not row.get("player_id") or not game or game["status"] != "final":
+                        continue
+                    stats = _numbers(row, NFL_PLAYER_KEYS)
+                    longest = (pbp.get("longest", {}).get(source_id, {}) or {}).get(row["player_id"])
+                    if longest is not None:
+                        stats["longest_reception"] = longest
+                    first = pbp.get("first_td", {}).get(source_id, {})
+                    if first:
+                        stats["first_td"] = int(first.get("any") == row["player_id"])
+                        stats["team_first_td"] = int(first.get(row.get("team")) == row["player_id"])
+                    results.append({
+                        "id": row["player_id"], "team_id": NFL_TEAM_IDS.get(row.get("team")),
+                        "name": row.get("player_display_name"), "position": row.get("position"),
+                        "stats": stats, "game_id": game["id"], "start": game["start"], "participated": True,
+                    })
+            return results
+
+        return _json_cache(self.cache_dir / f"{sport}-{year}-players.json", refresh, refreshed) or []
+
+    def player_history(self, sport: str, before: date):
+        from .sports import CENTRAL
+
+        if sport not in {"NBA", "NFL"}:
+            return []
+        rows = []
+        for index, year in enumerate(self._years(sport, before, min(self.seasons, 2))):
+            max_age = self.refresh if index == 0 else 45 * 86400
+            rows.extend(self._player_stats(sport, year, max_age))
+        filtered = [row for row in rows if datetime.fromisoformat(row["start"]).astimezone(CENTRAL).date() < before]
+        return sorted(filtered, key=lambda row: (row["start"], row["id"]))

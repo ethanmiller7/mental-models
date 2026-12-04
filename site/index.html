@@ -1,0 +1,53 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#09090b">
+  <meta name="description" content="Pregame forecasts, Polymarket US lines, and results for NFL, NBA, college football, and men's and women's college basketball.">
+  <title>Mental Models</title>
+  <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./assets/site.css">
+  <script type="module" src="./js/app.mjs"></script>
+</head>
+<body>
+  <a class="skip-link" href="#content">Skip to content</a>
+  <header class="site-header">
+    <div class="shell header-inner">
+      <a class="brand" id="brand" href="#" aria-label="Mental Models home">
+        <svg class="brand-mark" viewBox="0 0 58 40" fill="none" aria-hidden="true">
+          <defs>
+            <linearGradient id="metal" x1="5" y1="5" x2="31" y2="37" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#fbfbff"/><stop offset="1" stop-color="#b7b2c2"/>
+            </linearGradient>
+            <linearGradient id="amethyst" x1="34" y1="8" x2="56" y2="36" gradientUnits="userSpaceOnUse">
+              <stop stop-color="#d1a9ff"/><stop offset="1" stop-color="#9b5de5"/>
+            </linearGradient>
+          </defs>
+          <path d="M4.5 33 11 8.5l9.6 14.1 9.5-14.1 6.6 24.5" stroke="url(#metal)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+          <path d="m27.3 33 6.6-24.5 9.5 14.1L53 8.5l3.2 12" stroke="url(#amethyst)" stroke-width="4.5" stroke-linecap="round" stroke-linejoin="round"/>
+        </svg>
+        <span class="wordmark">MENTAL<span>MODELS</span></span>
+      </a>
+      <div class="header-meta"><span class="status-dot" id="status-dot"></span><span id="feed-status">Loading data</span></div>
+    </div>
+  </header>
+  <div class="sport-strip">
+    <nav class="shell sport-nav" aria-label="Sports" id="sports"></nav>
+  </div>
+  <main class="shell content" id="content" tabindex="-1">
+    <div class="view-header" id="view-header">
+      <div><p class="date-line" id="date-line"></p><h1 id="page-title">Today’s Games</h1></div>
+      <nav class="view-nav" aria-label="Sport views" id="views"></nav>
+    </div>
+    <div id="testing"></div>
+    <p class="sr-only" id="announcement" aria-live="polite"></p>
+    <div id="view" aria-busy="true"></div>
+  </main>
+  <footer class="shell footer">
+    <span>Mental Models</span>
+    <a href="https://polymarket.us/" target="_blank" rel="noopener noreferrer">Market prices by Polymarket US</a>
+  </footer>
+  <noscript><p class="shell empty">Enable JavaScript to view today’s games and results.</p></noscript>
+</body>
+</html>

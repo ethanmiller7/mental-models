@@ -1,0 +1,196 @@
+"""Prospective snapshots and append-only game records."""
+
+import re
+from datetime import timedelta
+
+from pipeline.common import day, digest, instant, read_json, stamp, write_json
+from pipeline.ledger.metrics import tier
+
+FREEZE_LEAD = timedelta(minutes=15)
+MAX_CANDIDATE_AGE = timedelta(minutes=20)
+
+
+def game_key(game):
+    return f'{game["sport"].lower()}/{safe_key(game["id"])}'
+
+
+def safe_key(value):
+    value = str(value)
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+", value) or value in {".", ".."}:
+        raise ValueError(f"Unsupported record identifier {value!r}")
+    return value
+
+
+class Journal:
+    def __init__(self, root):
+        self.root = root
+
+    def path(self, kind, game):
+        return self.root / "ledger" / kind / f"{game_key(game)}.json"
+
+    def working(self, kind, game):
+        return self.root / "working" / kind / f"{game_key(game)}.json"
+
+    def record(self, kind, game, payload):
+        return self._record(self.path(kind, game), payload)
+
+    @staticmethod
+    def _record(path, payload):
+        if path.exists():
+            Journal._read_record(path)
+            return read_json(path)
+        doc = {"schema": 1, "payload": payload, "sha256": digest(payload)}
+        write_json(path, doc)
+        return doc
+
+    def record_market_grade(self, game, grade):
+        identifier = safe_key(grade["market_id"])
+        path = self.root / "ledger" / "market_grades" / game_key(game) / f"{identifier}.json"
+        return self._record(path, grade)["payload"]
+
+    def grades(self, game):
+        existing = self.at("grades", game) or {}
+        market_grades = dict(existing.get("markets") or {})
+        for path in (self.root / "ledger" / "market_grades" / game_key(game)).glob("*.json"):
+            grade = self._read_record(path)
+            market_grades[grade["market_id"]] = grade
+        return {**existing, "markets": market_grades} if existing or market_grades else None
+
+    @staticmethod
+    def _read_record(path):
+        doc = read_json(path)
+        if doc is None:
+            return None
+        if doc.get("sha256") != digest(doc.get("payload")):
+            raise ValueError(f"Recorded digest differs for {path.name}")
+        return doc["payload"]
+
+    def at(self, kind, game):
+        return self._read_record(self.path(kind, game))
+
+    def scan(self, kind):
+        for path in sorted((self.root / "ledger" / kind).glob("*/*.json")):
+            yield self._read_record(path)
+
+    def save_quote(self, game, markets, captured):
+        start = instant(game["start"])
+        if captured >= start or game.get("status") != "upcoming":
+            return
+        summary = {str(market["id"]): {side["key"]: side["face"] for side in market["sides"]
+                                      if side.get("face") is not None} for market in markets}
+        quotes = {key: value for key, value in summary.items() if value}
+        path = self.working("close_quotes", game)
+        previous = read_json(path, {})
+        if previous.get("scheduled_start") != game["start"]:
+            previous = {}
+        timestamp = stamp(captured)
+        for key, value in quotes.items():
+            latest = previous.setdefault("quotes", {})
+            prior = latest.get(key)
+            quote = {"captured_at": timestamp, "sides": value}
+            if not prior or timestamp >= prior["captured_at"]:
+                latest[key] = quote
+            if captured >= start - MAX_CANDIDATE_AGE:
+                recent = previous.setdefault("recent", {}).setdefault(key, {})
+                if prior and instant(prior["captured_at"]) >= start - MAX_CANDIDATE_AGE:
+                    recent[prior["captured_at"]] = prior["sides"]
+                recent[timestamp] = value
+        if previous:
+            previous["scheduled_start"] = game["start"]
+            write_json(path, previous)
+
+    def save_candidate(self, game, displayed, captured):
+        cutoff = instant(game["start"]) - FREEZE_LEAD
+        if captured > cutoff or game["status"] != "upcoming" or not displayed.get("projection"):
+            return
+        value = {"captured_at": stamp(captured), "scheduled_start": game["start"], "game": displayed}
+        path = self.working("candidates", game)
+        prior = read_json(path, {})
+        if prior.get("scheduled_start") != game["start"] or value["captured_at"] >= prior["captured_at"]:
+            write_json(path, value)
+
+    def freeze(self, game, observed):
+        start = instant(game["start"])
+        cutoff = start - FREEZE_LEAD
+        prior = self.at("frozen", game)
+        if prior or observed < cutoff:
+            return prior
+        candidate = read_json(self.working("candidates", game))
+        valid = (candidate and candidate["scheduled_start"] == game["start"]
+                 and cutoff - MAX_CANDIDATE_AGE <= instant(candidate["captured_at"]) <= cutoff)
+        payload = {"game_id": game["id"], "sport": game["sport"], "date": str(day(start)),
+                   "scheduled_start": game["start"], "cutoff": stamp(cutoff),
+                   "recorded_at": stamp(observed), "status": "FROZEN" if valid else "MISSED",
+                   "captured_at": candidate["captured_at"] if valid else None,
+                   "game": candidate["game"] if valid else {**game, "markets": []}}
+        return self.record("frozen", game, payload)["payload"]
+
+    def close(self, game, observed):
+        start = instant(game["start"])
+        if observed < start or self.at("closing", game):
+            return
+        saved = read_json(self.working("close_quotes", game), {})
+        if saved.get("scheduled_start") != game["start"]:
+            return
+        actual = game.get("actual_start")
+        if actual:
+            start = min(start, instant(actual))
+        quotes = {}
+        for key, latest in saved.get("quotes", {}).items():
+            observations = {**saved.get("recent", {}).get(key, {}),
+                            latest["captured_at"]: latest["sides"]}
+            eligible = [time for time in observations if start - FREEZE_LEAD <= instant(time) < start]
+            if eligible:
+                timestamp = max(eligible)
+                quotes[key] = {"captured_at": timestamp, "sides": observations[timestamp]}
+        if quotes:
+            self.record("closing", game, {"game_id": game["id"], "sport": game["sport"],
+                                          "close_boundary": stamp(start), "quotes": quotes})
+
+    def trim_working(self, seen_at):
+        oldest = day(seen_at) - timedelta(days=3)
+        for kind in ("candidates", "close_quotes"):
+            for path in (self.root / "working" / kind).glob("*/*.json"):
+                value = read_json(path, {})
+                starts = value.get("scheduled_start")
+                if starts and day(starts) < oldest:
+                    path.unlink()
+
+
+def ledger_rows(frozen, grades, closing):
+    game = frozen["game"]
+    payload = (grades or {})
+    base = {"game_id": game["id"], "date": frozen["date"], "start": frozen["scheduled_start"],
+            "sport": game["sport"], "away": game["away"], "home": game["home"],
+            "freeze": {key: frozen[key] for key in ("status", "cutoff", "captured_at")},
+            "game_status": payload.get("status", game["status"])}
+    closing_markets = (closing or {}).get("quotes", {})
+    output = []
+    for market in game["markets"]:
+        identifier = str(market["id"])
+        actual_grade = payload.get("markets", {}).get(identifier, {})
+        last = closing_markets.get(identifier, {}).get("sides", {})
+        for index, side in enumerate(market["sides"]):
+            settled = actual_grade.get("sides", {}).get(side["key"], {})
+            grade = settled.get("grade", "PENDING")
+            payout = settled.get("payout")
+            price = side.get("ask")
+            entry_return = (payout / price - 1 if payout is not None and price and price > 0
+                            else 0.0 if grade == "VOID" and price else None)
+            late = last.get(side["key"])
+            delta = late - side["face"] if late is not None and side.get("face") is not None else None
+            output.append({**base, "id": f"{game['id']}:{identifier}:{side['key']}",
+                           "market_id": identifier, "primary": index == 0,
+                           "family": market["family"], "category": market["category"],
+                           "market": market["label"], "contract": side.get("label") or market["label"],
+                           "player": market.get("player_name"), "model": side.get("model"),
+                           "face": side.get("face"), "entry_price": price, "edge": side.get("edge"),
+                           "tier": side.get("tier"), "forecasts": side.get("forecasts", {}),
+                           "actual": actual_grade.get("actual", payload.get("actual")),
+                           "grade": grade, "payout": payout, "roi": entry_return, "clv": delta,
+                           "grade_source": actual_grade.get("source")})
+    if output:
+        return output
+    return [{**base, "id": f"{game['id']}:coverage", "category": "game_lines", "market": "Game",
+             "contract": "Freeze missed" if frozen["status"] == "MISSED" else "No verified Polymarket line",
+             "actual": payload.get("actual"), "grade": "NO FORECAST" if payload.get("actual") else "PENDING"}]

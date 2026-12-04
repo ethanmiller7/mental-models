@@ -1,0 +1,226 @@
+import {
+  DASH, GRADES, TIERS, badge, dateStamp, decimal, edgeClass, edgeLabel, finite, marketCategory,
+  normalizedTier, outcomeGrade, pct, safe, stat, teamLabel,
+} from "./data.mjs";
+import {empty} from "./games.mjs";
+
+const PAGE_SIZE = 50;
+const forecasts = [
+  ["raw", "Raw Polymarket midpoint"], ["recalibrated", "Recalibrated midpoint"],
+  ["independent", "Independent sports model"], ["blend", "Market-anchored blend"],
+];
+
+function categoryOf(row) {
+  if (!row.category && !row.player && row.market === "Game") return "";
+  return marketCategory(row);
+}
+
+function tierOf(row) {
+  return normalizedTier(row.tier);
+}
+
+function matchup(row) {
+  if (!row.away && !row.home) return safe(row.matchup ?? DASH);
+  return `<div class="ledger-matchup">${teamLabel(row.away)}${teamLabel(row.home)}</div>`;
+}
+
+function actualValue(actual) {
+  if (actual == null) return DASH;
+  if (typeof actual === "object") {
+    if (finite(actual.home) && finite(actual.away)) return `${actual.away}–${actual.home}`;
+    if (finite(actual.stat)) return decimal(actual.stat);
+    return safe(actual.label ?? actual.text ?? DASH);
+  }
+  return safe(actual);
+}
+
+function counted(value) {
+  return finite(value) ? value : 0;
+}
+
+function gradeBadge(grade) {
+  const key = outcomeGrade(grade);
+  return `<span class="badge ${key.toLowerCase().replaceAll(" ", "-")}">${key}</span>`;
+}
+
+function aggregate(rows) {
+  return rows.reduce((total, row) => {
+    for (const key of ["wins", "losses", "pushes", "voids", "splits"]) total[key] += counted(row[key]);
+    const priced = counted(row.priced_count);
+    if (priced && finite(row.roi)) {
+      total.priced_count += priced;
+      total.contribution += priced * row.roi;
+    }
+    return total;
+  }, {wins: 0, losses: 0, pushes: 0, voids: 0, splits: 0, priced_count: 0, contribution: 0});
+}
+
+function record(row) {
+  return `${counted(row.wins)}–${counted(row.losses)}–${counted(row.pushes)}`;
+}
+
+function winRate(row) {
+  const decisions = counted(row.wins) + counted(row.losses);
+  return finite(row.win_pct) ? row.win_pct : decisions ? row.wins / decisions : null;
+}
+
+function returnRate(row) {
+  return finite(row.roi) ? row.roi : row.priced_count ? row.contribution / row.priced_count : null;
+}
+
+function summarySelected(rows, sport, filters) {
+  return rows.filter((row) => row.sport === sport
+    && (!filters.category || categoryOf(row) === filters.category)
+    && (!filters.tier || tierOf(row) === filters.tier));
+}
+
+function summaryHtml(rows, sport, filters) {
+  const selected = summarySelected(rows, sport, filters);
+  const total = aggregate(selected);
+  if (!selected.length) return '<p class="inline-note">Graded picks will appear here as results are verified.</p>';
+  const snapshot = [
+    [record(total), "Win–Loss–Push"],
+    [pct(winRate(total)), "Win rate"],
+    [pct(returnRate(total)), "Paper ROI"],
+  ];
+  const breakdown = selected.map((row) => `<tr>
+    <td>${safe(categoryOf(row))}</td><td>${badge(tierOf(row)) || DASH}</td><td>${record(row)}</td>
+    <td>${pct(winRate(row))}</td><td>${pct(returnRate(row))}</td>
+    <td>${counted(row.voids)}</td><td>${counted(row.splits)}</td>
+  </tr>`).join("");
+  return `<div class="results-kpis">
+    ${snapshot.map(([metric, label]) => `<div class="kpi"><strong>${metric}</strong><span>${label}</span></div>`).join("")}
+  </div>
+  <div class="scroll-table"><table><thead><tr><th scope="col">Market</th><th scope="col">Tier</th><th scope="col">W–L–P</th>
+    <th scope="col">Win %</th><th scope="col">Paper ROI</th><th scope="col">Voids</th><th scope="col">Splits</th></tr></thead>
+    <tbody>${breakdown}</tbody></table></div>`;
+}
+
+function kpiMetric(value, digits = 3) {
+  return finite(value) ? value.toFixed(digits) : DASH;
+}
+
+function modelHealth(data) {
+  const entries = data?.forecasts;
+  if (!entries || !Object.keys(entries).length) {
+    return '<p class="inline-note">Model Health will populate after matched forecasts settle.</p>';
+  }
+  const forecastTable = forecasts.map(([id, label]) => {
+    const item = entries[id] ?? {};
+    return `<tr><td>${label}</td><td>${safe(item.n ?? DASH)}</td><td>${stat(item.brier)}</td>
+      <td>${stat(item.log_loss ?? item.logloss)}</td><td>${kpiMetric(item.margin_mae ?? (id === "blend" ? data.margin_mae : null), 2)}</td>
+      <td>${kpiMetric(item.total_mae ?? (id === "blend" ? data.total_mae : null), 2)}</td></tr>`;
+  }).join("");
+  const closing = data.clv;
+  const closingMean = finite(closing) ? closing : closing?.mean ?? closing?.mean_clv;
+  const closingN = closing?.n ?? closing?.count ?? data.clv_n;
+  const buckets = forecasts.flatMap(([id, label]) => (entries[id]?.buckets ?? []).map((bucket) => {
+    const named = bucket.label ?? bucket.range;
+    const interval = named ? safe(named) : `${pct(bucket.min)}–${pct(bucket.max)}`;
+    return `<tr><td>${label}</td><td>${interval}</td><td>${safe(bucket.n ?? bucket.count ?? DASH)}</td>
+      <td>${pct(bucket.predicted ?? bucket.mean_prediction)}</td><td>${pct(bucket.actual ?? bucket.observed)}</td></tr>`;
+  }));
+  return `<p class="inline-note">Forecasts compared on matching pregame records. Lower Brier, log loss, and score errors are better.</p>
+    <div class="scroll-table"><table><thead><tr><th scope="col">Forecast</th><th scope="col">Sample</th>
+      <th scope="col">Brier</th><th scope="col">Log loss</th><th scope="col">Margin MAE</th><th scope="col">Total MAE</th></tr></thead>
+      <tbody>${forecastTable}</tbody></table></div>
+    <h3>Closing line value</h3>
+    <p class="inline-note">Mean change ${edgeLabel(closingMean)} · ${safe(closingN ?? DASH)} matched closing quotes</p>
+    ${buckets.length ? `<h3>Calibration</h3><div class="scroll-table"><table><thead><tr>
+      <th scope="col">Forecast</th><th scope="col">Probability band</th><th scope="col">Sample</th>
+      <th scope="col">Forecast rate</th><th scope="col">Observed rate</th>
+    </tr></thead><tbody>${buckets.join("")}</tbody></table></div>` : ""}`;
+}
+
+function filterRows(rows, filters) {
+  const needle = filters.search.trim().toLowerCase();
+  return rows.filter((row) => {
+    if (filters.category && categoryOf(row) !== filters.category) return false;
+    if (filters.tier && tierOf(row) !== filters.tier) return false;
+    if (filters.grade && outcomeGrade(row.grade) !== filters.grade) return false;
+    if (!needle) return true;
+    return [row.date, row.away?.name ?? row.away, row.home?.name ?? row.home, row.matchup,
+      row.contract, row.player?.name ?? row.player, row.market, row.tier, row.grade]
+      .some((field) => String(field ?? "").toLowerCase().includes(needle));
+  });
+}
+
+function tableHtml(rows, filters, loading, remaining = 0, archiveError = false) {
+  const shown = filterRows(rows, filters);
+  const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
+  const page = Math.min(pages, Math.max(1, filters.page));
+  const start = (page - 1) * PAGE_SIZE;
+  const end = Math.min(start + PAGE_SIZE, shown.length);
+  const pageRows = shown.slice(start, end);
+  const status = `${shown.length.toLocaleString()} ${shown.length === 1 ? "entry" : "entries"}${remaining ? " loaded" : ""}`;
+  const older = archiveError
+    ? '<button class="control" type="button" data-action="older">Retry archive</button>'
+    : remaining
+      ? `<button class="control" type="button" data-action="older"${loading ? " disabled" : ""}>Load older results</button>`
+      : "";
+  const foot = `<div class="paging">
+    ${older}<span>${loading ? "Loading results…" : archiveError ? "Some results could not be loaded." : status}</span>
+    ${pages > 1 ? `<button class="control" type="button" data-page="${page - 1}"${page <= 1 ? " disabled" : ""} aria-label="Previous results page">←</button>
+      <span>${page} / ${pages}</span><button class="control" type="button" data-page="${page + 1}"${page >= pages ? " disabled" : ""} aria-label="Next results page">→</button>` : ""}
+  </div>`;
+  if (!pageRows.length) return (loading ? '<p class="inline-note">Loading results…</p>'
+    : (filters.search || filters.grade || filters.tier || filters.category)
+      ? empty("No matching entries", "Try a different search or filter.")
+      : empty("No results yet", "Started games appear here while their grades are pending.")) + foot;
+  const body = pageRows.map((row) => `<tr>
+    <td class="ledger-date">${dateStamp(row.date ?? row.start)}</td><td>${safe(row.sport ?? DASH)}</td><td>${matchup(row)}</td>
+    <td><span class="contract">${safe(row.contract ?? row.market ?? DASH)}</span>
+      ${row.player ? `<br><span class="inline-note">${safe(row.player?.name ?? row.player)}</span>` : ""}
+      ${row.market && row.contract !== row.market ? `<br><span class="inline-note">${safe(row.market)}</span>` : ""}</td>
+    <td>${pct(row.model)}</td><td>${pct(row.face)}</td><td class="choice-edge ${edgeClass(row.edge)}">${edgeLabel(row.edge)}</td>
+    <td>${badge(row.tier, row.edge) || DASH}</td><td>${actualValue(row.actual)}</td><td>${gradeBadge(row.grade)}</td>
+  </tr>`).join("");
+  return `<div class="scroll-table"><table>
+    <thead><tr><th scope="col">Date</th><th scope="col">Sport</th><th scope="col">Matchup</th><th scope="col">Exact contract</th>
+      <th scope="col">Frozen Model %</th><th scope="col">Frozen Poly %</th><th scope="col">Face Edge %</th>
+      <th scope="col">Tier</th><th scope="col">Final score or stat</th><th scope="col">Grade</th></tr></thead>
+    <tbody>${body}</tbody>
+  </table></div>${foot}`;
+}
+
+function filterSelect(name, title, defaultLabel, options, current) {
+  return `<label class="field">${title}<select name="${name}"><option value="">${defaultLabel}</option>
+    ${options.map((option) => `<option value="${option}"${current === option ? " selected" : ""}>${option}</option>`).join("")}
+  </select></label>`;
+}
+
+export function resultsShell(index, sport, filters, hasProps) {
+  return `<div class="section-stack">
+    <section class="panel"><div class="section-title"><h2>Record by tier</h2></div>
+      <div id="record-summary">${summaryHtml(index?.summary ?? [], sport, filters)}</div>
+    </section>
+    <section class="panel">
+      <div class="section-title"><h2>Pick ledger</h2></div>
+      <form class="filters" id="ledger-filters" role="search">
+        <label class="field search">Search ledger<input type="search" name="search" value="${safe(filters.search)}" placeholder="Team, player, or contract"></label>
+        ${hasProps ? filterSelect("category", "Market", "All markets", ["Game Lines", "Player Props"], filters.category) : ""}
+        ${filterSelect("tier", "Tier", "All tiers", TIERS, filters.tier)}
+        ${filterSelect("grade", "Grade", "All grades", GRADES, filters.grade)}
+      </form>
+      <div id="ledger-entries" aria-live="polite"></div>
+    </section>
+    <details class="panel health-drawer"><summary>Model Health</summary>${modelHealth(index?.health?.[sport])}</details>
+  </div>`;
+}
+
+export function updateResults(root, rows, index, sport, filters, archive) {
+  const table = root.querySelector("#ledger-entries");
+  const summary = root.querySelector("#record-summary");
+  if (table) {
+    const updated = tableHtml(rows, filters, archive.loading, archive.remaining, archive.error);
+    if (table.dataset.signature !== updated) {
+      const activePage = table.contains(document.activeElement) ? document.activeElement?.dataset : null;
+      table.innerHTML = updated;
+      table.dataset.signature = updated;
+      if (activePage?.page) {
+        table.querySelector(`[data-page="${Number(activePage.page)}"]:not(:disabled)`)?.focus();
+      }
+    }
+  }
+  if (summary) summary.innerHTML = summaryHtml(index?.summary ?? [], sport, filters);
+}

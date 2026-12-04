@@ -1,0 +1,5 @@
+NFL: {espn: nfl, training: football, props: true}
+NBA: {espn: nba, training: basketball, props: true}
+CFB: {espn: college-football, training: football, props: false}
+CBB: {espn: mens-college-basketball, training: basketball, props: false}
+WCBB: {espn: womens-college-basketball, training: basketball, props: false}

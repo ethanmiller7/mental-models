@@ -1,0 +1,12 @@
+# Thresholds are percentage-point differences on unrounded face probabilities.
+face_edge: model_minus_polymarket_midpoint
+favorite_minimum: 0.50
+tiers:
+  MENTAL PLAY: 0.08
+  STRONG PLAY: 0.05
+  PLAY: 0.025
+  UNDERDOG VALUE: 0.04
+main_game_lines: [moneyline, spread, total]
+prop_rung: nearest_midpoint_to_half
+freeze_minutes: 15
+testing_days: 7

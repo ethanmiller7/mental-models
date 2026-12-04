@@ -1,0 +1,332 @@
+import {
+  DASH, badge, bestBadge, decimal, edgeClass, edgeLabel, externalUrl, finite, freezeView,
+  marketCategory, marketFamily, normalizedTier, pct, rounded, routeLink, safe, sportName, teamLabel,
+  timeLabel, valueOf, validDate,
+} from "./data.mjs";
+
+const EMPTY_MARKETS = "Polymarket US has no verified main lines for this matchup yet.";
+const CONTRACT_SOURCE = "https://gateway.polymarket.us/v1/market/slug";
+
+export function empty(title, detail = "") {
+  return `<div class="empty"><h2>${safe(title)}</h2>${detail ? `<p>${safe(detail)}</p>` : ""}</div>`;
+}
+
+const propPlayer = (market) => market.player?.name ?? market.player ?? market.player_name ?? "";
+const displayNumber = (text, className = "") => `<span class="game-number ${className}">${text}</span>`;
+
+function winnerSide(markets, team, side) {
+  const winner = markets.find((market) => marketFamily(market) === "winner");
+  return winner?.sides?.find((choice) => String(choice.key).toLowerCase() === side
+    || (team?.name && choice.label?.toLowerCase() === team.name.toLowerCase())
+    || (team?.id != null && String(choice.team_id) === String(team.id)));
+}
+
+function marketTotal(markets) {
+  const total = markets.find((market) => marketFamily(market) === "total");
+  return valueOf(total?.line, total?.threshold);
+}
+
+function selectionName(market, side) {
+  if (marketCategory(market) === "Player Props" && /^(yes|no)$/i.test(side?.label)) {
+    return `${market.label} · ${side.label}`;
+  }
+  return side?.label || side?.contract || market.label || market.family || DASH;
+}
+
+export function gameCard(game, now) {
+  const frozen = freezeView(game, now);
+  const projection = frozen.eligible ? game.projection : {};
+  const markets = frozen.eligible ? (game.markets ?? []).filter((market) => market.main !== false) : [];
+  const best = bestBadge(markets);
+  const modelAway = valueOf(projection?.away_win, winnerSide(markets, game.away, "away")?.model);
+  const modelHome = valueOf(projection?.home_win, winnerSide(markets, game.home, "home")?.model);
+  const awayName = game.away?.name || game.away;
+  const homeName = game.home?.name || game.home;
+  return `<a class="card game-card" href="${routeLink(game.sport, "game", game.id)}"
+      aria-label="${safe(awayName)} at ${safe(homeName)}. Open matchup"${best ? ` data-best="${normalizedTier(best.tier)}"` : ""}>
+    <div class="card-head">
+      <span><span class="card-clock">${timeLabel(game.start)}</span>${frozen.label ? `<span class="freeze-state">${safe(frozen.label)}</span>` : ""}</span>
+      ${best ? badge(best.tier, best.edge) : ""}
+    </div>
+    <div class="game-grid">
+      <span class="column-label">Team</span><span class="column-label">Model<br>Win %</span>
+      <span class="column-label">Polymarket<br>Win %</span><span class="column-label">Projected<br>Score</span>
+      ${teamLabel(game.away, "Away")}${displayNumber(pct(modelAway), "model")}
+      ${displayNumber(pct(winnerSide(markets, game.away, "away")?.face), "market")}${displayNumber(rounded(projection?.away))}
+      ${teamLabel(game.home, "Home")}${displayNumber(pct(modelHome), "model")}
+      ${displayNumber(pct(winnerSide(markets, game.home, "home")?.face), "market")}${displayNumber(rounded(projection?.home))}
+    </div>
+    <div class="card-foot">
+      <div class="card-foot-group">
+        <span>Projected total <strong>${decimal(projection?.total)}</strong></span>
+        <span>Polymarket O/U <strong>${decimal(marketTotal(markets))}</strong></span>
+      </div>
+      <span class="card-arrow" aria-hidden="true">↗</span>
+    </div>
+  </a>`;
+}
+
+const gameTabs = (hasProps) => [
+  ["lines", "Game Lines"], ...(hasProps ? [["props", "Player Props"]] : []),
+  ["visuals", "Interactive Visuals"], ["nuggets", "Broadcast Nuggets"], ["injuries", "Injuries"],
+];
+
+function choiceTable(rows) {
+  return `<div class="scroll-table"><table class="choice-table">
+    <thead><tr><th scope="col">Selection</th><th scope="col">Face Model %</th><th scope="col">Face Polymarket %</th>
+    <th scope="col">Face Edge %</th><th scope="col">Tier</th></tr></thead>
+    <tbody>${rows.map(({market, side, link}) => `<tr>
+      <td><span class="contract">${safe(selectionName(market, side))}</span>${link ? marketLink(market) : ""}</td>
+      <td>${pct(side.model)}</td><td>${pct(side.face)}</td><td class="choice-edge ${edgeClass(side.edge)}">${edgeLabel(side.edge)}</td>
+      <td>${badge(side.tier, side.edge) || DASH}</td>
+    </tr>`).join("")}</tbody>
+  </table></div>`;
+}
+
+function marketLink(market) {
+  const url = externalUrl(market.url || (market.slug ? `${CONTRACT_SOURCE}/${encodeURIComponent(market.slug)}` : ""));
+  return url ? `<br><a class="contract-market-link" href="${url}" target="_blank" rel="noopener noreferrer">Polymarket US contract ↗</a>` : "";
+}
+
+function rulesFor(markets) {
+  return markets.map((market) => {
+    const raw = market.rules || market.settlement_rules || market.description;
+    const words = typeof raw === "string" ? raw : "";
+    const id = market.id ? `<span>Market ID ${safe(market.id)}</span>` : "";
+    if (!words && !id) return "";
+    return `<details class="contract-rules"><summary>${safe(market.label ?? market.family)} contract terms</summary>
+      ${id}${words ? `<p>${safe(words)}</p>` : ""}</details>`;
+  }).join("");
+}
+
+function linesTab(markets) {
+  const labels = {winner: "Winner", spread: "Point Spread", total: "Over/Under Total"};
+  const groups = ["winner", "spread", "total"].map((family) => ({family, market: markets.find((item) => marketFamily(item) === family)}));
+  if (groups.every(({market}) => !market?.sides?.length)) return empty("Main lines unavailable", EMPTY_MARKETS);
+  return groups.map(({family, market}) => `<section class="panel"><div class="section-title"><h2>${labels[family]}</h2>
+    ${market && finite(market.line) ? `<span class="inline-note">Main line ${decimal(market.line)}</span>` : ""}</div>
+      ${market?.sides?.length ? choiceTable(market.sides.map((side, i) => ({market, side, link: i === 0}))) + rulesFor([market])
+      : '<p class="inline-note">The main market is currently unavailable.</p>'}
+  </section>`).join("");
+}
+
+function propsTab(markets) {
+  const players = new Map();
+  for (const market of markets) {
+    const name = propPlayer(market);
+    if (!name || !market.sides?.length || market.main === false) continue;
+    if (!players.has(name)) players.set(name, []);
+    players.get(name).push(market);
+  }
+  if (!players.size) return empty("Player props unavailable", "Polymarket US has no verified player props for this matchup yet.");
+  return Array.from(players).sort(([a], [b]) => a.localeCompare(b)).map(([player, picked]) =>
+    `<section class="panel"><div class="section-title"><h2>${safe(player)}</h2></div>
+      ${choiceTable(picked.flatMap((market) => market.sides.map((side, i) => ({market, side, link: i === 0}))))}
+      ${rulesFor(picked)}
+    </section>`).join("");
+}
+
+function sourceLink(source, label = "Source") {
+  const name = source?.name ?? source?.label ?? (typeof source === "string" && !source.startsWith("https:") ? source : "");
+  const url = externalUrl(source?.url ?? source);
+  return url ? `<a href="${url}" class="source-link" target="_blank" rel="noopener noreferrer">${safe(name || label)} ↗</a>` : safe(name);
+}
+
+function reportWeather(weather) {
+  if (!weather || typeof weather !== "object") return "";
+  const details = [];
+  if (finite(weather.temp_f ?? weather.temperature)) details.push(`${decimal(weather.temp_f ?? weather.temperature)}°F`);
+  if (finite(weather.wind_mph ?? weather.wind)) details.push(`Wind ${decimal(weather.wind_mph ?? weather.wind)} mph`);
+  if (finite(weather.gust_mph)) details.push(`Gusts ${decimal(weather.gust_mph)} mph`);
+  if (finite(weather.precip_probability ?? weather.precipitation_probability ?? weather.precip)) {
+    const chance = weather.precip_probability ?? weather.precipitation_probability ?? weather.precip;
+    details.push(`${pct(chance > 1 ? chance / 100 : chance)} precipitation chance`);
+  }
+  if (weather.roof) details.push(`Roof ${String(weather.roof).toLowerCase()}`);
+  if (weather.summary || weather.short_forecast) details.push(weather.summary || weather.short_forecast);
+  return details.length ? `<p class="inline-note weather">${details.map(safe).join(" · ")} ${sourceLink(weather.source)}</p>` : "";
+}
+
+function injuryTag(item) {
+  const probability = item.probability ?? item.play_probability;
+  const statuses = ["out", "active", "available", "confirmed out", "confirmed active", "inactive"];
+  const fixed = statuses.includes(String(item.status).toLowerCase()) || probability === 0 || probability === 1;
+  if (item.factored === false || item.applied === false) return "Impact unavailable";
+  if (item.tag) return item.tag;
+  if (!fixed && !finite(probability)) return "Model status unavailable";
+  return fixed ? "Factored into model" : "Uncertain — model blends scenarios";
+}
+
+function injuriesTab(game, visible) {
+  const rows = game.injuries ?? [];
+  const coverage = (typeof game.injury_coverage === "string" ? game.injury_coverage : game.injury_coverage?.message) || "";
+  if (!rows.length) return empty("No player availability entries", coverage || "No verified player availability entries are available for this matchup.");
+  const note = coverage ? `<p class="injury-head">${safe(coverage)}</p>` : "";
+  return `<section class="panel"><div class="section-title"><h2>Player availability</h2></div>${note}
+    <div class="scroll-table"><table>
+      <thead><tr><th scope="col">Player</th><th scope="col">Team</th><th scope="col">Status</th><th scope="col">Chance to play</th><th scope="col">Model status</th><th scope="col">Source</th></tr></thead>
+      <tbody>${rows.map((row) => `<tr>
+        <td class="contract">${safe(row.name ?? row.player)}</td><td>${safe(row.team?.name ?? row.team?.abbr ?? row.team)}</td>
+        <td>${safe(row.status)}</td><td>${pct(row.probability ?? row.play_probability)}</td>
+        <td>${safe(visible ? injuryTag(row) : "Freeze unavailable")}</td><td>${sourceLink(row.source ?? row.url)}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>
+  </section>`;
+}
+
+function nuggetsTab(game) {
+  const rows = game.nuggets ?? [];
+  if (!rows.length) return empty("No qualifying historical notes", "Notes appear when the historical records support a specific trend.");
+  return `<section class="panel">${rows.map((row) => {
+    const range = [row.from ?? row.first_date, row.to ?? row.last_date].filter(Boolean).map(safe).join(" to ");
+    const sample = Number.isInteger(row.n ?? row.sample) ? `${row.n ?? row.sample} games` : "";
+    return `<article class="nugget"><p>${safe(row.text)}</p><small>${[sample, range, sourceLink(row.source)].filter(Boolean).join(" · ")}</small></article>`;
+  }).join("")}</section>`;
+}
+
+function strengthChart(title, rows, game) {
+  if (!rows?.length) return "";
+  const label = (team) => team?.abbr ?? team?.name ?? team ?? DASH;
+  return `<section class="panel chart-panel">
+    <h2>${safe(title)}</h2>
+    <div class="chart-legend"><span><i class="legend-mark away"></i>${safe(label(game.away))}</span>
+    <span><i class="legend-mark home"></i>${safe(label(game.home))}</span></div>
+    ${rows.map((item) => {
+      const fill = (value) => finite(value) ? Math.min(100, Math.max(0, value)) : 0;
+      return `<div class="bar-metric"${item.detail ? ` title="${safe(item.detail)}"` : ""}>
+        <div class="metric-label"><strong>${safe(item.label)}</strong><span>${decimal(item.away)} / ${decimal(item.home)}</span></div>
+        <div class="metric-track"><span class="metric-fill away" style="--fill:${fill(item.away)}%"></span></div>
+        <div class="metric-track"><span class="metric-fill home" style="--fill:${fill(item.home)}%"></span></div>
+      </div>`;
+    }).join("")}
+  </section>`;
+}
+
+function pointsFor(kind, data) {
+  const points = (data || []).map((point) => ({x: point.x ?? point.value, p: point.p ?? point.probability}))
+    .filter((point) => finite(point.x) && finite(point.p) && point.p >= 0).sort((a, b) => a.x - b.x);
+  if (!points.length) return [];
+  const low = points[0].x;
+  const high = points.at(-1).x;
+  const width = Math.max(1, Math.ceil((high - low + 1) / 55));
+  const bins = [];
+  for (let left = low; left <= high; left += width) {
+    const right = Math.min(left + width - 1, high);
+    const p = points.reduce((acc, point) => point.x >= left && point.x <= right ? acc + point.p : acc, 0);
+    const name = left === right ? decimal(left) : `${decimal(left)} to ${decimal(right)}`;
+    bins.push({left, right, p, label: `${name} ${kind === "margin" ? "home margin" : "points"}, ${pct(p)} chance`});
+  }
+  return bins;
+}
+
+function distributionPanel(chartData, kind, line, game) {
+  const bins = pointsFor(kind, chartData[kind]);
+  if (!bins.length) return '<p class="inline-note">This score distribution is unavailable.</p>';
+  const peak = Math.max(...bins.map((item) => item.p), 0.0001);
+  const low = bins[0].left;
+  const high = bins.at(-1).right;
+  const markerAt = Math.min(100, Math.max(0, ((line - low + .5) / (high - low + 1)) * 100));
+  const range = chartData.percentiles?.[kind];
+  const lines = {margin: "Polymarket spread (home margin needed)", total: "Polymarket total"};
+  const kindLabel = kind === "margin" ? "Home scoring margin" : kind === "total" ? "Total points" : `${game[kind]?.name ?? kind} points`;
+  return `<div class="histogram-root">
+    ${Array.isArray(range) && finite(range[0]) && finite(range.at(-1)) ? `<p class="inline-note">90% of model outcomes fall between ${decimal(range[0])} and ${decimal(range.at(-1))}.</p>` : ""}
+    <div class="distribution" role="group" aria-label="${safe(kindLabel)} distribution">
+      ${bins.map((bin, index) => `<button class="dist-bin" type="button" style="--height:${(bin.p / peak) * 100}%"
+        tabindex="${index === Math.floor(bins.length / 2) ? 0 : -1}" title="${safe(bin.label)}" aria-label="${safe(bin.label)}"></button>`).join("")}
+      ${finite(line) ? `<span class="line-marker" style="--at:${markerAt}%"></span>` : ""}
+    </div>
+    <div class="range-labels"><span>${decimal(low)}</span><span>${decimal(high)}</span></div>
+    ${finite(line) ? `<div class="chart-legend"><span><i class="legend-mark" style="background:#eac587"></i>${lines[kind]} ${decimal(line)}</span></div>` : ""}
+    <p class="chart-tooltip" aria-live="polite">Hover or focus a bar to see its chance.</p>
+  </div>`;
+}
+
+function homeMarginLine(markets) {
+  const spread = markets.find((market) => marketFamily(market) === "spread");
+  if (!spread) return undefined;
+  const home = spread.sides?.find((side) => String(side.key).toLowerCase() === "home");
+  const spreadText = home?.label?.match(/([+\-−]\s*\d+(?:\.\d+)?)(?:\s*\))?$/u)?.[1];
+  const offset = spreadText ? Number(spreadText.replace(/\s/g, "").replace("−", "-")) : undefined;
+  const handicap = valueOf(home?.line, offset, spread.home_line);
+  return finite(handicap) ? -handicap : undefined;
+}
+
+function visualsTab(game, markets) {
+  const chart = game.visuals;
+  if (!chart || !Object.keys(chart).length) return empty("Visuals unavailable", "Charts appear when a forecast is available.");
+  const groups = [
+    ["margin", "Scoring margin"], ["total", "Total points"],
+    ["away", `${game.away?.abbr ?? "Away"} points`], ["home", `${game.home?.abbr ?? "Home"} points`],
+  ].filter(([key]) => Array.isArray(chart[key]) && chart[key].length);
+  const chartLines = {margin: homeMarginLine(markets), total: marketTotal(markets)};
+  const distributions = groups.length ? `<section class="panel chart-panel chart-wide">
+    <div class="section-title"><h2>Projected scoring range</h2>
+      <label class="sr-only" for="chart-kind">Score measure</label>
+      <select class="chart-select" id="chart-kind">${groups.map(([key, name]) => `<option value="${key}">${safe(name)}</option>`).join("")}</select>
+    </div><div id="histogram">${distributionPanel(chart, groups[0][0], chartLines[groups[0][0]], game)}</div>
+  </section>` : "";
+  return `<div class="chart-grid">
+    ${strengthChart("Team strength", chart.strength ?? chart.team_strength, game)}
+    ${strengthChart("Matchup strengths", chart.matchup ?? chart.matchup_strength, game)}
+    ${distributions}
+  </div>`;
+}
+
+export function bindChart(root, game, markets) {
+  const picker = root.querySelector("#chart-kind");
+  const histogram = root.querySelector("#histogram");
+  if (!picker || !histogram) return;
+  const lines = {margin: homeMarginLine(markets), total: marketTotal(markets)};
+  picker.addEventListener("change", () => {
+    histogram.innerHTML = distributionPanel(game.visuals, picker.value, lines[picker.value], game);
+  });
+  function select(button) {
+    if (!button?.classList.contains("dist-bin")) return;
+    histogram.querySelector(".chart-tooltip").textContent = button.getAttribute("aria-label");
+    histogram.querySelector("[data-selected]")?.removeAttribute("data-selected");
+    button.setAttribute("data-selected", "true");
+  }
+  histogram.addEventListener("pointerover", (event) => select(event.target));
+  histogram.addEventListener("focusin", (event) => select(event.target));
+  histogram.addEventListener("keydown", (event) => {
+    if (!event.target.classList.contains("dist-bin") || !["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+    event.preventDefault();
+    const buttons = Array.from(histogram.querySelectorAll(".dist-bin"));
+    const here = buttons.indexOf(event.target);
+    const next = event.key === "Home" ? 0 : event.key === "End" ? buttons.length - 1
+      : Math.max(0, Math.min(buttons.length - 1, here + (event.key === "ArrowRight" ? 1 : -1)));
+    event.target.tabIndex = -1;
+    buttons[next].tabIndex = 0;
+    buttons[next].focus();
+  });
+}
+
+export function gameHub(game, route, now, hasProps) {
+  const visible = freezeView(game, now);
+  const markets = visible.eligible ? (game.markets ?? []).filter((market) => market.main !== false) : [];
+  const tabs = gameTabs(hasProps);
+  const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "lines";
+  const renderTab = {
+    lines: () => linesTab(markets.filter((market) => marketCategory(market) === "Game Lines")),
+    props: () => propsTab(markets.filter((market) => marketCategory(market) === "Player Props")),
+    visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),
+    nuggets: () => nuggetsTab(game),
+    injuries: () => injuriesTab(game, visible.eligible),
+  };
+  return {
+    tab, markets,
+    html: `<a class="back-link" href="${routeLink(route.sport, "today")}">← Today’s Games</a>
+      <section class="panel detail-banner" aria-label="Matchup">
+        <div class="detail-versus">
+          ${teamLabel(game.away, "Away")}<div class="detail-time">${timeLabel(game.start)}
+          ${visible.label ? `<br>${safe(visible.label)}` : ""}</div>${teamLabel(game.home, "Home")}
+        </div>
+        ${reportWeather(game.weather)}
+      </section>
+      <nav class="detail-nav" aria-label="Matchup views">
+      ${tabs.map(([id, name]) => `<a class="detail-link" href="${routeLink(route.sport, "game", game.id, id)}"${tab === id ? ' aria-current="page"' : ""}>${name}</a>`).join("")}
+      </nav>
+      <div class="section-stack detail-content">${renderTab[tab]()}</div>`,
+  };
+}
