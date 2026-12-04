@@ -12,7 +12,6 @@ on:
     - cron: '47 11 * * *'
     - cron: '47 12 * * *'
     - cron: '7,12,22,27,37,42,52,57 * * * *'
-    - cron: '11,26,41,56 * * * *'
   workflow_dispatch:
     inputs:
       stage:
@@ -69,7 +68,6 @@ jobs:
             '17 11 * * *'|'47 11 * * *') stage=refresh; central_offset=-0500 ;;
             '17 12 * * *'|'47 12 * * *') stage=refresh; central_offset=-0600 ;;
             '7,12,22,27,37,42,52,57 * * * *') stage=active ;;
-            '11,26,41,56 * * * *') stage=grade ;;
             *) echo '::error::Unrecognized pipeline trigger'; exit 1 ;;
           esac
           if [[ -n "${central_offset:-}" && "$(date +%z)" == "$central_offset" ]]; then
@@ -116,9 +114,10 @@ jobs:
             python -m pipeline.run "$@" --state "$BUNDLE/state" --site dist
           }
           case "$STAGE" in
-            full) pipeline morning; pipeline grade ;;
+            full|morning) pipeline morning; pipeline grade ;;
+            refresh) pipeline refresh; pipeline grade ;;
             active) pipeline refresh --active-only ;;
-            audit) pipeline refresh; pipeline audit ;;
+            audit) pipeline refresh; pipeline grade; pipeline audit ;;
             *) pipeline "$STAGE" ;;
           esac
       - name: Independently verify calibration scores in R

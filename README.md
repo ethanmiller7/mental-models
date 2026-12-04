@@ -16,9 +16,8 @@ The workflow uses the repository’s automatic `GITHUB_TOKEN`. The generation jo
 | Trigger | Operation |
 | --- | --- |
 | 6:17 a.m. every day | Morning slate and history ingestion, followed by a broad refresh |
-| Every hour at :02, :17, :32, :47 | Update schedule, source coverage, projections, and game presentation |
+| Every hour at :02, :17, :32, :47 | Update schedules and projections, then reconcile verified finals and available official settlements |
 | Every five minutes between broad refreshes | Check games in the final pregame hour and collect price, freeze, and closing evidence |
-| Every hour at :11, :26, :41, :56 | Reconcile verified finals and available official settlements |
 | Tuesday at 6:47 a.m. | Broad refresh and walk-forward model audit |
 
 The workflow uses UTC cron and routes its morning and weekly jobs using Central Time. The morning run and the weekly audit replace their coincident broad refreshes. GitHub Actions can delay or skip scheduled runs. The 15-minute freeze is a data cutoff, and each receipt records the actual observation and freeze timestamps. If there is no eligible pre-cutoff forecast, the site reports a missed freeze. The browser moves started games to Results on the game clock even if a Pages deployment is queued.
