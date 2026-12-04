@@ -118,7 +118,7 @@ def build_nuggets(game, history, conditions, as_of):
             run.append(row)
         if len(run) >= 4:
             word = "won" if last > 0 else "lost"
-            add(run, f"{name} has {word} {len(run)} straight meetings{context}.",
+            add(run, f"{name} {word} {len(run)} straight meetings{context}.",
                 70 + min(15, len(run)))
 
     head_to_head = [row for row in previous if teams(row) == current]
