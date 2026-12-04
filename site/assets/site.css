@@ -56,8 +56,6 @@ h3 { font-size: 1rem; font-weight: 690; }
 .view-link { border: 1px solid transparent; padding: 7px 13px; border-radius: 6px; color: var(--muted); font-size: .83rem; font-weight: 650; white-space: nowrap; }
 .view-link[aria-current] { color: #eddcff; background: #a855f716; border-color: #a855f72d; }
 .view-link:hover { color: var(--text); }
-.testing { display: flex; align-items: center; gap: 10px; margin-bottom: 22px; padding: 13px 15px; background: #a855f71a; border: 1px solid #a855f74a; border-radius: 9px; color: #e5cbff; font-size: .87rem; line-height: 1.45; }
-.testing svg { flex: none; }
 .slate { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px; }
 .card, .panel { min-width: 0; border: 1px solid var(--stroke); background: var(--surface); border-radius: 13px; }
 .game-card { padding: 0; overflow: hidden; text-align: left; width: 100%; transition: border-color .16s, background .16s; }
@@ -103,6 +101,8 @@ h3 { font-size: 1rem; font-weight: 690; }
 .empty { border: 1px dashed var(--stroke); border-radius: 13px; background: #11111590; text-align: center; padding: 42px 20px; color: var(--muted); line-height: 1.55; }
 .empty h2, .empty strong { display: block; color: var(--text); margin-bottom: 5px; }
 .inline-note { color: var(--muted); font-size: .83rem; line-height: 1.5; }
+.total-explanation { margin-bottom: 8px; }
+.total-explanation strong { color: var(--text); }
 .inline-note a, .source-link { color: var(--purple-bright); text-decoration: underline; text-underline-offset: 3px; }
 .back-link { display: inline-flex; margin: 0 0 13px; color: var(--purple-bright); font-size: .86rem; font-weight: 680; }
 .detail-banner { padding: 19px; margin-bottom: 16px; }
@@ -173,11 +173,9 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
 .range-labels { display: flex; justify-content: space-between; color: var(--dim); font-size: .75rem; }
 .chart-tooltip { min-height: 30px; padding: 7px 0; color: #e3cbff; font-size: .82rem; }
 .injury-head { margin-bottom: 7px; font-size: .84rem; color: var(--muted); }
-.nugget { padding: 14px 0; border-bottom: 1px solid var(--stroke-subtle); }
+.nugget { padding: 12px 0; border-bottom: 1px solid var(--stroke-subtle); line-height: 1.5; }
 .nugget:first-child { padding-top: 0; }
 .nugget:last-child { border-bottom: 0; padding-bottom: 0; }
-.nugget p { line-height: 1.5; }
-.nugget small { display: block; margin-top: 5px; color: var(--muted); }
 .footer { display: flex; justify-content: space-between; gap: 12px; padding: 18px 0 24px; border-top: 1px solid var(--stroke-subtle); color: var(--dim); font-size: .75rem; }
 .footer a:hover { color: var(--purple-bright); }
 @media (min-width: 1260px) {

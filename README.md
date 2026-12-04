@@ -21,17 +21,20 @@ The workflow uses the repository’s automatic `GITHUB_TOKEN`. The generation jo
 | Every hour at :11, :26, :41, :56 | Reconcile verified finals and available official settlements |
 | Tuesday at 6:47 a.m. | Broad refresh and walk-forward model audit |
 
-The morning run and the weekly audit replace their coincident broad refreshes. GitHub Actions can delay or skip scheduled runs. The 15-minute freeze is a data cutoff, and each receipt records the actual observation and freeze timestamps. If there is no eligible pre-cutoff forecast, the site reports a missed freeze. The browser moves started games to Results on the game clock even if a Pages deployment is queued.
+The workflow uses UTC cron and routes its morning and weekly jobs using Central Time. The morning run and the weekly audit replace their coincident broad refreshes. GitHub Actions can delay or skip scheduled runs. The 15-minute freeze is a data cutoff, and each receipt records the actual observation and freeze timestamps. If there is no eligible pre-cutoff forecast, the site reports a missed freeze. The browser moves started games to Results on the game clock even if a Pages deployment is queued.
 
-Each sport begins its seven-day testing period with its first projection that has Polymarket coverage. The slate shows games for the current Central Time date. Results includes the frozen tracked contracts, settlement details, and the Model Health audit when outcomes are available.
+The slate shows games for the current Central Time date. Results includes the frozen tracked contracts, settlement details, and the Model Health audit when outcomes are available.
 
 ## Data and forecasts
 
 - The site displays projected scores and winner probabilities alongside Polymarket US main lines.
+- The projected total is the mean combined score across simulations. The Over and Under probabilities come from each simulated score compared with the Polymarket line.
 - NFL and NBA props use verified Polymarket US contracts. The site displays one eligible rung per player and stat family. College sports use game lines.
 - Face edge is the displayed model probability minus the displayed Polymarket probability. Paper results use the settlement value of the contract, including fractional payouts where supported.
 - Coverage varies by sport, game, and market. Incomplete official settlement evidence can leave a grade pending until the source appears.
 - Broadcast Nuggets queries historical evidence separately from the modeling inputs.
+
+The models refresh their team and player inputs as verified results arrive. Each weekly calibration audit uses at least 50 earlier settled games and a fresh set of 20 later games per sport and market family. An update has to improve Brier score by more than the paired game-level uncertainty margin and improve log loss against both the frozen forecasts and the Polymarket midpoint. Passing coefficients apply to future forecasts. The audit keeps a record of which games it has already evaluated.
 
 ## Archive and operation
 

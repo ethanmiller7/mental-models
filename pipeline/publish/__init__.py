@@ -109,7 +109,6 @@ def _feed_files(state):
     games = sorted((_game(game, saved.get((game["sport"], str(game["id"])))) for game in slate.get("games", [])),
                    key=lambda game: (game["start"], game["sport"], str(game["id"])))
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
-                              "testing_started_at": slate.get("testing_started_at", {}),
                               "sources": slate.get("sources", {})}
     archives, index = _archive(journal, frozen_records)
     index["archives"] = {sport: [] for sport in SPORTS}

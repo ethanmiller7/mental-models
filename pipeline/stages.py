@@ -8,7 +8,7 @@ import os
 
 from pipeline.common import SPORTS, Http, day, instant, now, read_json, stamp, write_json
 from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
-from pipeline.ledger.metrics import fit_parameters, logistic, logit, tier
+from pipeline.ledger.metrics import calibration_logit, fit_parameters, logistic, tier
 from pipeline.ledger.settlement import grade_market
 from pipeline.models.joint_score import InsufficientHistory, forecast_game, prepare_ratings
 from pipeline.models.props import project_props
@@ -70,19 +70,21 @@ def _prop_forecasts(market, side, forecast, calibration):
     raw = side.get("face")
     if model is None:
         return {"raw": raw}
-    if raw is None:
-        return {"raw": None, "independent": independent, "blend": model}
-    parameters = calibration.get(market["family"], {})
+    result = {"raw": raw, "independent": independent, "blend": model}
     primary = next((value for value in market["sides"] if value.get("long")), market["sides"][0])
-    recalibrated = logistic(parameters.get("market_intercept", 0) + parameters.get("market_slope", 1) * logit(primary["face"]))
-    default_blend = model
-    if "n" in parameters and independent is not None:
-        source = independent if side["key"] == primary["key"] else 1 - independent
-        primary_raw = primary["face"]
-        blended = logistic(logit(primary_raw) + parameters["alpha"] + parameters["beta"] * (logit(source) - logit(primary_raw)))
-        default_blend = blended if side["key"] == primary["key"] else 1 - blended
-    return {"raw": raw, "recalibrated": recalibrated if side["key"] == primary["key"] else 1 - recalibrated,
-            "independent": independent, "blend": default_blend}
+    primary_raw = primary.get("face")
+    if raw is None or primary_raw is None:
+        return result
+    parameters = calibration.get(market["family"], {})
+    market_logit = calibration_logit(primary_raw)
+    same_side = side["key"] == primary["key"]
+    recalibrated = logistic(parameters.get("market_intercept", 0) + parameters.get("market_slope", 1) * market_logit)
+    result["recalibrated"] = recalibrated if same_side else 1 - recalibrated
+    if {"alpha", "beta"} <= parameters.keys() and independent is not None:
+        source = calibration_logit(independent if same_side else 1 - independent)
+        blended = logistic(market_logit + parameters["alpha"] + parameters["beta"] * (source - market_logit))
+        result["blend"] = blended if same_side else 1 - blended
+    return result
 
 
 def _market_view(market, game_values, prop_values, calibration):
@@ -136,6 +138,7 @@ class Pipeline:
         self.slate_path = state / "working" / "slate.json"
         self.retries_path = state / "working" / "settlement_retries.json"
         self.calibration_path = state / "working" / "calibration.json"
+        self.calibration_audit_path = state / "working" / "calibration_audit.json"
         client = Http()
         if sports is None:
             from pipeline.sources.sports import SportsSources
@@ -180,11 +183,11 @@ class Pipeline:
                 quote_jobs[key] = (game, event_lists[game["sport"]], pre_cutoff and quote_now <= start - FREEZE_LEAD)
         return event_lists, _parallel(quote_jobs, lambda job: self._quote(*job))
 
-    def _save_slate(self, previous, games, date, testing, sources):
+    def _save_slate(self, previous, games, date, sources):
         keep_from = date - timedelta(days=3)
         retained = sorted((game for game in games.values() if day(game["start"]) >= keep_from),
                           key=lambda game: (game["start"], game["sport"], game["id"]))
-        latest = {"games": retained, "date": str(date), "testing_started_at": testing, "sources": sources}
+        latest = {"games": retained, "date": str(date), "sources": sources}
         if {key: value for key, value in previous.items() if key != "generated_at"} != latest:
             write_json(self.slate_path, {**latest, "generated_at": stamp(self.clock())})
 
@@ -196,7 +199,6 @@ class Pipeline:
         date = day(started)
         previous = read_json(self.slate_path, {})
         games = {game_key(game): game for game in previous.get("games", ())}
-        testing = dict(previous.get("testing_started_at", {}))
         sources = {sport: dict(status) for sport, status in previous.get("sources", {}).items()}
         fresh = previous.get("date") == str(date)
         selected = SPORTS
@@ -288,14 +290,12 @@ class Pipeline:
                                   calibration.get(sport, {}), captured, ratings[sport])
             games[key] = view
             self.journal.save_candidate(game, view, captured)
-            if view["projection"] and any(side.get("face") is not None for market in offered for side in market["sides"]):
-                testing.setdefault(sport, stamp(captured))
             updated_count += bool(view["projection"])
             self._mark_boundaries(game, self.clock())
         for game in games.values():
             self._mark_boundaries(game, self.clock())
         self.journal.trim_working(started)
-        self._save_slate(previous, games, date, testing, sources)
+        self._save_slate(previous, games, date, sources)
         LOG.info("Refreshed %d upcoming projections from %d scheduled games", updated_count, len(games))
 
     @staticmethod
@@ -380,7 +380,7 @@ class Pipeline:
         count = 0
         for outcome in grades.values():
             if outcome is not None:
-                self.journal.record_market_grade(game, outcome)
+                self.journal.record_market_grade(game, {**outcome, "recorded_at": stamp(self.clock())})
                 count += 1
         complete = bool((source_final or details.get("status") == "canceled")
                         and len(settled) + count == len(game["markets"]))
@@ -396,7 +396,11 @@ class Pipeline:
             game = frozen["game"]
             rows.extend(ledger_rows(frozen, self.journal.grades(game), self.journal.at("closing", game)))
         old = read_json(self.calibration_path, {})
-        fitted = fit_parameters(rows, old)
+        prior_audits = read_json(self.calibration_audit_path, {})
+        fitted, audits = fit_parameters(rows, observed=self.clock(), previous=old, previous_audits=prior_audits)
         write_json(self.calibration_path, fitted)
-        LOG.info("Audited %d frozen contract sides; fitted %d sport/family calibration groups",
-                 len(rows), sum(len(groups) for groups in fitted.values()))
+        write_json(self.calibration_audit_path, audits)
+        changes = sum(parameters != old.get(sport, {}).get(family)
+                      for sport, groups in fitted.items() for family, parameters in groups.items())
+        LOG.info("Audited %d frozen contract sides; updated %d sport/family calibration groups",
+                 len(rows), changes)

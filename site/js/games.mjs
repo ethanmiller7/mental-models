@@ -1,6 +1,6 @@
 import {
   DASH, badge, bestBadge, decimal, edgeClass, edgeLabel, externalUrl, finite, freezeView,
-  marketCategory, marketFamily, normalizedTier, pct, rounded, routeLink, safe, sportName, teamLabel,
+  marketCategory, marketFamily, normalizedTier, pct, routeLink, safe, sportName, teamLabel,
   timeLabel, valueOf, validDate,
 } from "./data.mjs";
 
@@ -26,6 +26,14 @@ function marketTotal(markets) {
   return valueOf(total?.line, total?.threshold);
 }
 
+function displayedScore(projection) {
+  if (!finite(projection?.away) || !finite(projection?.home)) return projection;
+  const total = Math.round((projection.away + projection.home) * 10);
+  // Round the score pair together so the displayed scores add to the displayed total.
+  const away = Math.round((total + (projection.away - projection.home) * 10) / 2);
+  return {away: away / 10, home: (total - away) / 10, total: total / 10};
+}
+
 function selectionName(market, side) {
   if (marketCategory(market) === "Player Props" && /^(yes|no)$/i.test(side?.label)) {
     return `${market.label} · ${side.label}`;
@@ -36,6 +44,7 @@ function selectionName(market, side) {
 export function gameCard(game, now) {
   const frozen = freezeView(game, now);
   const projection = frozen.eligible ? game.projection : {};
+  const score = displayedScore(projection);
   const markets = frozen.eligible ? (game.markets ?? []).filter((market) => market.main !== false) : [];
   const best = bestBadge(markets);
   const modelAway = valueOf(projection?.away_win, winnerSide(markets, game.away, "away")?.model);
@@ -52,13 +61,13 @@ export function gameCard(game, now) {
       <span class="column-label">Team</span><span class="column-label">Model<br>Win %</span>
       <span class="column-label">Polymarket<br>Win %</span><span class="column-label">Projected<br>Score</span>
       ${teamLabel(game.away, "Away")}${displayNumber(pct(modelAway), "model")}
-      ${displayNumber(pct(winnerSide(markets, game.away, "away")?.face), "market")}${displayNumber(rounded(projection?.away))}
+      ${displayNumber(pct(winnerSide(markets, game.away, "away")?.face), "market")}${displayNumber(decimal(score?.away))}
       ${teamLabel(game.home, "Home")}${displayNumber(pct(modelHome), "model")}
-      ${displayNumber(pct(winnerSide(markets, game.home, "home")?.face), "market")}${displayNumber(rounded(projection?.home))}
+      ${displayNumber(pct(winnerSide(markets, game.home, "home")?.face), "market")}${displayNumber(decimal(score?.home))}
     </div>
     <div class="card-foot">
       <div class="card-foot-group">
-        <span>Projected total <strong>${decimal(projection?.total)}</strong></span>
+        <span>Projected total <strong>${decimal(score?.total)}</strong></span>
         <span>Polymarket O/U <strong>${decimal(marketTotal(markets))}</strong></span>
       </div>
       <span class="card-arrow" aria-hidden="true">↗</span>
@@ -99,12 +108,15 @@ function rulesFor(markets) {
   }).join("");
 }
 
-function linesTab(markets) {
+function linesTab(markets, projection) {
   const labels = {winner: "Winner", spread: "Point Spread", total: "Over/Under Total"};
   const groups = ["winner", "spread", "total"].map((family) => ({family, market: markets.find((item) => marketFamily(item) === family)}));
   if (groups.every(({market}) => !market?.sides?.length)) return empty("Main lines unavailable", EMPTY_MARKETS);
+  const projectedTotal = displayedScore(projection)?.total;
+  const hasComparison = (family, market) => family === "total" && finite(market?.line) && finite(projectedTotal);
   return groups.map(({family, market}) => `<section class="panel"><div class="section-title"><h2>${labels[family]}</h2>
-    ${market && finite(market.line) ? `<span class="inline-note">Main line ${decimal(market.line)}</span>` : ""}</div>
+    ${market && finite(market.line) ? `<span class="inline-note">${family === "total" ? "Polymarket O/U" : "Main line"} ${decimal(market.line)}</span>` : ""}</div>
+      ${hasComparison(family, market) ? `<p class="inline-note total-explanation"><strong>Projected total ${decimal(projectedTotal)}</strong> is the average combined score across simulations. The percentages below use the Polymarket line.</p>` : ""}
       ${market?.sides?.length ? choiceTable(market.sides.map((side, i) => ({market, side, link: i === 0}))) + rulesFor([market])
       : '<p class="inline-note">The main market is currently unavailable.</p>'}
   </section>`).join("");
@@ -175,13 +187,9 @@ function injuriesTab(game, visible) {
 }
 
 function nuggetsTab(game) {
-  const rows = game.nuggets ?? [];
-  if (!rows.length) return empty("No qualifying historical notes", "Notes appear when the historical records support a specific trend.");
-  return `<section class="panel">${rows.map((row) => {
-    const range = [row.from ?? row.first_date, row.to ?? row.last_date].filter(Boolean).map(safe).join(" to ");
-    const sample = Number.isInteger(row.n ?? row.sample) ? `${row.n ?? row.sample} games` : "";
-    return `<article class="nugget"><p>${safe(row.text)}</p><small>${[sample, range, sourceLink(row.source)].filter(Boolean).join(" · ")}</small></article>`;
-  }).join("")}</section>`;
+  const rows = (game.nuggets ?? []).filter((row) => row.text?.trim());
+  if (!rows.length) return empty("No matchup notes");
+  return `<section class="panel">${rows.map((row) => `<p class="nugget">${safe(row.text)}</p>`).join("")}</section>`;
 }
 
 function strengthChart(title, rows, game) {
@@ -308,7 +316,8 @@ export function gameHub(game, route, now, hasProps) {
   const tabs = gameTabs(hasProps);
   const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "lines";
   const renderTab = {
-    lines: () => linesTab(markets.filter((market) => marketCategory(market) === "Game Lines")),
+    lines: () => linesTab(markets.filter((market) => marketCategory(market) === "Game Lines"),
+      visible.eligible ? game.projection : null),
     props: () => propsTab(markets.filter((market) => marketCategory(market) === "Player Props")),
     visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),
     nuggets: () => nuggetsTab(game),

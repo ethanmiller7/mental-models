@@ -32,7 +32,6 @@ export const timeLabel = (value) => validDate(value) ? timeFormatter.format(new 
 export const validDate = (value) => value != null && !Number.isNaN(new Date(value).getTime());
 export const pct = (value) => finite(value) ? percentageFormatter.format(value) : DASH;
 export const decimal = (value) => finite(value) ? decimalFormatter.format(value) : DASH;
-export const rounded = (value) => finite(value) ? String(Math.round(value)) : DASH;
 export const edgeLabel = (value) => finite(value) ? `${value > 0 ? "+" : ""}${pct(value)}` : DASH;
 export const stat = (value) => finite(value) ? value.toFixed(3) : DASH;
 export const sportName = (sport) => SPORTS.find((choice) => choice.id === sport)?.name ?? sport;
@@ -76,12 +75,6 @@ export async function loadFeed(path) {
   const res = await fetch(url, {cache: "no-cache", headers: {Accept: "application/json"}});
   if (!res.ok) throw new Error(`Feed unavailable (${res.status})`);
   return res.json();
-}
-
-export function testDay(startedAt, now = Date.now()) {
-  if (!validDate(startedAt)) return null;
-  const days = (now - new Date(startedAt).getTime()) / 86400000;
-  return days >= 0 && days < 7 ? Math.floor(days) + 1 : null;
 }
 
 export function scheduledForToday(game, now) {

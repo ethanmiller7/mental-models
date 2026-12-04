@@ -95,6 +95,7 @@ class PipelineStageTest(unittest.TestCase):
             self.assertIn("total", closing["quotes"])
             self.assertEqual(record, stage.journal.path("frozen", game).read_bytes())
             self.assertAlmostEqual(rows[0]["clv"], .03)
+            self.assertEqual(rows[0]["settled_at"], stamp(self.start + timedelta(hours=4)))
             stage.audit()
 
 

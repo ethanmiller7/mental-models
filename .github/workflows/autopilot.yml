@@ -4,20 +4,15 @@ on:
   push:
     branches: [main]
   schedule:
-    - cron: '2,32 * * * *'
-      timezone: America/Chicago
-    - cron: '17,47 0-5,7-23 * * *'
-      timezone: America/Chicago
-    - cron: '47 6 * * 0,1,3-6'
-      timezone: America/Chicago
+    # The 11 and 12 UTC slots route morning and audit work in Central Time.
+    - cron: '2,17,32,47 0-10,13-23 * * *'
+    - cron: '2,32 11,12 * * *'
+    - cron: '17 11 * * *'
+    - cron: '17 12 * * *'
+    - cron: '47 11 * * *'
+    - cron: '47 12 * * *'
     - cron: '7,12,22,27,37,42,52,57 * * * *'
-      timezone: America/Chicago
-    - cron: '17 6 * * *'
-      timezone: America/Chicago
     - cron: '11,26,41,56 * * * *'
-      timezone: America/Chicago
-    - cron: '47 6 * * 2'
-      timezone: America/Chicago
   workflow_dispatch:
     inputs:
       stage:
@@ -69,14 +64,21 @@ jobs:
             trigger=full
           fi
           case "$trigger" in
-            full) stage=full ;;
-            morning|'17 6 * * *') stage=morning ;;
-            refresh|'2,32 * * * *'|'17,47 0-5,7-23 * * *'|'47 6 * * 0,1,3-6') stage=refresh ;;
+            full|morning|refresh|grade|audit) stage="$trigger" ;;
+            '2,17,32,47 0-10,13-23 * * *'|'2,32 11,12 * * *') stage=refresh ;;
+            '17 11 * * *'|'47 11 * * *') stage=refresh; central_offset=-0500 ;;
+            '17 12 * * *'|'47 12 * * *') stage=refresh; central_offset=-0600 ;;
             '7,12,22,27,37,42,52,57 * * * *') stage=active ;;
-            grade|'11,26,41,56 * * * *') stage=grade ;;
-            audit|'47 6 * * 2') stage=audit ;;
+            '11,26,41,56 * * * *') stage=grade ;;
             *) echo '::error::Unrecognized pipeline trigger'; exit 1 ;;
           esac
+          if [[ -n "${central_offset:-}" && "$(date +%z)" == "$central_offset" ]]; then
+            if [[ "$trigger" == '17 '* ]]; then
+              stage=morning
+            elif [[ "$(date +%u)" == 2 ]]; then
+              stage=audit
+            fi
+          fi
           printf 'name=%s\ndate=%s\n' "$stage" "$(date +%F)" >> "$GITHUB_OUTPUT"
           printf 'BUNDLE=%s/mental-models\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Restore the public forecast ledger

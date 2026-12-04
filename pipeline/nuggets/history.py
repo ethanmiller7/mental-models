@@ -84,8 +84,8 @@ def _teammate_shots(rows, team, injuries, add):
             if high - low < 3 or high < low * 1.25:
                 continue
             sample = sorted([row for row, _ in absent + present], key=lambda row: row["start"], reverse=True)
-            add(sample, f"{player['name']} took {high:.1f} shots per 36 minutes in {len(absent)} games "
-                f"{injury['name']} sat out, compared with {low:.1f} in {len(present)} games they played together.",
+            add(sample, f"{player['name']} averaged {high - low:.1f} more shots per 36 minutes "
+                f"with {injury['name']} out.",
                 70 + min(12, round(high - low)), "Archived player box scores")
 
 
@@ -105,7 +105,7 @@ def build_nuggets(game, history, conditions, as_of):
             notes.append({"text": text, "n": len(rows), "from": str(day(rows[-1]["start"])),
                           "to": str(day(rows[0]["start"])), "rank": rank, "source": source})
 
-    def streak(rows, who, label):
+    def streak(rows, who, name, context):
         if not rows:
             return
         last = result(rows[0], who)
@@ -118,7 +118,7 @@ def build_nuggets(game, history, conditions, as_of):
             run.append(row)
         if len(run) >= 4:
             word = "won" if last > 0 else "lost"
-            add(run, f"{label} has {word} {len(run)} straight in this spot.",
+            add(run, f"{name} has {word} {len(run)} straight meetings{context}.",
                 70 + min(15, len(run)))
 
     head_to_head = [row for row in previous if teams(row) == current]
@@ -127,9 +127,9 @@ def build_nuggets(game, history, conditions, as_of):
         who = team_id(candidate)
         name = candidate["name"]
         if who == team_id(game["away"]):
-            streak(head_to_head, who, f"{name} in this matchup")
+            streak(head_to_head, who, name, "")
         if venue_head and len(venue_head) < len(head_to_head):
-            streak(venue_head, who, f"{name} against this opponent at this venue")
+            streak(venue_head, who, name, " at this venue")
         team_games = [row for row in previous if who in teams(row)]
         if not team_games:
             continue
@@ -143,16 +143,17 @@ def build_nuggets(game, history, conditions, as_of):
                         and venue(earlier) != venue(next_earlier)):
                     rest_rows.append(earlier)
             if team_id(game["away"]) == who and venue(game) != venue(team_games[0]):
-                split(rest_rows[:20], who, f"{name} on {idle} calendar day{'s' if idle != 1 else ''} of turnaround after traveling", add, 55)
+                rest = "after playing the day before" if idle == 1 else "after playing earlier the same day"
+                split(rest_rows[:20], who, name, f"on the road {rest} at a different venue", add, 55)
         if game.get("neutral"):
             neutral = [row for row in team_games if row.get("neutral")][:16]
-            split(neutral, who, f"{name} at neutral venues", add, 49)
+            split(neutral, who, name, "at neutral venues", add, 49)
         if high_wind(conditions):
             in_wind = [row for row in team_games if high_wind(row)][:20]
-            split(in_wind, who, f"{name} outdoors in at least 15 mph wind", add, 65)
+            split(in_wind, who, name, "outdoors in winds of 15 mph or more", add, 65)
             wind_road = [row for row in in_wind if team_id(row["away"]) == who and not row.get("neutral")]
             if team_id(game["away"]) == who and not game.get("neutral"):
-                split(wind_road, who, f"{name} as a visitor in at least 15 mph wind", add, 75)
+                split(wind_road, who, name, "on the road in winds of 15 mph or more", add, 75)
         if game["sport"] == "NBA":
             _teammate_shots(team_games, who, conditions.get("injuries") or (), add)
 
@@ -173,12 +174,12 @@ def build_nuggets(game, history, conditions, as_of):
     return output[:6]
 
 
-def split(rows, team, context, add, rank):
+def split(rows, team, name, context, add, rank):
     counts = defaultdict(int)
     for row in rows:
         counts[result(row, team)] += 1
     sample = counts[1] + counts[-1] + counts[0]
     if sample >= 5 and max(counts[1], counts[-1]) / sample >= .8:
         ties = f"–{counts[0]}" if counts[0] else ""
-        add(rows, f"{context} has gone {counts[1]}–{counts[-1]}{ties} in its last {sample} games in this spot.",
+        add(rows, f"{name} is {counts[1]}–{counts[-1]}{ties} {context} in the games tracked.",
             rank + round(10 * max(counts[1], counts[-1]) / sample))

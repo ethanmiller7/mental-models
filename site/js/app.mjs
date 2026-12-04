@@ -1,6 +1,6 @@
 import {
   SPORTS, dateKey, dateLabel, freezeView, hasStarted, loadFeed, readRoute, routeLink, rowsForPendingGames,
-  scheduledForToday, sportName, testDay, timeLabel, validDate,
+  scheduledForToday, sportName, timeLabel, validDate,
 } from "./data.mjs";
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
 import {resultsShell, updateResults} from "./results.mjs";
@@ -10,7 +10,6 @@ const STALE_AFTER = 35 * 60_000;
 const view = document.querySelector("#view");
 const sports = document.querySelector("#sports");
 const views = document.querySelector("#views");
-const testing = document.querySelector("#testing");
 const statusDot = document.querySelector("#status-dot");
 const feedStatus = document.querySelector("#feed-status");
 const heading = document.querySelector("#page-title");
@@ -124,10 +123,6 @@ function render() {
   heading.textContent = title;
   dateLine.textContent = route.view === "today" ? `${sportName(route.sport)} · ${dateLabel(now)}` : sportName(route.sport);
   document.title = `${route.sport} ${title} | Mental Models`;
-  const testingDay = testDay(slate?.testing_started_at?.[route.sport], now);
-  testing.innerHTML = testingDay ? `<div class="testing" role="note">
-    <svg viewBox="0 0 20 20" width="18" height="18" fill="none" aria-hidden="true"><circle cx="10" cy="10" r="8" stroke="currentColor" stroke-width="1.5"/><path d="M10 9v5m0-8v1" stroke="currentColor" stroke-width="1.5"/></svg>
-    <strong>TESTING MODE — TRACKING ONLY (Day ${testingDay} of 7 — Do Not Place Live Bets Yet)</strong></div>` : "";
   view.setAttribute("aria-busy", String(!slate && !slateFailed && route.view !== "results"));
 
   if (route.view === "results") {

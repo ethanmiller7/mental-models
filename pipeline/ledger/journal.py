@@ -188,7 +188,10 @@ def ledger_rows(frozen, grades, closing):
                            "tier": side.get("tier"), "forecasts": side.get("forecasts", {}),
                            "actual": actual_grade.get("actual", payload.get("actual")),
                            "grade": grade, "payout": payout, "roi": entry_return, "clv": delta,
-                           "grade_source": actual_grade.get("source")})
+                           "grade_source": actual_grade.get("source"),
+                           "settled_at": actual_grade.get("recorded_at") or (
+                               payload.get("recorded_at") if actual_grade.get("source") == "verified_final_score" else None
+                           )})
     if output:
         return output
     return [{**base, "id": f"{game['id']}:coverage", "category": "game_lines", "market": "Game",

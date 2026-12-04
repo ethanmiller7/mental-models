@@ -2,10 +2,16 @@
 
 import math
 from collections import defaultdict
+from statistics import mean, stdev
+
+from pipeline.common import instant, stamp
 
 FORECASTS = ("raw", "recalibrated", "independent", "blend")
 TIERS = ("MENTAL PLAY", "STRONG PLAY", "PLAY", "UNDERDOG VALUE", "CAUTION", "PASS")
 GRADE_KEYS = {"WIN": "wins", "LOSS": "losses", "PUSH": "pushes", "VOID": "voids", "SPLIT": "splits"}
+TRAINING_GAMES = 50
+HOLDOUT_GAMES = 20
+ONE_SIDED_95 = 1.645
 
 
 def tier(model, face):
@@ -118,50 +124,124 @@ def health(rows, projections):
     return output
 
 
-def fit_parameters(rows, previous=None):
-    from scipy.optimize import minimize
-    import numpy as np
-
+def _calibration_games(rows, observed):
     groups = defaultdict(list)
     seen = set()
     for row in rows:
         forecasts = row.get("forecasts", {})
+        freeze = row.get("freeze", {})
         if (not row.get("primary") or row.get("grade") not in {"WIN", "LOSS"}
-                or forecasts.get("raw") is None or forecasts.get("independent") is None):
+                or freeze.get("status") != "FROZEN" or not freeze.get("captured_at") or not row.get("settled_at")
+                or any(not isinstance(forecasts.get(name), (int, float)) or not 0 <= forecasts[name] <= 1
+                       for name in FORECASTS)):
+            continue
+        captured, settled = instant(freeze["captured_at"]), instant(row["settled_at"])
+        if not captured < settled <= observed:
             continue
         unique = (row["sport"], row["family"], row["game_id"], row["market_id"])
         if unique not in seen:
             seen.add(unique)
-            groups[(row["sport"], row["family"])].append(row)
+            groups[(row["sport"], row["family"])].append((captured, settled, row))
+    return groups
+
+
+def calibration_logit(value):
+    return logit(min(.999, max(.001, value)))
+
+
+def _challengers(training):
+    import numpy as np
+    from scipy.optimize import minimize
+
+    features = np.array([(calibration_logit(row["forecasts"]["raw"]),
+                          calibration_logit(row["forecasts"]["independent"]),
+                          int(row["grade"] == "WIN")) for row in training])
+    market, independent, outcome = features.T
+    games = defaultdict(int)
+    for row in training:
+        games[row["game_id"]] += 1
+    weights = np.array([1 / games[row["game_id"]] for row in training])
+
+    def fit(offset, predictor, start, bounds):
+        def objective(coefficients):
+            z = offset + coefficients[0] + coefficients[1] * predictor
+            return float(np.sum(weights * (np.logaddexp(0, z) - outcome * z))
+                         + 20 * np.sum((coefficients - np.asarray(start)) ** 2))
+
+        result = minimize(objective, start, method="L-BFGS-B", bounds=bounds)
+        return tuple(map(float, result.x)) if result.success else None
+
+    return {"blend": fit(market, independent - market, (0, 0), [(-1, 1), (0, 1)]),
+            "recalibrated": fit(0, market, (0, 1), [(-1, 1), (.2, 2)])}
+
+
+def _loss(probability, outcome):
+    return -math.log(bounded(probability if outcome else 1 - probability))
+
+
+def _passes_holdout(holdout, variant, coefficients):
+    if coefficients is None:
+        return False
+    intercept, slope = coefficients
+    comparisons = {name: defaultdict(list) for name in (variant, "raw")}
+    for row in holdout:
+        forecasts = row["forecasts"]
+        market = calibration_logit(forecasts["raw"])
+        if variant == "blend":
+            independent = calibration_logit(forecasts["independent"])
+            candidate = logistic(market + intercept + slope * (independent - market))
+        else:
+            candidate = logistic(intercept + slope * market)
+        actual = int(row["grade"] == "WIN")
+        for baseline, games in comparisons.items():
+            before = forecasts[baseline]
+            games[row["game_id"]].append(((before - actual) ** 2 - (candidate - actual) ** 2,
+                                          _loss(before, actual) - _loss(candidate, actual)))
+
+    for games in comparisons.values():
+        brier = [mean(loss[0] for loss in recorded) for recorded in games.values()]
+        log_loss = [mean(loss[1] for loss in recorded) for recorded in games.values()]
+        # Each matchup contributes one paired observation, including matchups
+        # with many player props. A tiny positive average is not sufficient.
+        margin = ONE_SIDED_95 * stdev(brier) / math.sqrt(len(brier))
+        if mean(brier) <= max(1e-10, margin) or mean(log_loss) <= 0:
+            return False
+    return True
+
+
+def fit_parameters(rows, *, observed, previous=None, previous_audits=None):
+    """Evaluate prospective probability calibration without using future grades."""
+    observed = instant(observed)
     fitted = {sport: dict(families) for sport, families in (previous or {}).items()}
-    for (sport, family), group in groups.items():
-        event_ids = {row["game_id"] for row in group}
-        if len(event_ids) < 50:
+    audits = {sport: dict(families) for sport, families in (previous_audits or {}).items()}
+    for (sport, family), group in _calibration_games(rows, observed).items():
+        active = fitted.get(sport, {}).get(family, {})
+        prior = audits.get(sport, {}).get(family, {})
+        after = max(active.get("activated_at", ""), prior.get("evaluated_through", ""))
+        game_times = {row["game_id"]: captured for captured, _, row in group if stamp(captured) > after}
+        if len(game_times) < HOLDOUT_GAMES:
             continue
-        features = np.array([(logit(row["forecasts"]["raw"]),
-                              logit(row["forecasts"]["independent"]),
-                              int(row["grade"] == "WIN")) for row in group])
-        market, independent, outcome = features.T
-        games = defaultdict(int)
-        for row in group:
-            games[row["game_id"]] += 1
-        weights = np.array([1 / games[row["game_id"]] for row in group])
-
-        def fit(offset, predictor, start, bounds):
-            intercept, slope = start
-
-            def objective(coefs):
-                z = offset + coefs[0] + coefs[1] * predictor
-                return float(np.sum(weights * (np.logaddexp(0, z) - outcome * z))
-                             + 20 * ((coefs[0] - intercept) ** 2 + (coefs[1] - slope) ** 2))
-
-            outcome_fit = minimize(objective, start, method="L-BFGS-B", bounds=bounds)
-            return outcome_fit.x if outcome_fit.success else start
-
-        alpha, beta = fit(market, independent - market, (0, 0), [(-1, 1), (0, 1)])
-        offset, slope = fit(0, market, (0, 1), [(-1, 1), (.2, 2)])
-        fitted.setdefault(sport, {})[family] = {"alpha": float(alpha), "beta": float(beta),
-                                               "market_intercept": float(offset),
-                                               "market_slope": float(slope),
-                                               "n": len(event_ids)}
-    return fitted
+        latest_ids = set(sorted(game_times, key=lambda key: (game_times[key], str(key)))[-HOLDOUT_GAMES:])
+        stop = min(game_times[key] for key in latest_ids)
+        holdout = [row for _, _, row in group if row["game_id"] in latest_ids]
+        training = [row for captured, settled, row in group
+                    if row["game_id"] not in latest_ids and captured < stop and settled < stop]
+        trained_games = len({row["game_id"] for row in training})
+        if trained_games < TRAINING_GAMES or len({row["grade"] for row in training}) < 2:
+            continue
+        candidates = _challengers(training)
+        decision = {"evaluated_through": stamp(max(game_times.values())), "training_games": trained_games,
+                    "holdout_games": len(latest_ids)}
+        adjustment = {}
+        for variant, keys in (("blend", ("alpha", "beta")),
+                              ("recalibrated", ("market_intercept", "market_slope"))):
+            candidate = candidates[variant]
+            promoted = len({row["grade"] for row in holdout}) == 2 and _passes_holdout(holdout, variant, candidate)
+            decision[variant] = "promoted" if promoted else "retained"
+            if promoted:
+                adjustment.update(zip(keys, candidate, strict=True))
+        audits.setdefault(sport, {})[family] = decision
+        if adjustment:
+            fitted.setdefault(sport, {})[family] = {**active, **adjustment, "n": trained_games,
+                                                   "activated_at": stamp(observed)}
+    return fitted, audits
