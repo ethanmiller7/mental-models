@@ -213,7 +213,10 @@ def _conference_game(data, game, cutoff):
         zone = raw.get("conferenceTimeZone")
         scheduled = _conference_time(footer.get("date"), footer.get("time"), zone)
         posted = _conference_time(raw.get("publishDate"), raw.get("postedTime"), zone)
-        if not scheduled or not posted or abs(scheduled - start) > timedelta(minutes=30) or +                posted > cutoff or not timedelta() <= start - posted <= timedelta(days=5):
+        if (
+            not scheduled or not posted or abs(scheduled - start) > timedelta(minutes=30)
+            or posted > cutoff or not timedelta() <= start - posted <= timedelta(days=5)
+        ):
             continue
         teams = {}
         for document in raw.get("games") or []:
