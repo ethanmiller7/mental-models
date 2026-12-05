@@ -4,7 +4,6 @@ import {
 } from "./data.mjs";
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
 import {resultsShell, updateResults} from "./results.mjs";
-import {mountWayumsin} from "./wayumsin.mjs";
 
 const SLOT = 300_000;
 const STALE_AFTER = 35 * 60_000;
@@ -42,14 +41,6 @@ const chosenSport = () => SPORTS.find(({id}) => id === route.sport);
 const choices = () => slate?.games?.filter((game) => game.sport === route.sport) ?? [];
 const selectedGame = () => route.view === "game" ? choices().find((game) => String(game.id) === route.id) : null;
 const manifests = (sport) => index?.archives?.[sport] ?? [];
-const wayumsin = mountWayumsin(document.querySelector("#wayumsin"), {
-  getFacts: readWayumsinFacts,
-  preferredMarket() {
-    const row = view.querySelector('.prop-row-toggle[aria-expanded="true"]');
-    const target = row?.getAttribute("aria-controls");
-    return target?.startsWith("prop-history-") ? decodeURIComponent(target.slice("prop-history-".length)) : null;
-  },
-});
 
 function setStatus(now) {
   const checked = slate?.generated_at;
@@ -187,7 +178,6 @@ function render() {
   const now = Date.now();
   setStatus(now);
   const game = selectedGame();
-  wayumsin.setGame(game, slate?.generated_at, game && chosenSport().props && freezeView(game, now).eligible);
   const title = route.view === "results" ? "Results" : route.view === "game" ? "Matchup" : "Today’s Games";
   heading.textContent = title;
   dateLine.textContent = route.view === "today" ? `${sportName(route.sport)} · ${dateLabel(now)}` : sportName(route.sport);
@@ -220,19 +210,6 @@ function render() {
     }
   }
   scheduleClock(now);
-}
-
-async function readWayumsinFacts({game, generatedAt}, request) {
-  const descriptor = game.details;
-  const needsDetail = !request.intent || ["prop", "movement"].includes(request.intent);
-  const [rawDetail, results] = await Promise.all([
-    descriptor && needsDetail
-      ? (matchupDetail?.version === descriptor.version ? matchupDetail : loadFeed(descriptor.path).catch(() => null)) : null,
-    !request.intent || request.intent === "health" ? loadFeed("data/results.json").catch(() => null) : null,
-  ]);
-  const detail = rawDetail?.schema === 1 && rawDetail.version === descriptor?.version &&
-    rawDetail.id === String(game.id) && rawDetail.sport === game.sport ? rawDetail : null;
-  return {game, detail, results, generatedAt};
 }
 
 function withMatchupDetail(game) {

@@ -33,8 +33,6 @@ jobs:
           python -m pip install --only-binary=:all: --requirement requirements.lock
       - name: Run model, settlement and ledger tests
         run: python -m unittest discover -s tests -v
-      - name: Test the Wayumsin assistant
-        run: node --test wayumsin/worker.test.mjs
       - name: Validate the static build
         run: |
           state="$(mktemp -d)"

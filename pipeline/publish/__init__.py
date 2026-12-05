@@ -27,10 +27,6 @@ SIDE_FIELDS = ("id", "key", "label", "team_id", "line", "model", "face", "edge",
 ROW_FIELDS = ("market", "family", "category", "contract", "player", "model", "face", "edge", "tier", "actual", "grade",
               "record_kind")
 FREEZE_FIELDS = ("status", "cutoff", "captured_at")
-ASSISTANT_GAME_FIELDS = ("id", "sport", "start", "actual_start", "status", "away", "home", "projection",
-                         "captured_at", "observed_at", "freeze", "injuries", "injury_coverage", "details")
-ASSISTANT_MARKET_FIELDS = ("id", "slug", "url", "label", "family", "category", "player", "player_name",
-                           "main", "line", "home_line", "threshold", "sides")
 
 
 def _fields(record, keys):
@@ -167,10 +163,6 @@ def _feed_files(state):
                                     "visuals": bool(details.get("score_map") or details.get("movement"))}
             yield path, {**bundle, "version": version}
         games.append(published)
-        assistant_game = {**_fields(published, ASSISTANT_GAME_FIELDS),
-                          "markets": [_fields(market, ASSISTANT_MARKET_FIELDS) for market in published["markets"]]}
-        yield f"data/wayumsin/{game_key(game)}.json", {"schema": SCHEMA, "game": assistant_game,
-                                                     "generatedAt": slate.get("generated_at")}
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
                               "sources": slate.get("sources", {})}
     archives, index = _archive(journal, frozen_records)
