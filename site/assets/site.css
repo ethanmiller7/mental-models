@@ -132,17 +132,16 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
 .winner-table th { white-space: normal; }
 .winner-price-note { margin-top: 9px; }
 .prop-choice-table .prop-player { width: 55%; vertical-align: top; white-space: normal; }
-.prop-choice-table tr:last-child .prop-player { border-bottom: 0; }
 .prop-choice-table td { vertical-align: top; }
 .prop-player-name { display: block; margin-bottom: 3px; color: var(--text); font-weight: 700; }
 .prop-pick { display: block; color: #efdcff; }
 .prop-player .badge, .prop-pass { margin-top: 5px; }
 .prop-pass { display: block; color: var(--dim); font-size: .73rem; }
-.prop-contract summary { position: relative; width: fit-content; padding-right: 14px; list-style: none; cursor: pointer; }
-.prop-contract summary::-webkit-details-marker { display: none; }
-.prop-contract summary::after { position: absolute; top: 0; right: 0; color: var(--purple-bright); content: "▸"; }
-.prop-contract[open] summary::after { content: "▾"; }
-.prop-contract .contract-rules { overflow-wrap: anywhere; font-weight: 400; }
+.prop-row-toggle { position: relative; display: block; padding: 0 14px 0 0; text-align: left; background: none; border: 0; }
+.prop-row-toggle::after { position: absolute; top: 0; right: 0; color: var(--purple-bright); content: "▸"; }
+.prop-row-toggle[aria-expanded="true"]::after { content: "▾"; }
+.prop-choice-table .prop-expansion td { padding: 12px 0; white-space: normal; }
+.prop-expansion .contract-rules { overflow-wrap: anywhere; font-weight: 400; }
 .contract { font-weight: 660; }
 .contract-market-link { color: var(--purple-bright); font-size: .73rem; display: inline-block; margin-top: 3px; }
 .contract-market-link:hover { text-decoration: underline; }

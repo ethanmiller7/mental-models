@@ -19,8 +19,54 @@ class PropModelTests(unittest.TestCase):
             {**player, "game_id": "unpublished", "start": (self.start - timedelta(days=2)).isoformat(),
              "observed_at": (self.start - timedelta(minutes=5)).isoformat()},
         ]
-        grouped, _ = _history(game, history, "NBA", self.start - timedelta(minutes=15))
+        grouped, _, _ = _history(game, history, "NBA", self.start - timedelta(minutes=15))
         self.assertEqual(len(grouped["exampleplayer"]), 1)
+
+    def test_recent_prop_history_keeps_confirmed_zero_dnp_and_unknown_separate(self):
+        game = {"sport": "NBA", "start": self.start.isoformat(),
+                "home": {"id": "home"}, "away": {"id": "away"}}
+        market = {"id": "example-prop", "category": "player_props", "family": "points", "operator": "ge",
+                  "line": 25, "player_name": "Player Name", "player_id": "123"}
+        player = {"id": "123", "name": "Player Name", "team_id": "away"}
+        history = []
+        for index, (participated, stats) in enumerate(((True, {"points": 25}), (False, {}), (True, {"points": 0}),
+                                                       (None, {"points": 0}), (True, {}))):
+            played = self.start - timedelta(days=index + 1)
+            history.append({"id": str(index), "start": played.isoformat(),
+                            "away": {"id": "away"}, "home": {"id": "home", "abbr": "OTH"},
+                            "players": [{**player, "participated": participated, "stats": stats}]})
+        history.append({**history[0], "start": (self.start - timedelta(hours=1)).isoformat(), "id": "fresh"})
+        history.insert(0, {**history[0], "players": [{**player, "participated": False, "stats": {}}]})
+        data = project_props(game, [market], history, {}, as_of=self.start - timedelta(minutes=15))["example-prop"]
+        self.assertEqual([(row["value"], row["status"], row["hit"]) for row in data["history"]],
+                         [(25, "played", True), (None, "dnp", None), (0, "played", False),
+                          (None, "unavailable", None), (None, "unavailable", None)])
+        self.assertEqual(data["history"][0]["opponent"], "OTH")
+
+    def test_recent_props_count_combos_only_when_all_components_are_known(self):
+        game = {"sport": "NBA", "start": self.start.isoformat()}
+        market = {"id": "pra", "category": "player_props", "family": "pra", "operator": "gt",
+                  "line": 30, "player_name": "Example Player"}
+        history = [{"game_id": str(index), "start": (self.start - timedelta(days=index + 1)).isoformat(),
+                    "name": "Example Player", "id": "1", "team_id": "a", "participated": True,
+                    "stats": {"points": 20, "assists": 5, **({"rebounds": 5} if index else {})}}
+                   for index in range(12)]
+        rows = project_props(game, [market], history, {})["pra"]["history"]
+        self.assertEqual(len(rows), 10)
+        self.assertIsNone(rows[0]["value"])
+        self.assertEqual((rows[1]["value"], rows[1]["hit"]), (30, False))
+
+    def test_football_recent_history_keeps_binary_events_separate_from_passing_rank(self):
+        game = {"sport": "NFL", "start": self.start.isoformat()}
+        base = {"category": "player_props", "operator": "yes", "player_name": "Example Player"}
+        markets = [{**base, "id": family, "family": family} for family in ("first_td", "most_passing_yards")]
+        history = [{"game_id": "1", "start": (self.start - timedelta(days=3)).isoformat(),
+                    "name": "Example Player", "id": "1", "stats": {"snaps": 31, "first_td": 0, "passing_yards": 235}}]
+        result = project_props(game, markets, history, {})
+        first = result["first_td"]["history"][0]
+        passing = result["most_passing_yards"]["history"][0]
+        self.assertEqual((first["value"], first["hit"]), (0, False))
+        self.assertEqual((passing["value"], passing["hit"]), (235, None))
 
     def test_rotation_preserves_minutes_including_overtime_and_caps_each_player(self):
         minutes = {str(index): value for index, value in enumerate((48, 40, 34, 25, 15, 12, 8, 5))}

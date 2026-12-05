@@ -7,7 +7,7 @@ from datetime import date
 from pathlib import Path
 
 from pipeline.common import SPORTS, digest, json_bytes, read_json, write_json
-from pipeline.ledger.journal import Journal, ledger_rows
+from pipeline.ledger.journal import Journal, game_key, ledger_rows
 from pipeline.ledger.metrics import health, model_winner_side, summary
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
@@ -49,8 +49,18 @@ def _game(game, frozen):
                 prepared.pop(key, None)
     else:
         prepared = game
-    return dict(_fields(prepared, GAME_FIELDS), away=_team(prepared["away"]), home=_team(prepared["home"]),
-                markets=[_market(market) for market in prepared.get("markets", []) if market.get("main") is not False])
+    markets = [market for market in prepared.get("markets", []) if market.get("main") is not False]
+    published = dict(_fields(prepared, GAME_FIELDS), away=_team(prepared["away"]), home=_team(prepared["home"]),
+                     markets=[_market(market) for market in markets])
+    details = {}
+    if (visuals := published.get("visuals")) and visuals.get("score_map"):
+        details["score_map"] = visuals["score_map"]
+        published["visuals"] = {key: value for key, value in visuals.items() if key != "score_map"}
+    props = {str(market["id"]): data for market in markets
+             if (data := _fields(market.get("prop_projection") or {}, ("expected", "history")))}
+    if props:
+        details["props"] = props
+    return published, details
 
 
 def _key(record):
@@ -126,8 +136,24 @@ def _feed_files(state):
     slate = read_json(state / "working" / "slate.json", {})
     frozen_records = list(journal.scan("frozen"))
     saved = {_key(frozen): frozen for frozen in frozen_records}
-    games = sorted((_game(game, saved.get((game["sport"], str(game["id"])))) for game in slate.get("games", [])),
-                   key=lambda game: (game["start"], game["sport"], str(game["id"])))
+    games = []
+    for game in sorted(slate.get("games", []), key=lambda row: (row["start"], row["sport"], str(row["id"]))):
+        key = game["sport"], str(game["id"])
+        published, details = _game(game, saved.get(key))
+        if movement := journal.movement(game):
+            details["movement"] = movement
+        if details.get("score_map") and game["status"] == "final":
+            final = journal.at("grades", game) or {}
+            if final.get("verified_final") is True and _score_pair(final.get("actual")):
+                details["final_score"] = final["actual"]
+        if details:
+            path = f"data/matchups/{game_key(game)}.json"
+            bundle = {"schema": SCHEMA, "sport": game["sport"], "id": str(game["id"]), **details}
+            version = digest(bundle)
+            published["details"] = {"path": path, "version": version,
+                                    "visuals": bool(details.get("score_map") or details.get("movement"))}
+            yield path, {**bundle, "version": version}
+        games.append(published)
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
                               "sources": slate.get("sources", {})}
     archives, index = _archive(journal, frozen_records)

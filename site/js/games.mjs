@@ -3,6 +3,9 @@ import {
   marketCategory, marketFamily, normalizedTier, pct, routeLink, safe, sportName, teamLabel,
   timeLabel, valueOf, validDate,
 } from "./data.mjs";
+import {bindMovement, movementPanel} from "./movement.mjs";
+import {propHistoryHTML} from "./prop-history.mjs";
+import {bindScoreMap, scoreMap} from "./score-map.mjs";
 
 const EMPTY_MARKETS = "Polymarket US has no verified main lines for this matchup yet.";
 const CONTRACT_SOURCE = "https://gateway.polymarket.us/v1/market/slug";
@@ -215,10 +218,15 @@ function propChoiceTable(lines) {
     <tbody>${lines.map(({player, market, side, threshold, playable}) => {
       const title = `<span class="prop-player-name">${safe(player)}</span><span class="prop-pick">${safe(propSelection(market, side, threshold))}</span>`;
       const terms = contractTerms(market) + marketLink(market);
-      return `<tr><th scope="row" class="prop-player">
-        ${terms ? `<details class="prop-contract"><summary>${title}</summary><div class="contract-rules">${terms}</div></details>` : title}
+      const id = `prop-history-${safe(encodeURIComponent(market.id ?? `${player}-${market.family}`))}`;
+      return `<tr class="prop-data-row"><th scope="row" class="prop-player">
+        <button class="prop-row-toggle" type="button" aria-expanded="false" aria-controls="${id}">${title}</button>
         ${playable ? badge(side.tier, side.edge) : `<span class="prop-pass">${propPassReason(side)}</span>`}
-      </th>${quoteCells(side)}</tr>`;
+      </th>${quoteCells(side)}</tr>
+      <tr class="prop-expansion" id="${id}" hidden><td colspan="4">
+        ${propHistoryHTML(market, side)}
+        ${terms ? `<details class="contract-rules"><summary>Contract terms</summary>${terms}</details>` : ""}
+      </td></tr>`;
     }).join("")}</tbody>
   </table></div>`;
 }
@@ -379,8 +387,10 @@ function homeMarginLine(markets) {
 }
 
 function visualsTab(game, markets) {
-  const chart = game.visuals;
-  if (!chart || !Object.keys(chart).length) return empty("Visuals unavailable", "Charts appear when a forecast is available.");
+  const chart = game.visuals ?? {};
+  const map = scoreMap(game);
+  const movement = movementPanel(game);
+  if (!Object.keys(chart).length && !movement) return empty("Visuals unavailable", "Charts appear when a forecast is available.");
   const groups = [
     ["margin", "Scoring margin"], ["total", "Total points"],
     ["away", `${game.away?.abbr ?? "Away"} points`], ["home", `${game.home?.abbr ?? "Home"} points`],
@@ -393,6 +403,8 @@ function visualsTab(game, markets) {
     </div><div id="histogram">${distributionPanel(chart, groups[0][0], chartLines[groups[0][0]], game)}</div>
   </section>` : "";
   return `<div class="chart-grid">
+    ${map}
+    ${movement}
     ${strengthChart("Team strength", chart.strength ?? chart.team_strength, game)}
     ${strengthChart("Matchup strengths", chart.matchup ?? chart.matchup_strength, game)}
     ${distributions}
@@ -400,6 +412,8 @@ function visualsTab(game, markets) {
 }
 
 export function bindChart(root, game, markets) {
+  bindScoreMap(root, game);
+  bindMovement(root, game);
   const picker = root.querySelector("#chart-kind");
   const histogram = root.querySelector("#histogram");
   if (!picker || !histogram) return;

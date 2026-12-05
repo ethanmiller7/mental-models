@@ -152,11 +152,11 @@ def _clamp(value, low, high):
 
 
 def _team_fields(game):
-    return {
-        side: {str(game.get(side, {}).get(key)) for key in ("id", "name", "abbr")
-               if game.get(side, {}).get(key)}
-        for side in ("away", "home")
-    }
+    teams = {}
+    for side in ("away", "home"):
+        team = game.get(side) or {}
+        teams[side] = {str(team[key]) for key in ("id", "name", "abbr") if team.get(key)}
+    return teams
 
 
 def _team_side(team_id, teams):
@@ -180,15 +180,17 @@ def _stat_observed(player, sport):
     return player.get("participated") is True or any(box_value(stats, key) is not None for key in keys)
 
 
-def _history(game, history, sport, as_of):
+def _history(game, history, sport, as_of, *, chart_markets=()):
     game_start = timestamp(game.get("start"))
     if game_start is None:
-        return {}, {}
+        return {}, {}, {}
     at = min(game_start, timestamp(as_of) or game_start)
-    grouped, means = defaultdict(list), defaultdict(list)
+    grouped, means, recent = defaultdict(list), defaultdict(list), defaultdict(list)
+    chart_names = {identity(market.get("player_name")) for market in chart_markets} - {""}
+    chart_ids = {str(market.get("player_id") or "") for market in chart_markets} - {""}
     seen_players = set()
     seen_games = set()
-    for record in history:
+    for record in history or ():
         if str(record.get("sport", sport)).upper() != sport:
             continue
         played = timestamp(record.get("start", record.get("date")))
@@ -212,11 +214,18 @@ def _history(game, history, sport, as_of):
             published = timestamp(player.get("observed_at"))
             if published is not None and published > at:
                 continue
-            key = identity(player.get("name")) or str(player.get("id", ""))
-            player_event = (group_id, str(player.get("id") or key), str(player.get("team_id") or ""))
+            player_id = str(player.get("id") or "")
+            key = identity(player.get("name")) or player_id
+            player_event = (group_id, player_id or key, str(player.get("team_id") or ""))
             if key and player_event not in seen_players and _stat_observed(player, sport):
                 grouped[key].append((played, weight, player))
                 seen_players.add(player_event)
+            if key in chart_names or player_id in chart_ids:
+                row = (played, weight, {**player, "chart_event": group_id, "chart_game": record})
+                if key in chart_names:
+                    recent[key].append(row)
+                if player_id in chart_ids:
+                    recent[("id", player_id)].append(row)
         if flat or group_id in seen_games:
             continue
         seen_games.add(group_id)
@@ -225,7 +234,7 @@ def _history(game, history, sport, as_of):
             team = (record.get(side) or {}).get("id")
             if score is not None and team:
                 means[str(team)].append((score, weight))
-    return grouped, means
+    return grouped, means, recent
 
 
 def _weighted(values):
@@ -255,6 +264,57 @@ def _historical_player(rows, market, teams):
     if not name and not player_id:
         return []
     return sorted(rows, key=lambda row: row[0], reverse=True)[:50]
+
+
+def _chart_participation(player, stats, sport):
+    flagged = player.get("participated")
+    if isinstance(flagged, bool):
+        return flagged
+    if sport == "NBA":
+        return True if (box_value(stats, "minutes") or 0) > 0 else None
+    snaps = box_value(stats, "snaps")
+    if snaps is not None and (snaps > 0 or player.get("snaps_complete")):
+        return snaps > 0
+    if any((box_value(stats, field) or 0) > 0 for field in ("pass_attempts", "rushing_attempts", "receptions", "targets")):
+        return True
+    return None
+
+
+def _prop_recent_history(recent, market, teams, sport):
+    player_id = str(market.get("player_id") or "")
+    name = identity(market.get("player_name"))
+    rows = recent.get(("id", player_id)) or recent.get(name, ())
+    family = market.get("family")
+    evidence = {"unavailable": 0, "dnp": 1, "played": 2}
+    output = {}
+    for played, _, player in _historical_player(rows, market, teams):
+        record = player["chart_game"]
+        event = player["chart_event"]
+        prior = output.get(event)
+        if prior is None and len(output) >= 10:
+            continue
+        stats = _stats(player)
+        value, hit = None, None
+        participated = _chart_participation(player, stats, sport)
+        if participated is False:
+            status = "dnp"
+        else:
+            # Particular rows can contain placeholder zeros before participation
+            # is known. Preserve verified zeros without counting placeholders.
+            if participated is True:
+                actual = "passing_yards" if family == "most_passing_yards" else family
+                value = box_value(stats, actual, for_grade=True)
+            status = "played" if value is not None else "unavailable"
+            if value is not None and family != "most_passing_yards":
+                hit = clears(value, market)
+        opponent = None
+        side = _team_side(player.get("team_id"), _team_fields(record))
+        if side:
+            other = record.get("away" if side == "home" else "home") or {}
+            opponent = other.get("abbr") or other.get("name")
+        if prior is None or (evidence[status], bool(opponent)) > (evidence[prior["status"]], bool(prior["opponent"])):
+            output[event] = {"start": played.isoformat(), "opponent": opponent, "value": value, "status": status, "hit": hit}
+    return list(output.values())
 
 
 def _injury_record(market, row, conditions):
@@ -746,12 +806,15 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
         conditions = {**conditions, "injuries": eligible}
     draws = score_draws or {}
     away, home = draws.get("away"), draws.get("home")
-    if away is None or home is None or not len(away) or len(away) != len(home):
-        return {str(market.get("id")): {"sides": {}, "reason": "shared_score_simulation_unavailable"} for market in markets}
     teams = _team_fields(game)
-    history_by_name, team_history = _history(game, history, sport, as_of)
+    history_by_name, team_history, recent = _history(game, history, sport, as_of, chart_markets=markets)
+    projected = {str(market.get("id")): {"history": _prop_recent_history(recent, market, teams, sport)}
+                 for market in markets}
+    if away is None or home is None or not len(away) or len(away) != len(home):
+        for result in projected.values():
+            result.update(sides={}, reason="shared_score_simulation_unavailable")
+        return projected
     models, market_players = _data_candidates(game, markets, history_by_name, teams, conditions, sport)
-    projected = {}
     usable = []
     for market in markets:
         market_id = str(market.get("id"))
@@ -761,8 +824,8 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
         if model and _field_supported(model, family) and (family in NFL_ORDER or clears(0, market) is not None):
             usable.append((market_id, market, key, family))
         else:
-            projected[market_id] = {"sides": {}, "reason": "verified_player_history_unavailable",
-                                    "training_games": len(model["rows"]) if model else 0}
+            projected[market_id].update(sides={}, reason="verified_player_history_unavailable",
+                                        training_games=len(model["rows"]) if model else 0)
     if not usable:
         return projected
 
@@ -789,7 +852,7 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
         if eligible_sides != {"away", "home"}:
             for market_id, _, _, family, *_ in market_details:
                 if family == "most_passing_yards":
-                    projected[market_id] = {"sides": {}, "reason": "opposing_passer_history_unavailable"}
+                    projected[market_id].update(sides={}, reason="opposing_passer_history_unavailable")
             market_details = [row for row in market_details if row[3] != "most_passing_yards"]
 
     supplied_weights = draws.get("weights")
@@ -885,5 +948,6 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
     for market_id, market, key, *_ in market_details:
         payout_sum, win_sum, play_sum, expected, weight, independent_wins, independent_count = sums[market_id]
         independent = independent_wins / independent_count if independent_count else None
-        projected[market_id] = _result(payout_sum, win_sum, play_sum, expected, weight, independent, active_models[key], market)
+        projected[market_id].update(_result(payout_sum, win_sum, play_sum, expected, weight,
+                                           independent, active_models[key], market))
     return projected

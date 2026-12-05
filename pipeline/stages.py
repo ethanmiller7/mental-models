@@ -101,7 +101,7 @@ def _market_view(market, game_values, prop_values, calibration):
         results.append({**side, "model": model, "edge": model - face if model is not None and face is not None else None,
                         "tier": tier(model, face), "forecasts": values})
     return {**market, "main": True, "sides": results, **({"prop_projection": {
-        name: props.get(name) for name in ("expected", "play_probability", "training_games", "reason")
+        name: props.get(name) for name in ("expected", "play_probability", "training_games", "reason", "history")
     }} if prop else {})}
 
 
@@ -111,9 +111,9 @@ def _forecast_view(game, markets, conditions, history, calibration, captured, ra
     displayed = {**game, "captured_at": stamp(captured), "injuries": _injuries(conditions, {}),
                  "injury_coverage": conditions.get("injury_coverage"), "weather": conditions.get("weather"),
                  "nuggets": build_nuggets(game, history, conditions, captured), "projection": None, "visuals": {}}
-    props, lines = {}, {}
+    props = project_props(game, markets, history, conditions, forecast["simulation"] if forecast else None, as_of=captured)
+    lines = {}
     if forecast:
-        props = project_props(game, markets, history, conditions, forecast["simulation"], as_of=captured)
         lines = forecast["markets"]
         displayed.update({"projection": {**forecast["projected"], **{
             f"{key}_win": value for key, value in forecast["win"].items()

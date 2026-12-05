@@ -8,6 +8,8 @@ from pipeline.ledger.metrics import model_winner_side, qualified_play_side
 
 FREEZE_LEAD = timedelta(minutes=15)
 MAX_CANDIDATE_AGE = timedelta(minutes=20)
+MOVEMENT_INTERVAL_SECONDS = 5 * 60
+MAX_MOVEMENT_POINTS = 144
 
 
 def game_key(game):
@@ -19,6 +21,16 @@ def safe_key(value):
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", value) or value in {".", ".."}:
         raise ValueError(f"Unsupported record identifier {value!r}")
     return value
+
+
+def _chart_probability(value):
+    if isinstance(value, (float, int)) and not isinstance(value, bool) and 0 <= value <= 1:
+        return round(value, 6)
+    return None
+
+
+def _movement_slot(at):
+    return int(instant(at).timestamp()) // MOVEMENT_INTERVAL_SECONDS
 
 
 class Journal:
@@ -72,6 +84,39 @@ class Journal:
         for path in sorted((self.root / "ledger" / kind).glob("*/*.json")):
             yield self._read_record(path)
 
+    def _save_movement(self, game, track, values, captured):
+        path = self.working("movement", game)
+        saved = read_json(path, {})
+        if saved.get("scheduled_start") != game["start"]:
+            saved = {"scheduled_start": game["start"]}
+        points = saved.setdefault(track, [])
+        point = [stamp(captured), *(_chart_probability(values.get(team)) for team in ("home", "away"))]
+        if not points and point[1:] == [None, None]:
+            return
+        if points:
+            last = points[-1]
+            if point[0] < last[0]:
+                return
+            if _movement_slot(point[0]) == _movement_slot(last[0]):
+                points.pop()
+        points.append(point)
+        saved[track] = points[-MAX_MOVEMENT_POINTS:]
+        write_json(path, saved)
+
+    def movement(self, game):
+        saved = read_json(self.working("movement", game), {})
+        if saved.get("scheduled_start") != game["start"]:
+            return {}
+        start = instant(game["start"])
+        if game.get("actual_start"):
+            start = min(start, instant(game["actual_start"]))
+        result = {}
+        for track in ("model", "polymarket"):
+            points = [point for point in saved.get(track, []) if instant(point[0]) < start]
+            if points:
+                result[track] = points
+        return result
+
     def save_quote(self, game, markets, captured):
         start = instant(game["start"])
         if captured >= start or game.get("status") != "upcoming":
@@ -98,6 +143,9 @@ class Journal:
         if previous:
             previous["scheduled_start"] = game["start"]
             write_json(path, previous)
+        winner = next((market for market in markets if market.get("family") == "moneyline"
+                       and market.get("main") is not False and not market.get("regulation_only")), None)
+        self._save_movement(game, "polymarket", summary.get(str(winner["id"]), {}) if winner else {}, captured)
 
     def save_candidate(self, game, displayed, captured):
         cutoff = instant(game["start"]) - FREEZE_LEAD
@@ -108,6 +156,8 @@ class Journal:
         prior = read_json(path, {})
         if prior.get("scheduled_start") != game["start"] or value["captured_at"] >= prior["captured_at"]:
             write_json(path, value)
+            projection = displayed["projection"]
+            self._save_movement(game, "model", {team: projection.get(f"{team}_win") for team in ("home", "away")}, captured)
 
     def freeze(self, game, observed):
         start = instant(game["start"])
@@ -149,7 +199,7 @@ class Journal:
 
     def trim_working(self, seen_at):
         oldest = day(seen_at) - timedelta(days=3)
-        for kind in ("candidates", "close_quotes"):
+        for kind in ("candidates", "close_quotes", "movement"):
             for path in (self.root / "working" / kind).glob("*/*.json"):
                 value = read_json(path, {})
                 starts = value.get("scheduled_start")

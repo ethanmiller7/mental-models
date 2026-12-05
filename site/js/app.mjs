@@ -27,6 +27,8 @@ let indexFailed = false;
 let indexRequest = null;
 let renderedHtml = "";
 let renderedResults = null;
+let matchupDetail = null;
+let matchupRequest = null;
 let clockTimer;
 let searchTimer;
 
@@ -36,6 +38,7 @@ const perSport = new Map(SPORTS.map(({id}) => [id, {
 
 const chosenSport = () => SPORTS.find(({id}) => id === route.sport);
 const choices = () => slate?.games?.filter((game) => game.sport === route.sport) ?? [];
+const selectedGame = () => route.view === "game" ? choices().find((game) => String(game.id) === route.id) : null;
 const manifests = (sport) => index?.archives?.[sport] ?? [];
 
 function setStatus(now) {
@@ -65,11 +68,27 @@ function renderNav() {
     `<a class="view-link" href="${routeLink(route.sport, id)}"${route.view === id ? ' aria-current="page"' : ""}>${label}</a>`).join("");
 }
 
+function setPropExpanded(button, expanded) {
+  button.setAttribute("aria-expanded", String(expanded));
+  const row = document.getElementById(button.getAttribute("aria-controls"));
+  if (row) row.hidden = !expanded;
+}
+
 function replaceView(html) {
   if (!renderedResults && renderedHtml === html) return false;
+  const expanded = view.querySelector('.prop-row-toggle[aria-expanded="true"]');
+  const propId = expanded?.getAttribute("aria-controls");
+  const restoreFocus = expanded?.contains(document.activeElement);
   renderedResults = null;
   renderedHtml = html;
   view.innerHTML = html;
+  if (propId) {
+    const button = view.querySelector(`.prop-row-toggle[aria-controls="${CSS.escape(propId)}"]`);
+    if (button) {
+      setPropExpanded(button, true);
+      if (restoreFocus) button.focus({preventScroll: true});
+    }
+  }
   return true;
 }
 
@@ -95,7 +114,9 @@ function renderResults(now) {
     .filter((row) => hasStarted({start: row.start, status: row.status}, now));
   const seen = new Set(archiveRows.map((row) => String(row.game_id)));
   const pending = rowsForPendingGames(choices(), now, seen);
-  const rows = [...archiveRows, ...pending].sort((a, b) => Date.parse(b.start) - Date.parse(a.start));
+  const linkedGames = new Set(choices().filter((game) => game.details?.visuals).map((game) => String(game.id)));
+  const rows = [...archiveRows, ...pending].sort((a, b) => Date.parse(b.start) - Date.parse(a.start))
+    .map((row) => linkedGames.has(String(row.game_id)) ? {...row, visuals_link: true} : row);
   updateResults(view, rows, index, route.sport, state.filters, {
     loading: Boolean(indexRequest || state.pending.size),
     remaining: files.length - loaded.length,
@@ -118,7 +139,7 @@ function scheduleClock(now) {
 function render() {
   const now = Date.now();
   setStatus(now);
-  const game = route.view === "game" ? choices().find((item) => String(item.id) === route.id) : null;
+  const game = selectedGame();
   const title = route.view === "results" ? "Results" : route.view === "game" ? "Matchup" : "Today’s Games";
   heading.textContent = title;
   dateLine.textContent = route.view === "today" ? `${sportName(route.sport)} · ${dateLabel(now)}` : sportName(route.sport);
@@ -137,8 +158,9 @@ function render() {
       replaceView(`${empty("Matchup unavailable", "This matchup has moved off the current schedule.")}
         <p class="retry-box"><a class="back-link" href="${routeLink(route.sport, "today")}">← Today’s Games</a></p>`);
     } else {
-      const hub = gameHub(game, route, now, chosenSport().props);
-      if (replaceView(hub.html) && hub.tab === "visuals") bindChart(view, game, hub.markets);
+      const extended = withMatchupDetail(game);
+      const hub = gameHub(extended, route, now, chosenSport().props);
+      if (replaceView(hub.html) && hub.tab === "visuals") bindChart(view, extended, hub.markets);
     }
   } else {
     const today = choices().filter((item) => scheduledForToday(item, now));
@@ -152,6 +174,36 @@ function render() {
     }
   }
   scheduleClock(now);
+}
+
+function withMatchupDetail(game) {
+  if (!matchupDetail || game.details?.version !== matchupDetail.version) return game;
+  const {score_map, props, movement, final_score} = matchupDetail;
+  return {...game, movement, final_score,
+    visuals: score_map ? {...game.visuals, score_map} : game.visuals,
+    markets: props && route.tab === "props" ? game.markets.map((market) => Object.hasOwn(props, market.id)
+      ? {...market, prop_projection: props[market.id]} : market) : game.markets};
+}
+
+async function fetchMatchupDetail() {
+  if (!["props", "visuals"].includes(route.tab)) return;
+  const game = selectedGame();
+  const descriptor = game?.details;
+  if (!descriptor || descriptor.version === matchupDetail?.version || descriptor.version === matchupRequest?.version) return;
+  matchupRequest = descriptor;
+  try {
+    const detail = await loadFeed(descriptor.path);
+    if (matchupRequest !== descriptor || detail.schema !== 1 || detail.version !== descriptor.version
+        || detail.id !== String(game.id) || detail.sport !== game.sport) return;
+    matchupDetail = detail;
+  } catch {
+    // Core matchup data and contract terms remain available independently.
+  } finally {
+    if (matchupRequest === descriptor) {
+      matchupRequest = null;
+      if (route.view === "game") render();
+    }
+  }
 }
 
 async function fetchSlate() {
@@ -168,6 +220,7 @@ async function fetchSlate() {
   } finally {
     fetching = false;
     render();
+    void fetchMatchupDetail();
   }
 }
 
@@ -241,6 +294,7 @@ function changeRoute() {
   render();
   announcement.textContent = `${sportName(route.sport)} ${heading.textContent}`;
   if (route.view === "results") void loadResults(route.sport);
+  else void fetchMatchupDetail();
 }
 
 window.addEventListener("hashchange", changeRoute);
@@ -273,6 +327,12 @@ view.addEventListener("change", changeFilter);
 view.addEventListener("click", (event) => {
   const button = event.target.closest("button");
   if (!button) return;
+  if (button.classList.contains("prop-row-toggle")) {
+    const current = view.querySelector('.prop-row-toggle[aria-expanded="true"]');
+    if (current) setPropExpanded(current, false);
+    if (current !== button) setPropExpanded(button, true);
+    return;
+  }
   if (button.dataset.action === "retry-slate") void fetchSlate();
   if (route.view !== "results") return;
   const state = perSport.get(route.sport);

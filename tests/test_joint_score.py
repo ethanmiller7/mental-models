@@ -4,7 +4,7 @@ import unittest
 import numpy as np
 
 from pipeline.models.joint_score import (
-    DRAWS, InsufficientHistory, _settlement_column, forecast_game, prepare_ratings,
+    DRAWS, InsufficientHistory, _score_map, _settlement_column, forecast_game, prepare_ratings,
 )
 
 
@@ -58,6 +58,32 @@ class JointScoreTests(unittest.TestCase):
                 self.assertAlmostEqual(result["markets"]["total"]["over"]["blend"] +
                                        result["markets"]["total"]["under"]["blend"], 1)
                 self.assertGreater(result["training"]["effective_draws"], DRAWS / 3)
+                score_map = result["visuals"]["score_map"]
+                self.assertAlmostEqual(sum(mass for _, mass in score_map["cells"]) / 1_000_000, 1, places=4)
+                for family, side in (("winner", "home"), ("spread", "home"), ("total", "over")):
+                    probabilities = score_map["overlays"][family]["probabilities"]
+                    self.assertAlmostEqual(sum(probabilities), 1)
+                    self.assertAlmostEqual(probabilities[0], result["markets"][family][side]["win"])
+
+    def test_score_map_keeps_mixed_cell_and_regulation_payouts(self):
+        away, home = np.array([0, 0, 1, 1, 42]), np.array([0, 1, 0, 1, 42])
+        regulation = (away, np.array([0, 1, 0, 1, 41]))
+        weights = np.array([.1, .2, .3, .1, .3])
+        markets = [
+            {"id": "total", "family": "total", "line": 1, "exact_payout": .5,
+             "sides": [{"key": "over", "long": True}]},
+            {"id": "winner", "family": "moneyline", "regulation_only": True, "tie_payout": .25,
+             "sides": [{"key": "home", "long": True}]},
+        ]
+        result = _score_map(away, home, regulation, weights, markets, "NFL")
+        self.assertGreater(result["step"], 1)
+        self.assertEqual(result["cells"][0], [0, 700_000])
+        total = result["overlays"]["total"]
+        self.assertEqual(total["mix"][0], [143, 714])
+        np.testing.assert_allclose(total["probabilities"], [.4, .5, .1])
+        winner = result["overlays"]["winner"]
+        self.assertTrue(winner["regulation_only"])
+        np.testing.assert_allclose(winner["probabilities"], [.2, .2, .6])
 
     def test_as_of_cutoff_excludes_future_score_and_later_stat_version(self):
         game, history, markets = self.sample("NBA", 112)

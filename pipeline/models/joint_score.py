@@ -12,6 +12,9 @@ from .scenarios import sample_availability, weather_shift
 
 DRAWS = 12_288
 _SCORING = np.asarray([0, 2, 3, 6, 7, 8])
+_SCORE_MAP_AXIS_LIMIT = 18
+_SCORE_MAP_MASS_SCALE = 1_000_000
+_SCORE_MAP_MIX_SCALE = 1_000
 
 
 def _weighted_score_summary(away, home, weights):
@@ -240,6 +243,51 @@ def _histogram(values, weights):
     return [{"value": int(k), "probability": float(v)} for k, v in zip(unique, counts)]
 
 
+def _score_map(away, home, regulation, weights, markets, sport):
+    """Summarize paired final scores and allocate each bin using exact settlements."""
+    away_min, home_min = int(away.min()), int(home.min())
+    away_range = int(away.max()) - away_min
+    home_range = int(home.max()) - home_min
+    step = 1 + max(away_range, home_range) // _SCORE_MAP_AXIS_LIMIT
+    columns, rows = 1 + away_range // step, 1 + home_range // step
+    cell_indices = (home - home_min) // step * columns + (away - away_min) // step
+    occupied, inverse = np.unique(cell_indices, return_inverse=True)
+    cell_mass = np.bincount(inverse, weights=weights)
+
+    def summarize(payout, line=None, *, market=None):
+        positive = np.bincount(inverse, weights=weights * (payout == 1))
+        partial = np.bincount(inverse, weights=weights * ((payout > 0) & (payout < 1)))
+        mix = np.column_stack((positive, partial)) / cell_mass[:, None]
+        market_id = (market.get("id") or market.get("slug")) if market else None
+        return {
+            "line": line,
+            "market": str(market_id) if market_id is not None else None,
+            "regulation_only": bool(market and market.get("regulation_only")),
+            "probabilities": [float(positive.sum()), float(partial.sum()), float(weights[payout == 0].sum())],
+            "mix": np.rint(mix * _SCORE_MAP_MIX_SCALE).astype(int).tolist(),
+        }
+
+    overlays = {"winner": summarize(np.where(home > away, 1., np.where(home < away, 0., .5)))}
+    reference_sides = {"moneyline": "home", "spread": "home", "total": "over"}
+    for market in markets:
+        family = market.get("family")
+        if market.get("main") is False or family not in reference_sides:
+            continue
+        side = next((side for side in market.get("sides") or () if side.get("key") == reference_sides[family]), None)
+        if side is None:
+            continue
+        result = _settlement_column(market, side, away, home, regulation, sport)
+        if result is not None:
+            key = "winner" if family == "moneyline" else family
+            overlays[key] = summarize(result[0], number(market.get("line")), market=market)
+
+    return {
+        "away_min": away_min, "home_min": home_min, "step": step, "columns": columns, "rows": rows,
+        "cells": np.column_stack((occupied, np.rint(cell_mass * _SCORE_MAP_MASS_SCALE))).astype(int).tolist(),
+        "overlays": overlays,
+    }
+
+
 def _quantiles(values, weights):
     ranks = np.argsort(values, kind="stable")
     cdf = np.cumsum(weights[ranks])
@@ -278,6 +326,7 @@ def forecast_game(game, history, markets, conditions, as_of, calibration=None, *
     team_strength = weighted_strength_rows(game, ratings, means + np.mean(effects, axis=0))
     visuals = {key: _histogram(draw, weights) for key, draw in scores.items()}
     visuals["percentiles"] = {key: _quantiles(draw, weights) for key, draw in scores.items()}
+    visuals["score_map"] = _score_map(away, home, regulation, weights, markets or (), ratings.sport)
     primary_labels = {"Offense", "Defense", "Tempo", "Recent form", "Matchup edge"}
     visuals["team_strength"] = [row for row in team_strength if row["label"] in primary_labels]
     visuals["matchup"] = [row for row in team_strength if row["label"] not in primary_labels or row["label"] == "Tempo"]

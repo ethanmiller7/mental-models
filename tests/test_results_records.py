@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from pipeline.common import read_json, stamp
+from pipeline.common import read_json, stamp, write_json
 from pipeline.ledger.journal import Journal
 from pipeline.ledger.metrics import qualified_play_side
 from pipeline.publish import publish
@@ -62,6 +62,38 @@ class ResultsRecordTests(unittest.TestCase):
         self.assertEqual([(row.get("record_kind"), row["grade"]) for row in priced_rows],
                          [("play", "LOSS"), (None, "WIN"), ("play", "PENDING"), (None, "WIN"),
                           ("winner", "WIN"), (None, "LOSS")])
+
+    def test_matchup_detail_publishes_frozen_visuals_and_verified_final_separately(self):
+        score_map = {"step": 4, "cells": [[0, 1_000_000]]}
+        history = [{"start": stamp(self.start - timedelta(days=2)), "value": 25, "status": "played", "hit": True}]
+        game = {"id": "detail", "sport": "NBA", "status": "upcoming", "start": stamp(self.start),
+                "away": {"id": "away", "name": "Away"}, "home": {"id": "home", "name": "Home"},
+                "projection": {"home_win": .60, "away_win": .40}, "visuals": {"score_map": score_map},
+                "markets": [{**self.prop, "prop_projection": {"expected": 21.5, "history": history}}, self.moneyline]}
+        self.journal.save_quote(game, game["markets"], self.start - timedelta(minutes=20))
+        self.journal.save_candidate(game, game, self.start - timedelta(minutes=20))
+        self.journal.freeze(game, self.start - timedelta(minutes=15))
+        self.journal.save_quote(game, game["markets"], self.start - timedelta(minutes=5))
+        actual = {"home": 111, "away": 108}
+        self.journal.record("grades", game, {"verified_final": True, "actual": actual})
+        frozen_file = self.journal.path("frozen", game)
+        frozen_bytes = frozen_file.read_bytes()
+        write_json(self.state / "working" / "slate.json", {"games": [{**game, "status": "final", "visuals": {}}]})
+
+        publish(self.state, self.site)
+
+        published, = read_json(self.site / "data/slate.json")["games"]
+        descriptor = published["details"]
+        self.assertTrue(descriptor["visuals"])
+        self.assertNotIn("score_map", published["visuals"])
+        self.assertNotIn("prop_projection", published["markets"][0])
+        bundle = read_json(self.site / descriptor["path"])
+        self.assertEqual(bundle["version"], descriptor["version"])
+        self.assertEqual(bundle["score_map"], score_map)
+        self.assertEqual(bundle["props"]["points"]["history"], history)
+        self.assertEqual(bundle["final_score"], actual)
+        self.assertEqual(bundle["movement"]["polymarket"][-1][0], stamp(self.start - timedelta(minutes=5)))
+        self.assertEqual(frozen_file.read_bytes(), frozen_bytes)
 
     def test_qualification_uses_highest_distinct_positive_edge_on_main_market(self):
         home = {"key": "home", "model": .60, "face": .54, "edge": .06, "tier": "STRONG PLAY"}

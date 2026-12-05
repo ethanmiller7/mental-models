@@ -28,6 +28,8 @@ The slate shows games for the current Central Time date. Results includes the fr
 
 - The site displays projected scores and winner probabilities alongside Polymarket US main lines.
 - The projected total is the mean combined score across simulations. The Over and Under probabilities come from each simulated score compared with the Polymarket line.
+- Interactive Visuals shows how simulated final scores settle the main lines, adds a marker for a verified final score, and charts the pregame model and Polymarket observations collected since the chart was introduced.
+- Expand a player prop to see the model stat forecast and the player's recent verified results against the same line. The Results calibration chart compares forecast rates with outcomes by market on matched pregame records.
 - NFL and NBA props use verified Polymarket US contracts and follow the source's stat order. The board shows the higher-edge side of each player's main line, with players sorted by edge within each stat. Props without an edge appear last. College sports use game lines.
 - Edge is the displayed model probability minus the displayed Polymarket probability. Paper results use the settlement value of the contract, including fractional payouts where supported.
 - Results counts one outright winner call when a frozen model win probability exceeds 50% and one selected side per qualified spread, total, or player prop. The market ledger lists both contract sides.

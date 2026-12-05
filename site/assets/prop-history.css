@@ -1,0 +1,57 @@
+.prop-history {
+  background: #191620;
+  border: 1px solid #3a2c4b;
+  border-radius: 9px;
+  padding: 11px 13px;
+  text-align: left;
+  white-space: normal;
+}
+.prop-history-heading, .prop-history-forecast, .prop-history-legend { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.prop-history-heading { align-items: baseline; justify-content: space-between; margin-bottom: 8px; }
+.prop-history-heading h3 { color: var(--text); font-size: .86rem; font-weight: 680; }
+.prop-history-heading > span, .prop-history-forecast, .prop-history-legend { color: #c4bace; font-size: .74rem; }
+.prop-history-heading strong, .prop-history-forecast strong { color: #ede2fa; }
+.prop-history-chart { position: relative; margin: 8px 0 3px; }
+.prop-history-bars {
+  display: grid;
+  grid-template-columns: repeat(var(--games), minmax(0, 1fr));
+  list-style: none;
+  margin: 0;
+  padding: 0;
+}
+.prop-history-entry { min-width: 0; text-align: center; font-variant-numeric: tabular-nums; }
+.prop-history-value, .prop-history-date {
+  display: block;
+  height: 18px;
+  font-size: .68rem;
+  line-height: 18px;
+  white-space: nowrap;
+}
+.prop-history-value { font-weight: 680; color: var(--text); }
+.prop-history-date, .prop-history-entry[data-outcome="empty"] .prop-history-value { color: #bfb1ce; }
+.prop-history-track { position: relative; height: 56px; }
+.prop-history-track i {
+  position: absolute;
+  z-index: 1;
+  left: 18%;
+  width: 64%;
+  top: var(--bar-top);
+  height: var(--bar-height);
+  min-height: 2px;
+  border-radius: 3px;
+  background: #9585af;
+}
+.prop-history-entry[data-outcome="hit"] .prop-history-track i, .prop-history-legend-hit { background: #ba8af8; }
+.prop-history-entry[data-outcome="miss"] .prop-history-track i, .prop-history-legend-miss { background: #655878; }
+.prop-history-entry[data-outcome="empty"] .prop-history-track i { display: none; }
+.prop-history-rules { position: absolute; inset: 18px 0 auto; height: 56px; pointer-events: none; }
+.prop-history-zero, .prop-history-line { position: absolute; inset: var(--at) 0 auto; border-top: 1px solid #594768; }
+.prop-history-line { z-index: 2; border-top: 2px dashed #e8c082; }
+.prop-history-legend > span { display: flex; align-items: center; gap: 5px; }
+.prop-history-legend > span > i { width: 9px; height: 7px; border-radius: 2px; }
+.prop-history-legend > span > .prop-history-legend-line { height: 0; border-top: 2px dashed #e8c082; }
+
+@media (max-width: 460px) {
+  .prop-history { padding: 9px; }
+  .prop-history-value, .prop-history-date { font-size: .58rem; }
+}

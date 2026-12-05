@@ -1,0 +1,38 @@
+.calibration-chart { padding: 0 0 16px; margin: 0 0 14px; border-bottom: 1px solid var(--stroke); }
+.calibration-heading { display: flex; align-items: end; justify-content: space-between; flex-wrap: wrap; gap: 9px 15px; margin-bottom: 12px; }
+.health-drawer .calibration-heading h3 { margin: 0; font-size: 1.23rem; }
+.calibration-heading select { max-width: min(60vw, 250px); }
+.calibration-layout { display: grid; grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); gap: 20px 30px; }
+.calibration-figure { margin: 0; min-width: 0; }
+.calibration-figure figcaption, .calibration-x-label { color: var(--muted); font-size: .78rem; font-weight: 650; }
+.calibration-axes { display: grid; grid-template-columns: 32px minmax(0, 1fr); align-items: stretch; gap: 8px 11px; padding: 16px 15px 0 0; }
+.calibration-x-ticks, .calibration-y-ticks { position: relative; color: var(--dim); font-size: .67rem; line-height: 1; }
+.calibration-x-ticks { display: flex; justify-content: space-between; grid-column: 2; margin: 0 -9px; }
+.calibration-y-ticks { display: flex; flex-direction: column; justify-content: space-between; text-align: right; margin: -5px 0; }
+.calibration-x-label { margin-top: 8px; text-align: center; }
+.calibration-plane { position: relative; min-width: 0; aspect-ratio: 1.6; border-left: 1px solid var(--stroke); border-bottom: 1px solid var(--stroke); background:
+  linear-gradient(to right, var(--stroke-subtle) 1px, transparent 1px) 0 0 / 25% 100%,
+  linear-gradient(to bottom, var(--stroke-subtle) 1px, transparent 1px) 0 0 / 100% 25%, var(--surface-raised); }
+.calibration-plane::before { position: absolute; inset: 0; content: ""; background: var(--dim); opacity: .7;
+  clip-path: polygon(0 calc(100% - 1px), calc(100% - 1px) 0, 100% 0, 100% 1px, 1px 100%, 0 100%); }
+.calibration-point { position: absolute; bottom: var(--observed); left: var(--forecast); transform: translate(-50%, 50%); width: 32px; height: 32px;
+  border: 0; border-radius: 50%; background: transparent; padding: 0; display: grid; place-items: center; z-index: 1; }
+.calibration-point span, .calibration-model-key, .calibration-market-key { display: block; width: 13px; height: 13px; }
+.calibration-point[data-series="blend"] { width: 19px; height: 19px; z-index: 2; }
+.calibration-point[data-series="blend"] span, .calibration-model-key { border: 1px solid #201136; border-radius: 50%; background: var(--purple-bright); }
+.calibration-point[data-series="raw"] span, .calibration-market-key { transform: rotate(45deg); border: 2px solid var(--amber); border-radius: 2px; }
+.calibration-point[data-series="raw"] span { width: 18px; height: 18px; }
+.calibration-point.small-sample span { opacity: .54; }
+.calibration-point:is(:hover, :focus-visible, [data-picked]) { z-index: 3; }
+.calibration-point:is(:hover, :focus-visible, [data-picked]) span { opacity: 1; }
+.calibration-overview { display: grid; align-content: start; gap: 10px; min-width: 0; }
+.calibration-overview p:first-child { font-size: .92rem; }
+.calibration-overview .inline-note { margin: 0; }
+.calibration-legend { display: flex; flex-wrap: wrap; gap: 9px 15px; color: var(--muted); font-size: .77rem; }
+.calibration-legend span { display: inline-flex; align-items: center; gap: 6px; }
+.calibration-line-key { display: inline-block; width: 16px; border-top: 2px solid var(--dim); }
+.calibration-point-detail { min-height: 2.8em; padding: 9px 10px; border: 1px solid var(--stroke); border-radius: 7px;
+  background: var(--surface-raised); color: var(--text); font-size: .79rem; line-height: 1.5; }
+@media (max-width: 640px) {
+  .calibration-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; }
+}

@@ -1,7 +1,8 @@
 import {
   DASH, GRADES, TIERS, badge, dateStamp, decimal, edgeClass, edgeLabel, finite, marketCategory,
-  marketFamily, normalizedTier, outcomeGrade, pct, safe, stat, teamLabel,
+  marketFamily, normalizedTier, outcomeGrade, pct, routeLink, safe, stat, teamLabel,
 } from "./data.mjs";
+import {bindCalibration, calibrationChart} from "./calibration.mjs";
 import {empty} from "./games.mjs";
 
 const PAGE_SIZE = 50;
@@ -19,9 +20,14 @@ function tierOf(row) {
   return normalizedTier(row.tier);
 }
 
-function matchup(row) {
-  if (!row.away && !row.home) return safe(row.matchup ?? DASH);
-  return `<div class="ledger-matchup">${teamLabel(row.away)}${teamLabel(row.home)}</div>`;
+function matchup(row, showVisuals) {
+  const teams = !row.away && !row.home ? safe(row.matchup ?? DASH) : teamLabel(row.away) + teamLabel(row.home);
+  if (!showVisuals && !row.away && !row.home) return teams;
+  const label = row.matchup || [row.away, row.home].map((team) =>
+    team?.name ?? team?.abbr ?? (typeof team === "string" ? team : "")).filter(Boolean).join(" vs. ");
+  const link = showVisuals ? `<a class="source-link" href="${safe(routeLink(row.sport, "game", row.game_id, "visuals"))}"
+    ${label ? `aria-label="Visuals for ${safe(label)}"` : ""}>Visuals</a>` : "";
+  return `<div class="ledger-matchup">${teams}${link}</div>`;
 }
 
 function actualValue(actual) {
@@ -179,12 +185,16 @@ function tableHtml(rows, filters, loading, remaining = 0, archiveError = false) 
     : (filters.search || filters.grade || filters.tier || filters.category)
       ? empty("No matching entries", "Try a different search or filter.")
       : empty("No results yet", "Started games appear here while their grades are pending.")) + foot;
+  const matchups = new Set();
   const body = pageRows.map((row) => {
+    const key = `${row.sport}/${row.game_id}`;
+    const showVisuals = Boolean(row.sport && row.game_id != null && row.visuals_link === true && !matchups.has(key));
+    matchups.add(key);
     const tracked = row.record_kind === "play" ? "Qualified play" : row.record_kind === "winner" ? "Model winner" : "";
     const edge = marketFamily(row) === "winner" ? `<td>${DASH}</td>`
       : `<td class="choice-edge ${edgeClass(row.edge)}">${edgeLabel(row.edge)}</td>`;
     return `<tr>
-      <td class="ledger-date">${dateStamp(row.date ?? row.start)}</td><td>${safe(row.sport ?? DASH)}</td><td>${matchup(row)}</td>
+      <td class="ledger-date">${dateStamp(row.date ?? row.start)}</td><td>${safe(row.sport ?? DASH)}</td><td>${matchup(row, showVisuals)}</td>
       <td><span class="contract">${safe(row.contract ?? row.market ?? DASH)}</span>
         ${row.player ? `<br><span class="inline-note">${safe(row.player?.name ?? row.player)}</span>` : ""}
         ${row.market && row.contract !== row.market ? `<br><span class="inline-note">${safe(row.market)}</span>` : ""}
@@ -208,6 +218,7 @@ function filterSelect(name, title, defaultLabel, options, current) {
 }
 
 export function resultsShell(index, sport, filters, hasProps) {
+  const health = index?.health?.[sport];
   return `<div class="section-stack">
     <section class="panel"><div class="section-title"><h2>Model winners</h2></div>
       <p class="inline-note result-record-note">One pregame winner forecast per matchup when a team had a model win chance above 50%.</p>
@@ -228,11 +239,12 @@ export function resultsShell(index, sport, filters, hasProps) {
       </form>
       <div id="ledger-entries" aria-live="polite"></div>
     </section>
-    <details class="panel health-drawer"><summary>Model Health</summary>${modelHealth(index?.health?.[sport])}</details>
+    <details class="panel health-drawer"><summary>Model Health</summary>${calibrationChart(health, filters.calibrationMarket, hasProps)}${modelHealth(health)}</details>
   </div>`;
 }
 
 export function updateResults(root, rows, index, sport, filters, archive) {
+  bindCalibration(root, index?.health?.[sport], filters);
   const table = root.querySelector("#ledger-entries");
   const summary = root.querySelector("#record-summary");
   if (table) {
