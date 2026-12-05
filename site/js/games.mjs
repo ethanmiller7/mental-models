@@ -1,5 +1,5 @@
 import {
-  DASH, TIERS, badge, decimal, edgeClass, edgeLabel, externalUrl, finite, freezeView,
+  DASH, TIERS, badge, dateStamp, decimal, edgeClass, edgeLabel, externalUrl, finite, freezeView,
   marketCategory, marketFamily, normalizedTier, pct, routeLink, safe, sportName, teamLabel,
   timeLabel, valueOf, validDate,
 } from "./data.mjs";
@@ -95,7 +95,7 @@ const gameTabs = (hasProps) => [
 ];
 
 const quoteHeadings = `<th scope="col">Model %</th><th scope="col">Polymarket %</th>
-  <th scope="col" title="Model % minus Polymarket %">Edge</th>`;
+  <th scope="col" title="Model % minus Polymarket midpoint, before fees">Edge</th>`;
 
 function quoteCells(side) {
   return `<td>${pct(side.model)}</td><td>${pct(side.face)}</td>
@@ -124,6 +124,29 @@ function contractTerms(market) {
   return id + words;
 }
 
+function priceCents(value, signed = false) {
+  return finite(value) ? `${signed && value > 0 ? "+" : ""}${decimal(value * 100)}¢` : DASH;
+}
+
+function marketPricing(market, sides = market?.sides ?? []) {
+  const prices = sides.filter(({execution}) => finite(execution?.break_even));
+  if (!prices.length) return "";
+  const status = {verified: "Size verified", quote_only: "Size unverified", insufficient: "Insufficient size"};
+  const quotedAt = prices[0].execution.quoted_at;
+  return `<details class="contract-rules market-pricing"><summary>Pricing and fees</summary>
+    ${validDate(quotedAt) ? `<p class="inline-note">Polymarket quote recorded ${dateStamp(quotedAt)} at ${timeLabel(quotedAt)}.</p>` : ""}
+    <div class="scroll-table"><table><thead><tr><th scope="col">Side</th><th scope="col">Buy price</th>
+    <th scope="col">Fee</th><th scope="col">Break-even payout</th><th scope="col">Estimated edge after costs</th>
+    <th scope="col">Quote size</th></tr></thead><tbody>${prices.map((side) => {
+      const price = side.execution;
+      return `<tr><th scope="row">${safe(side.label ?? market.label ?? DASH)}${price.paper_selected === true
+        ? '<br><span class="inline-note">After-cost paper pick</span>' : ""}</th><td>${priceCents(price.ask)}</td>
+        <td>${priceCents(price.fee)}</td><td>${priceCents(price.break_even)}</td>
+        <td>${priceCents(price.net_edge ?? price.edge, true)}</td><td>${status[price.status] ?? "Size unverified"}</td></tr>`;
+    }).join("")}</tbody></table></div>
+  </details>`;
+}
+
 function rulesFor(markets) {
   return markets.map((market) => {
     const terms = contractTerms(market);
@@ -144,7 +167,7 @@ function winnerPanel(market, chances) {
     </table></div>` : '<p class="inline-note">Winner probabilities are currently unavailable.</p>'}
     ${market?.sides?.some((side) => finite(side.model) && finite(side.face))
       ? '<p class="inline-note winner-price-note">Model win chances come from simulations weighted using Polymarket prices.</p>' : ""}
-    ${market ? rulesFor([market]) + marketLink(market) : ""}
+    ${market ? marketPricing(market) + rulesFor([market]) + marketLink(market) : ""}
   </section>`;
 }
 
@@ -161,7 +184,7 @@ function linesTab(game, markets, projection) {
   return winnerPanel(winner, chances) + groups.map(({family, market}) => `<section class="panel"><div class="section-title"><h2>${labels[family]}</h2>
     ${market && finite(market.line) ? `<span class="inline-note">${family === "total" ? "Polymarket O/U" : "Main line"} ${decimal(market.line)}</span>` : ""}</div>
       ${hasComparison(family, market) ? `<p class="inline-note total-explanation"><strong>Projected total ${decimal(projectedTotal)}</strong> is the average combined score across simulations. The percentages below use the Polymarket line.</p>` : ""}
-      ${market?.sides?.length ? choiceTable(market.sides.map((side, i) => ({market, side, link: i === 0}))) + rulesFor([market])
+      ${market?.sides?.length ? choiceTable(market.sides.map((side, i) => ({market, side, link: i === 0}))) + marketPricing(market) + rulesFor([market])
       : '<p class="inline-note">The main market is currently unavailable.</p>'}
   </section>`).join("");
 }
@@ -225,6 +248,7 @@ function propChoiceTable(lines) {
       </th>${quoteCells(side)}</tr>
       <tr class="prop-expansion" id="${id}" hidden><td colspan="4">
         ${propHistoryHTML(market, side)}
+        ${marketPricing(market, [side])}
         ${terms ? `<details class="contract-rules"><summary>Contract terms</summary>${terms}</details>` : ""}
       </td></tr>`;
     }).join("")}</tbody>

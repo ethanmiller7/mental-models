@@ -135,11 +135,13 @@ function renderResults(now) {
   if (!renderedResults || renderedResults.sport !== route.sport || renderedResults.index !== index) {
     const focus = view.contains(document.activeElement) ? document.activeElement : null;
     const selected = focus?.type === "search" ? [focus.selectionStart, focus.selectionEnd] : null;
-    const drawerOpen = view.querySelector(".health-drawer")?.open;
+    const openDrawers = new Set([...view.querySelectorAll("details[data-results-drawer][open]")].map((drawer) => drawer.dataset.resultsDrawer));
     view.innerHTML = resultsShell(index, route.sport, state.filters, chosenSport().props);
     renderedHtml = "";
     renderedResults = {sport: route.sport, index};
-    if (drawerOpen) view.querySelector(".health-drawer").open = true;
+    for (const drawer of view.querySelectorAll("details[data-results-drawer]")) {
+      drawer.open = openDrawers.has(drawer.dataset.resultsDrawer);
+    }
     if (focus && Object.hasOwn(state.filters, focus.name)) {
       const replacement = view.querySelector(`[name="${focus.name}"]`);
       replacement?.focus({preventScroll: true});
@@ -372,7 +374,12 @@ view.addEventListener("click", (event) => {
   if (button.dataset.action === "retry-slate") void fetchSlate();
   if (route.view !== "results") return;
   const state = perSport.get(route.sport);
-  if (button.dataset.page) {
+  if (button.dataset.trackFamily) {
+    const market = view.querySelector('#ledger-filters select[name="category"]');
+    market.value = button.dataset.trackFamily;
+    market.dispatchEvent(new Event("change", {bubbles: true}));
+    view.querySelector("#market-ledger-title")?.focus();
+  } else if (button.dataset.page) {
     state.filters.page = Number(button.dataset.page);
     renderResults(Date.now());
   } else if (button.dataset.action === "older") {

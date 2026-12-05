@@ -4,9 +4,10 @@ import {
 } from "./data.mjs";
 import {bindCalibration, calibrationChart} from "./calibration.mjs";
 import {empty} from "./games.mjs";
-import {paperScorecard} from "./paper.mjs";
+import {marketName, paperScorecard} from "./paper.mjs";
 
 const PAGE_SIZE = 50;
+const gameLineTracks = [["moneyline", "Moneyline"], ["spread", "Spread"], ["total", "Total"]];
 const forecasts = [
   ["raw", "Raw Polymarket midpoint"], ["recalibrated", "Recalibrated midpoint"],
   ["independent", "Independent sports model"], ["blend", "Market-anchored blend"],
@@ -81,28 +82,33 @@ function recordKpis(metrics) {
   </div>`;
 }
 
-function winnerRecordHtml(index, sport) {
-  const result = index?.winner_records?.[sport];
-  if (!result) return '<p class="inline-note">Settled winner forecasts will appear here as final scores are verified.</p>';
-  const sample = counted(result.wins) + counted(result.losses) + counted(result.pushes);
-  return recordKpis([
-    [record(result), "Win–Loss–Push"],
-    [pct(winRate(result)), "Win rate"],
-    [sample.toLocaleString(), "Settled forecasts"],
-  ]);
+function gameLineRecords(index, sport) {
+  const tracks = index?.game_line_tracks?.[sport] ?? {};
+  return `<section class="panel"><div class="section-title"><h2>Game line results</h2></div>
+    <p class="inline-note result-record-note">Tracks the frozen model favorite on the moneyline and the side above 50% on each main spread and total. Grades use verified results.</p>
+    <div class="results-kpis line-tracks">${gameLineTracks.map(([key, label]) => {
+      const result = tracks[key] ?? (key === "moneyline" ? index?.winner_records?.[sport] : null) ?? {};
+      const settled = result.settled ?? ["wins", "losses", "pushes", "voids", "splits"].reduce((n, field) => n + counted(result[field]), 0);
+      const pending = counted(result.pending);
+      const rate = winRate(result);
+      const settlement = [settled ? `${settled.toLocaleString()} settled` : "No settled forecasts", `${pending.toLocaleString()} pending`,
+        ...(result.voids ? [`${counted(result.voids)} void`] : []), ...(result.splits ? [`${counted(result.splits)} split`] : [])];
+      return `<section class="kpi"><h3>${label}</h3><strong>${record(result)}</strong><span>Win–Loss–Push</span>
+        <p class="inline-note">${settlement.join(" · ")}${finite(rate) ? ` · ${pct(rate)} win rate` : ""}</p>
+        <button class="control" type="button" data-track-family="${key}">View ${label.toLowerCase()} ledger</button></section>`;
+    }).join("")}</div>
+  </section>`;
 }
 
-function summaryHtml(index, sport, filters) {
+function summaryHtml(index, sport) {
   const rows = index?.winner_records ? index.summary ?? [] : [];
-  const selected = rows.filter((row) => row.sport === sport
-    && (!filters.category || categoryOf(row) === filters.category)
-    && (!filters.tier || tierOf(row) === filters.tier));
+  const selected = rows.filter((row) => row.sport === sport);
   const total = aggregate(selected);
   if (!selected.length) return '<p class="inline-note">No settled plays for this view yet.</p>';
   const metrics = recordKpis([
     [record(total), "Win–Loss–Push"],
     [pct(winRate(total)), "Win rate"],
-    [pct(returnRate(total)), "Paper ROI"],
+    [pct(returnRate(total)), "Average return before fees"],
   ]);
   const breakdown = selected.map((row) => `<tr>
     <td>${safe(categoryOf(row))}</td><td>${badge(tierOf(row)) || DASH}</td><td>${record(row)}</td>
@@ -111,7 +117,7 @@ function summaryHtml(index, sport, filters) {
   </tr>`).join("");
   return `${metrics}
   <div class="scroll-table"><table><thead><tr><th scope="col">Market</th><th scope="col">Tier</th><th scope="col">W–L–P</th>
-    <th scope="col">Win %</th><th scope="col">Paper ROI</th><th scope="col">Voids</th><th scope="col">Splits</th></tr></thead>
+    <th scope="col">Win %</th><th scope="col">Return before fees</th><th scope="col">Voids</th><th scope="col">Splits</th></tr></thead>
     <tbody>${breakdown}</tbody></table></div>`;
 }
 
@@ -153,8 +159,12 @@ function modelHealth(data) {
 
 function filterRows(rows, filters) {
   const needle = filters.search.trim().toLowerCase();
+  const family = filters.category === "moneyline" ? "winner" : filters.category;
+  const byLine = ["winner", "spread", "total"].includes(family);
   return rows.filter((row) => {
-    if (filters.category && categoryOf(row) !== filters.category) return false;
+    const category = categoryOf(row);
+    if (byLine && (category !== "Game Lines" || marketFamily(row) !== family)) return false;
+    if (!byLine && filters.category && category !== filters.category) return false;
     if (filters.tier && tierOf(row) !== filters.tier) return false;
     if (filters.grade && outcomeGrade(row.grade) !== filters.grade) return false;
     if (!needle) return true;
@@ -191,7 +201,8 @@ function tableHtml(rows, filters, loading, remaining = 0, archiveError = false) 
     const key = `${row.sport}/${row.game_id}`;
     const showVisuals = Boolean(row.sport && row.game_id != null && row.visuals_link === true && !matchups.has(key));
     matchups.add(key);
-    const tracked = row.record_kind === "play" ? "Qualified play" : row.record_kind === "winner" ? "Model winner" : "";
+    const tracked = row.line_track ? "Tracked forecast" : row.record_kind === "winner" ? "Model winner" :
+      row.record_kind === "play" ? "Pregame tier pick" : "";
     const edge = marketFamily(row) === "winner" ? `<td>${DASH}</td>`
       : `<td class="choice-edge ${edgeClass(row.edge)}">${edgeLabel(row.edge)}</td>`;
     return `<tr>
@@ -214,7 +225,10 @@ function tableHtml(rows, filters, loading, remaining = 0, archiveError = false) 
 
 function filterSelect(name, title, defaultLabel, options, current) {
   return `<label class="field">${title}<select name="${name}"><option value="">${defaultLabel}</option>
-    ${options.map((option) => `<option value="${option}"${current === option ? " selected" : ""}>${option}</option>`).join("")}
+    ${options.map((option) => {
+      const [key, label] = Array.isArray(option) ? option : [option, option];
+      return `<option value="${key}"${current === key ? " selected" : ""}>${label}</option>`;
+    }).join("")}
   </select></label>`;
 }
 
@@ -223,7 +237,7 @@ function forecastInputTests(rows, sport) {
   const families = {moneyline: "Winner", spread: "Spread", total: "Total"};
   const statuses = {collecting: "Collecting results", outperformed: "Beat both in paired testing",
     insufficient_evidence: "Improvement unproven"};
-  return `<details class="panel health-drawer"><summary>Forecast input tests</summary>
+  return `<details class="panel health-drawer" data-results-drawer="initial-tests"><summary>Initial forecast input tests</summary>
     <p class="inline-note result-record-note">Tests compare recent pace and verified player availability against the current model and the same-time Polymarket midpoint. Each forecast is saved before the game.</p>
     ${tests.length ? `<div class="scroll-table"><table>
       <thead><tr><th scope="col">Market</th><th scope="col">Matched games</th><th scope="col">Pace</th><th scope="col">Availability</th>
@@ -238,30 +252,89 @@ function forecastInputTests(rows, sport) {
   </details>`;
 }
 
+const experimentNames = {
+  pace: "Recent pace", availability: "Player availability", both: "Pace and availability",
+  qb: "Quarterback change", weather: "Weather", shot_mix: "Shot mix", rotation: "Rotation",
+};
+
+function pairedScores(metrics) {
+  return `${kpiMetric(metrics?.brier, 4)} / ${kpiMetric(metrics?.log_loss, 4)}`;
+}
+
+function shadowExperiments(rows, sport) {
+  const games = (rows ?? []).filter((row) => row.sport === sport);
+  const rowsHtml = games.flatMap((game) => {
+    const label = gameLineTracks.find(([key]) => key === game.family)?.[1] ?? game.family;
+    return Object.entries(game.variants ?? {}).map(([key, trial]) => `<tr>
+      <th scope="row">${safe(label)}</th><td>${safe(experimentNames[key] ?? key.replaceAll("_", " "))}</td>
+      <td>${counted(trial.games)} matched <span class="inline-note">· ${counted(trial.triggered_games)} with input</span></td>
+      <td>${pairedScores(trial.metrics?.market_residual)}</td><td>${pairedScores(trial.metrics?.independent)}</td>
+      <td>${pairedScores(trial.metrics?.live)}</td><td>${pairedScores(trial.metrics?.polymarket)}</td>
+      <td>${pairedScores(trial.metrics?.calibrated_market)}</td></tr>`);
+  }).join("");
+  return `<details class="panel health-drawer" data-results-drawer="forecast-experiments"><summary>Forecast experiments</summary>
+    <p class="inline-note result-record-note">Each test runs before the game. Scores show Brier error and log loss on the same settled markets. Lower is better.</p>
+    ${rowsHtml ? `<div class="scroll-table"><table><thead><tr>
+      <th scope="col">Market</th><th scope="col">Test input</th><th scope="col">Games</th>
+      <th scope="col">Test with Polymarket</th><th scope="col">Test on its own</th>
+      <th scope="col">Current model</th><th scope="col">Polymarket midpoint</th><th scope="col">Calibrated midpoint</th>
+      </tr></thead><tbody>${rowsHtml}</tbody></table></div>` : '<p class="inline-note">Waiting for the first pregame tests.</p>'}
+  </details>`;
+}
+
+function quoteObservations(data) {
+  return `<details class="panel health-drawer" data-results-drawer="observations"><summary>Pregame data coverage</summary>
+    ${data?.games ? `<p class="inline-note result-record-note">${counted(data.games)} games logged · ${counted(data.with_market)} with matched markets · ${counted(data.freeze_missed)} missed freezes.</p>
+      <div class="scroll-table"><table><thead><tr><th scope="col">Before game</th><th scope="col">Games captured</th>
+      <th scope="col">With quotes</th><th scope="col">With availability</th><th scope="col">With book data</th>
+      <th scope="col">Avg. quote time off target</th></tr></thead>
+      <tbody>${["60", "30", "15", "5"].map((window) => {
+        const slot = data.windows?.[window] ?? {};
+        return `<tr><th scope="row">${window} min</th><td>${counted(slot.games)}</td><td>${counted(slot.with_quote)}</td>
+          <td>${counted(slot.with_availability)}</td><td>${counted(slot.with_book)}</td>
+          <td>${finite(slot.mean_absolute_offset_seconds) ? `${decimal(slot.mean_absolute_offset_seconds / 60)} min` : DASH}</td></tr>`;
+      }).join("")}</tbody></table></div>` : '<p class="inline-note">Pregame observations will appear as markets and reports are captured.</p>'}
+  </details>`;
+}
+
+function propExperiments(rows, sport) {
+  const tests = (rows ?? []).filter((item) => item.sport === sport);
+  const benchmarks = [["live", "Current model"], ["polymarket", "Polymarket midpoint"],
+    ["calibrated_midpoint", "Calibrated midpoint"]];
+  return `<details class="panel health-drawer" data-results-drawer="prop-tests"><summary>Player prop experiments</summary>
+    <p class="inline-note result-record-note">Tests compare the new player forecast with each baseline on the same contracts. Positive changes in Brier error and log loss favor the test. Props from the same game share one comparison.</p>
+    ${tests.length ? `<div class="scroll-table"><table><thead><tr><th scope="col">Prop</th>
+      <th scope="col">Games tested</th><th scope="col">Settled sample</th>
+      ${benchmarks.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead>
+      <tbody>${tests.map((test) => `<tr><th scope="row">${safe(marketName(test.family))}</th>
+        <td>${counted(test.forecast_games)} of ${counted(test.eligible_games)}</td>
+        <td>${counted(test.games)} games · ${counted(test.settled_markets)} props</td>
+        ${benchmarks.map(([key]) => `<td>${kpiMetric(test.versus?.[key]?.brier_improvement, 4)} / ${kpiMetric(test.versus?.[key]?.log_loss_improvement, 4)}</td>`).join("")}
+        </tr>`).join("")}</tbody></table></div>` : '<p class="inline-note">Waiting for the first eligible pregame prop forecasts.</p>'}
+  </details>`;
+}
+
 export function resultsShell(index, sport, filters, hasProps) {
   const health = index?.health?.[sport];
   return `<div class="section-stack">
-    <section class="panel"><div class="section-title"><h2>Model winners</h2></div>
-      <p class="inline-note result-record-note">One pregame winner forecast per matchup when a team had a model win chance above 50%.</p>
-      ${winnerRecordHtml(index, sport)}
-    </section>
-    <section class="panel"><div class="section-title"><h2>Qualified plays</h2></div>
-      <p class="inline-note result-record-note">The highest qualifying pregame edge per spread, total, or player prop market.</p>
-      <div id="record-summary">${summaryHtml(index, sport, filters)}</div>
-    </section>
-    ${paperScorecard(index?.paper_execution?.[sport])}
-    <section class="panel">
-      <div class="section-title"><h2>Market ledger</h2></div>
+    ${gameLineRecords(index, sport)}
+    ${paperScorecard(index?.after_cost?.[sport], index?.paper_execution?.[sport],
+      index?.summary?.some((row) => row.sport === sport) ? summaryHtml(index, sport) : "")}
+    <section class="panel" aria-labelledby="market-ledger-title">
+      <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">Market ledger</h2></div>
       <p class="inline-note result-record-note">The ledger includes both sides of each archived market.</p>
       <form class="filters" id="ledger-filters" role="search">
         <label class="field search">Search ledger<input type="search" name="search" value="${safe(filters.search)}" placeholder="Team, player, or contract"></label>
-        ${hasProps ? filterSelect("category", "Market", "All markets", ["Game Lines", "Player Props"], filters.category) : ""}
+        ${filterSelect("category", "Market", "All markets", ["Game Lines", ...gameLineTracks, ...(hasProps ? ["Player Props"] : [])], filters.category)}
         ${filterSelect("tier", "Tier", "All tiers", TIERS, filters.tier)}
         ${filterSelect("grade", "Grade", "All grades", GRADES, filters.grade)}
       </form>
       <div id="ledger-entries" aria-live="polite"></div>
     </section>
-    <details class="panel health-drawer"><summary>Model Health</summary>${calibrationChart(health, filters, hasProps)}${modelHealth(health)}</details>
+    <details class="panel health-drawer" data-results-drawer="health"><summary>Model Health</summary>${calibrationChart(health, filters, hasProps)}${modelHealth(health)}</details>
+    ${shadowExperiments(index?.shadow_experiments, sport)}
+    ${hasProps ? propExperiments(index?.prop_shadow, sport) : ""}
+    ${quoteObservations(index?.observations?.[sport])}
     ${forecastInputTests(index?.shadow, sport)}
   </div>`;
 }
@@ -269,7 +342,6 @@ export function resultsShell(index, sport, filters, hasProps) {
 export function updateResults(root, rows, index, sport, filters, archive) {
   bindCalibration(root, index?.health?.[sport], filters);
   const table = root.querySelector("#ledger-entries");
-  const summary = root.querySelector("#record-summary");
   if (table) {
     const updated = tableHtml(rows, filters, archive.loading, archive.remaining, archive.error);
     if (table.dataset.signature !== updated) {
@@ -281,5 +353,4 @@ export function updateResults(root, rows, index, sport, filters, archive) {
       }
     }
   }
-  if (summary) summary.innerHTML = summaryHtml(index, sport, filters);
 }

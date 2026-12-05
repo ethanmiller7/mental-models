@@ -6,11 +6,13 @@ from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
-from pipeline.common import SPORTS, digest, json_bytes, read_json, write_json
-from pipeline.ledger.journal import Journal, game_key, ledger_rows
-from pipeline.ledger.metrics import health, model_winner_side, summary
-from pipeline.ledger.paper import paper_rows, paper_summary
-from pipeline.models.shadow import shadow_scorecard
+from pipeline.common import SPORTS, digest, instant, json_bytes, read_json, write_json
+from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
+from pipeline.ledger.metrics import GRADE_KEYS, health, model_winner_side, summary
+from pipeline.ledger.observations import observation_summary
+from pipeline.ledger.paper import after_cost_details, after_cost_paper_rows, paper_rows, paper_summary
+from pipeline.models.prop_shadow import prop_shadow_scorecard
+from pipeline.models.shadow import shadow_experiments, shadow_scorecard
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
 SCHEMA = 1
@@ -25,8 +27,9 @@ MARKET_FIELDS = (
 )
 SIDE_FIELDS = ("id", "key", "label", "team_id", "line", "model", "face", "edge", "tier")
 ROW_FIELDS = ("market", "family", "category", "contract", "player", "model", "face", "edge", "tier", "actual", "grade",
-              "record_kind")
+              "record_kind", "line_track")
 FREEZE_FIELDS = ("status", "cutoff", "captured_at")
+LINE_FAMILIES = {"moneyline": {"home", "away"}, "spread": {"home", "away"}, "total": {"over", "under"}}
 
 
 def _fields(record, keys):
@@ -37,13 +40,31 @@ def _team(team):
     return _fields(team, TEAM_FIELDS) if isinstance(team, dict) else team
 
 
-def _market(market):
-    return dict(_fields(market, MARKET_FIELDS), sides=[_fields(side, SIDE_FIELDS) for side in market["sides"]])
+def _market(market, captured, cutoff, depth, selections):
+    sides = []
+    market_id = str(market["id"])
+    selected = selections.get(market_id, {})
+    for side in market["sides"]:
+        published = _fields(side, SIDE_FIELDS)
+        if captured and (execution := after_cost_details(market, side, captured, cutoff, depth.get(market_id))):
+            execution["paper_selected"] = (selected.get("side") == side["key"]
+                                           and execution["status"] != "insufficient")
+            published["execution"] = execution
+        sides.append(published)
+    return dict(_fields(market, MARKET_FIELDS), sides=sides)
 
 
 def _game(game, frozen):
+    depth = {}
+    captured = game.get("captured_at")
+    cutoff = instant(game["start"]) - FREEZE_LEAD
     if frozen and frozen["scheduled_start"] == game["start"]:
         prepared = {**frozen["game"], "status": game["status"], "freeze": _fields(frozen, FREEZE_FIELDS)}
+        captured = frozen.get("captured_at")
+        cutoff = frozen.get("cutoff", cutoff)
+        supplement = frozen.get("paper_depth") or {}
+        if supplement.get("captured_at") == captured and supplement.get("scheduled_start") == frozen["scheduled_start"]:
+            depth = supplement.get("quotes") or {}
         if game.get("actual_start"):
             prepared["actual_start"] = game["actual_start"]
         if frozen["status"] == "MISSED":
@@ -52,8 +73,9 @@ def _game(game, frozen):
     else:
         prepared = game
     markets = [market for market in prepared.get("markets", []) if market.get("main") is not False]
+    selections = (prepared.get("after_cost") or {}).get("entries", {})
     published = dict(_fields(prepared, GAME_FIELDS), away=_team(prepared["away"]), home=_team(prepared["home"]),
-                     markets=[_market(market) for market in markets])
+                     markets=[_market(market, captured, cutoff, depth, selections) for market in markets])
     details = {}
     if (visuals := published.get("visuals")) and visuals.get("score_map"):
         details["score_map"] = visuals["score_map"]
@@ -100,15 +122,55 @@ def _winner_record_key(frozen, grades):
     return "wins" if margin > 0 else "losses" if margin < 0 else "pushes"
 
 
-def _archive(journal, frozen_records):
+def _track_game_lines(frozen, rows, tracks):
+    if frozen["status"] != "FROZEN":
+        return
+    game = frozen["game"]
+    by_family = defaultdict(list)
+    for market in game.get("markets", []):
+        if market.get("main") is not False and market.get("family") in LINE_FAMILIES:
+            by_family[market["family"]].append(market)
+    by_id = {row["id"]: row for row in rows}
+    for family, markets in by_family.items():
+        if len(markets) != 1:
+            continue
+        market, = markets
+        if family == "moneyline":
+            pick = model_winner_side(game.get("projection"))
+        else:
+            leaders = [side["key"] for side in market["sides"] if side.get("key") in LINE_FAMILIES[family]
+                       and isinstance(side.get("model"), (int, float)) and .5 < side["model"] <= 1]
+            pick = leaders[0] if len(leaders) == 1 else None
+        if pick is None:
+            continue
+        row = by_id.get(f'{game["id"]}:{market["id"]}:{pick}')
+        if row is None:
+            continue
+        row["line_track"] = True
+        record = tracks[family]
+        grade = GRADE_KEYS.get(row["grade"], "pending")
+        record[grade] += 1
+        record["settled"] += grade != "pending"
+        record["games"] += 1
+
+
+def _archive(journal, frozen_records, observations, actual_starts):
     rows = []
     execution_rows = []
+    after_cost_rows = []
     shadow_entries = []
+    prop_trials = []
     forecasts = defaultdict(list)
     independent = defaultdict(list)
     archives = defaultdict(lambda: defaultdict(list))
     winner_records = defaultdict(lambda: {"wins": 0, "losses": 0, "pushes": 0})
+    line_tracks = {sport: {family: dict.fromkeys((*GRADE_KEYS.values(), "pending", "settled", "games"), 0)
+                           for family in LINE_FAMILIES} for sport in SPORTS}
     closing = {_key(row): row for row in journal.scan("closing")}
+    books = defaultdict(list)
+    for observation in observations:
+        if observation.get("book"):
+            books[(*_key(observation), observation["scheduled_start"])].append(observation)
     for frozen in sorted(frozen_records, key=lambda row: (row["scheduled_start"], str(row["game_id"])), reverse=True):
         game = frozen["game"]
         sport = game["sport"]
@@ -118,10 +180,17 @@ def _archive(journal, frozen_records):
             winner_records[sport][winner_key] += 1
         last_quote = closing.get(_key(frozen))
         game_rows = ledger_rows(frozen, grades, last_quote)
+        _track_game_lines(frozen, game_rows, line_tracks[sport])
         rows.extend(game_rows)
         execution_rows.extend(paper_rows(frozen, grades, last_quote))
+        game_key_at_start = (*_key(frozen), frozen["scheduled_start"])
+        after_cost_rows.extend(after_cost_paper_rows(frozen, grades, last_quote,
+                                                   book_observations=books.get(game_key_at_start, ()),
+                                                   actual_start=actual_starts.get(game_key_at_start)))
         if game.get("shadow"):
             shadow_entries.append((frozen, game_rows))
+        if game.get("prop_shadow"):
+            prop_trials.append((frozen, game_rows))
         for by_sport, key in ((forecasts, "projection"), (independent, "independent_projection")):
             projection = _score_projection(game.get(key), grades.get("actual"))
             if projection is not None:
@@ -137,7 +206,10 @@ def _archive(journal, frozen_records):
             metrics[sport]["forecasts"]["independent"].update(
                 {field: audit[field] for field in ("margin_mae", "total_mae", "score_sample")})
     return archives, {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics,
-                      "shadow": shadow_scorecard(shadow_entries), "paper_execution": paper_summary(execution_rows)}
+                      "game_line_tracks": line_tracks,
+                      "shadow": shadow_scorecard(shadow_entries), "shadow_experiments": shadow_experiments(shadow_entries),
+                      "prop_shadow": prop_shadow_scorecard(prop_trials), "paper_execution": paper_summary(execution_rows),
+                      "after_cost": paper_summary(after_cost_rows, stress=True)}
 
 
 def _feed_files(state):
@@ -146,8 +218,11 @@ def _feed_files(state):
     frozen_records = list(journal.scan("frozen"))
     saved = {_key(frozen): frozen for frozen in frozen_records}
     games = []
+    actual_starts = {}
     for game in sorted(slate.get("games", []), key=lambda row: (row["start"], row["sport"], str(row["id"]))):
         key = game["sport"], str(game["id"])
+        if game.get("actual_start"):
+            actual_starts[(*key, game["start"])] = game["actual_start"]
         published, details = _game(game, saved.get(key))
         if movement := journal.movement(game):
             details["movement"] = movement
@@ -165,7 +240,9 @@ def _feed_files(state):
         games.append(published)
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
                               "sources": slate.get("sources", {})}
-    archives, index = _archive(journal, frozen_records)
+    observations = list(journal.scan_observations())
+    archives, index = _archive(journal, frozen_records, observations, actual_starts)
+    index["observations"] = observation_summary(observations, frozen_records)
     index["archives"] = {sport: [] for sport in SPORTS}
     for sport in SPORTS:
         for week, archive_games in sorted(archives[sport].items(), reverse=True):

@@ -4,7 +4,10 @@ from tempfile import TemporaryDirectory
 import unittest
 
 from pipeline.common import instant
-from pipeline.ledger.paper import paper_rows, paper_summary, standard_taker_fee
+from pipeline.ledger.paper import (
+    after_cost_details, after_cost_paper_rows, depth_targets, paper_rows, paper_summary, qualify_after_cost,
+    standard_taker_fee,
+)
 from pipeline.stages import Pipeline
 
 
@@ -35,6 +38,20 @@ class PaperExecutionTests(unittest.TestCase):
         if payout is not None:
             data["payout"] = payout
         return {"markets": {"prop": {"sides": {key: data}}}}
+
+    def with_after_cost(self, frozen):
+        game = frozen["game"]
+        return {**frozen, "game": {**game, "after_cost": qualify_after_cost(
+            game["markets"], frozen["captured_at"], frozen["cutoff"]
+        )}}
+
+    def book_observation(self, quoted_at="2026-12-05T17:55:00Z", **overrides):
+        quote = {"market_id": "prop", "slug": "player-points", "family": "points", "line": None,
+                 "state": "MARKET_STATE_OPEN", "quote_source": "market_best_bid_offer",
+                 "sides": {"long": "yes", "short": "no"}, "quoted_at": quoted_at,
+                 "bid": .21, "ask": .24, "bid_shares": .3, "ask_shares": 5, "minimum_trade_qty": 1}
+        return {"kind": "book", "sport": "NBA", "game_id": "one", "scheduled_start": self.start,
+                "observed_at": quoted_at, "book": {"prop": {**quote, **overrides}}}
 
     def test_rounds_current_fee_on_one_contract_and_rejects_old_policy(self):
         self.assertIsNone(standard_taker_fee(.50, "2026-11-26T02:44:59Z"))
@@ -149,6 +166,99 @@ class PaperExecutionTests(unittest.TestCase):
         self.assertAlmostEqual(quote_only["roi"], -.10 / 1.10)
         self.assertIsNone(report["overall"]["verified"]["roi"])
         self.assertEqual(report["groups"][0]["family"], "points")
+
+    def test_midpoint_edge_can_fail_after_cost_without_rewriting_legacy_record(self):
+        market = self.market(ask=.52)
+        market["quote"].update(bid=.48, ask=.52, midpoint=.50)
+        market["sides"][0].update(model=.54, face=.50, edge=.04, tier="PLAY")
+        older = self.frozen(market)
+        prospective = self.with_after_cost(older)
+        self.assertEqual(after_cost_paper_rows(older, self.outcome(1), None), [])
+        self.assertEqual(after_cost_paper_rows(prospective, self.outcome(1), None), [])
+        self.assertEqual(paper_rows(older, self.outcome(1), None), paper_rows(prospective, self.outcome(1), None))
+        details = after_cost_details(market, market["sides"][0], older["captured_at"], self.cutoff)
+        self.assertEqual((details["break_even"], details["net_edge"], details["status"]), (.55, -.01, "quote_only"))
+
+    def test_tags_moneyline_and_uses_cash_settlement_for_its_frozen_paper_side(self):
+        market = {**self.market(minimum=1), "category": "game_lines", "family": "moneyline"}
+        market["sides"][0].update(model=.39, tier="PASS", key="home")
+        market["sides"][1].update(key="away")
+        older = self.frozen(market)
+        self.assertEqual(paper_rows(older, self.outcome(.5, grade="SPLIT", key="home"), None), [])
+        frozen = self.with_after_cost(older)
+        entry = frozen["game"]["after_cost"]["entries"]["prop"]
+        self.assertEqual((entry["side"], entry["break_even"], entry["net_edge"]), ("home", .38, .01))
+        target, = list(depth_targets(frozen, instant("2026-12-05T17:40:05Z"), instant(self.cutoff)))
+        self.assertEqual(target[1]["key"], "home")
+        row, = after_cost_paper_rows(frozen, self.outcome(.5, grade="SPLIT", key="home"), None)
+        self.assertEqual((row["family"], row["cost"], row["payout"]), ("moneyline", Decimal("0.38"), Decimal("0.5")))
+        report = paper_summary([row], stress=True)["NBA"]["overall"]
+        self.assertEqual([result["quote_only"]["cost"] for result in report["slippage"]], [.39, .40])
+        self.assertEqual([result["verified"]["settled"] for result in report["slippage"]], [0, 0])
+
+    def test_after_cost_quote_freshness_eligibility_and_frozen_metadata(self):
+        market = self.market()
+        side = market["sides"][0]
+        frozen = self.with_after_cost(self.frozen(market))
+        stale = {**market, "quoted_at": "2026-12-05T17:38:29Z"}
+        for unavailable in (stale, {**market, "main": False}, {**market, "quote_source": "last_trade"}):
+            self.assertIsNone(after_cost_details(unavailable, side, frozen["captured_at"], self.cutoff))
+            self.assertEqual(qualify_after_cost([unavailable], frozen["captured_at"], self.cutoff)["entries"], {})
+        mismatched = {**frozen, "game": {**frozen["game"], "markets": [{**market, "quoted_at": "2026-12-05T17:40:00Z"}]}}
+        row, = after_cost_paper_rows(mismatched, self.outcome(1), None)
+        self.assertNotIn("payout", row)
+        wrong_version = {**frozen, "game": {**frozen["game"], "after_cost": {**frozen["game"]["after_cost"], "version": 2}}}
+        self.assertEqual(after_cost_paper_rows(wrong_version, self.outcome(1), None), [])
+
+    def test_after_cost_counts_settlement_only_with_sufficient_or_unknown_size(self):
+        frozen = self.with_after_cost(self.frozen(self.market(minimum=1)))
+        evidence = {"side": "yes", "long": True, "market_slug": "player-points", "ask": .35, "long_price": .35,
+                    "shares": 8, "event_quoted_at": self.quoted_at, "observed_at": "2026-12-05T17:40:05Z",
+                    "state": "MARKET_STATE_OPEN", "source": "market_best_bid_offer"}
+        supplement = {"captured_at": frozen["captured_at"], "scheduled_start": self.start,
+                      "quotes": {"prop": evidence}}
+        verified, = after_cost_paper_rows({**frozen, "paper_depth": supplement}, self.outcome(1), None)
+        self.assertEqual((verified["size_status"], verified["payout"]), ("verified", Decimal(1)))
+        evidence["shares"] = .5
+        insufficient, = after_cost_paper_rows({**frozen, "paper_depth": supplement}, self.outcome(1), None)
+        self.assertEqual(insufficient["size_status"], "insufficient")
+        self.assertNotIn("payout", insufficient)
+
+    def test_short_mark_to_market_uses_ask_depth_and_fees_on_the_closing_bid(self):
+        market = self.market(long=False, source="market_best_bid_offer", minimum=1, shares=2)
+        frozen = self.with_after_cost(self.frozen(market))
+        closing = {"close_boundary": self.start, "quotes": {"prop": {
+            "captured_at": "2026-12-05T17:54:00Z", "sides": {"yes": .24, "no": .76}}}}
+        row, = after_cost_paper_rows(frozen, self.outcome(1, key="no"), closing,
+                                      book_observations=[self.book_observation()])
+        self.assertEqual(row["closing_delta"], Decimal("0.04"))
+        self.assertEqual(row["midpoint_movement"], Decimal("0.100"))
+        self.assertEqual(row["closing_bid_delta"], Decimal("0.02"))
+        result = paper_summary([row], stress=True)["NBA"]["overall"]
+        self.assertEqual(result["midpoint_movement"], {"n": 1, "games": 1, "mean": .10,
+                                                      "mean_seconds_before_start": 300})
+        self.assertEqual(result["closing_bid"]["verified"], {"n": 1, "games": 1, "mean": .02,
+                                                         "mean_seconds_before_start": 300})
+
+    def test_closing_resale_rejects_wrong_contract_post_start_and_stale_quotes(self):
+        frozen = self.with_after_cost(self.frozen(self.market(long=False, minimum=1)))
+        for invalid in (self.book_observation(slug="other-prop"), self.book_observation(state="closed"),
+                        self.book_observation(sides={"long": "no", "short": "yes"}),
+                        self.book_observation(source_at="2026-12-05T17:52:00Z"),
+                        self.book_observation(quoted_at="2026-12-05T17:58:00Z")):
+            with self.subTest(invalid=invalid):
+                row, = after_cost_paper_rows(frozen, {}, None, book_observations=[invalid],
+                                              actual_start="2026-12-05T17:58:00Z")
+                self.assertNotIn("closing_bid_delta", row)
+                self.assertNotIn("midpoint_movement", row)
+        early, = after_cost_paper_rows(frozen, {}, None, book_observations=[self.book_observation()])
+        self.assertEqual(early["closing_bid_delta"], Decimal("0.02"))
+        for ask_shares in (0, None):
+            later = self.book_observation(quoted_at="2026-12-05T17:56:00Z", ask_shares=ask_shares)
+            row, = after_cost_paper_rows(frozen, {}, None,
+                                          book_observations=[self.book_observation(), later])
+            self.assertNotIn("closing_bid_delta", row)
+            self.assertEqual(row["midpoint_seconds"], 240)
 
 
 if __name__ == "__main__":

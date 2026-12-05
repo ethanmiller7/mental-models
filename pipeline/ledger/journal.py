@@ -5,6 +5,7 @@ from datetime import timedelta
 
 from pipeline.common import day, digest, instant, read_json, stamp, write_json
 from pipeline.ledger.metrics import model_winner_side, qualified_play_side
+from pipeline.ledger.observations import OBSERVATION_VERSION, availability_key
 
 FREEZE_LEAD = timedelta(minutes=15)
 MAX_CANDIDATE_AGE = timedelta(minutes=20)
@@ -83,6 +84,37 @@ class Journal:
     def scan(self, kind):
         for path in sorted((self.root / "ledger" / kind).glob("*/*.json")):
             yield self._read_record(path)
+
+    def record_observation(self, game, observation):
+        if observation["scheduled_start"] != game["start"]:
+            raise ValueError("Pregame evidence must match the scheduled matchup")
+        directory = (self.root / "ledger" / "observations" / str(day(game["start"])) /
+                     game_key(game) / stamp(instant(game["start"])).replace(":", ""))
+        observed = instant(observation["observed_at"])
+        identifier = observed.strftime("%Y%m%dT%H%M%S%f")
+        if observation["kind"] == "book":
+            identifier += "-" + digest(observation["book"])[:12]
+        path = directory / f"{safe_key(observation['kind'])}-{identifier}.json"
+        availability = observation.get("availability") or {}
+        reports = availability.get("reports", ())
+        if reports and not path.exists():
+            first_seen = {availability_key(report): instant(report["seen_at"]) for report in reports}
+            for item in directory.glob("event-*.json"):
+                previous = self._read_record(item).get("availability") or {}
+                for report in previous.get("reports", ()):
+                    key = availability_key(report)
+                    if key in first_seen:
+                        first_seen[key] = min(first_seen[key], instant(report.get("first_seen_at") or report["seen_at"]))
+            rows = [{**report, "first_seen_at": stamp(first_seen[availability_key(report)])} for report in reports]
+            observation = {**observation, "availability": {**availability, "reports": rows}}
+        return self._record(path, observation)["payload"]
+
+    def scan_observations(self, *, since=None):
+        for date in sorted((self.root / "ledger" / "observations").glob("????-??-??")):
+            if since is not None and date.name < str(since):
+                continue
+            for path in sorted(date.glob("*/*/*/*.json")):
+                yield self._read_record(path)
 
     def _save_movement(self, game, track, values, captured):
         path = self.working("movement", game)
@@ -187,6 +219,7 @@ class Journal:
                    "scheduled_start": game["start"], "cutoff": stamp(cutoff),
                    "recorded_at": stamp(observed), "status": "FROZEN" if valid else "MISSED",
                    "captured_at": candidate["captured_at"] if valid else None,
+                   "observation_version": OBSERVATION_VERSION,
                    "game": candidate["game"] if valid else {**game, "markets": []}}
         if valid and (supplement := self.candidate_paper_depth(game, candidate)):
             payload["paper_depth"] = supplement

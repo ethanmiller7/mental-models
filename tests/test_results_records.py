@@ -6,6 +6,8 @@ import unittest
 from pipeline.common import read_json, stamp, write_json
 from pipeline.ledger.journal import Journal
 from pipeline.ledger.metrics import qualified_play_side
+from pipeline.ledger.observations import book_observation
+from pipeline.ledger.paper import qualify_after_cost
 from pipeline.publish import publish
 
 
@@ -94,6 +96,85 @@ class ResultsRecordTests(unittest.TestCase):
         self.assertEqual(bundle["final_score"], actual)
         self.assertEqual(bundle["movement"]["polymarket"][-1][0], stamp(self.start - timedelta(minutes=5)))
         self.assertEqual(frozen_file.read_bytes(), frozen_bytes)
+
+    def test_results_track_a_single_frozen_side_per_main_game_line(self):
+        spread = {"id": "spread", "label": "Spread", "family": "spread", "category": "game_lines", "sides": [
+            {"key": "home", "model": .51}, {"key": "away", "model": .49},
+        ]}
+        total = {"id": "total", "label": "Total", "family": "total", "category": "game_lines", "sides": [
+            {"key": "over", "model": .46}, {"key": "under", "model": .54},
+        ]}
+        alternate = {**spread, "id": "alternate", "main": False}
+        game = self.freeze_game("lines", .60, {"home": 105, "away": 102},
+                                markets=(self.moneyline, spread, total, alternate))
+        self.journal.record_market_grade(game, {"market_id": "winner", "sides": {
+            "home": {"grade": "WIN"}, "away": {"grade": "LOSS"},
+        }})
+        self.journal.record_market_grade(game, {"market_id": "spread", "sides": {
+            "home": {"grade": "PUSH"}, "away": {"grade": "PUSH"},
+        }})
+        self.journal.record_market_grade(game, {"market_id": "total", "sides": {
+            "over": {"grade": "WIN"}, "under": {"grade": "LOSS"},
+        }})
+        self.freeze_game("pending-line", .45, {"home": 98, "away": 102}, markets=(total,))
+
+        publish(self.state, self.site)
+
+        index = read_json(self.site / "data/results.json")
+        nba = index["game_line_tracks"]["NBA"]
+        self.assertEqual(nba["moneyline"]["wins"], 1)
+        self.assertEqual(nba["spread"]["pushes"], 1)
+        self.assertEqual(nba["spread"]["games"], 1)
+        self.assertEqual((nba["total"]["losses"], nba["total"]["pending"], nba["total"]["settled"]), (1, 1, 1))
+        self.assertEqual(index["game_line_tracks"]["NFL"]["moneyline"]["games"], 0)
+        self.assertEqual(index["summary"], [])
+        archive = read_json(self.site / index["archives"]["NBA"][0]["path"])
+        tracked = [row for game in archive["games"] if game["id"] == "lines" for row in game["rows"] if row.get("line_track")]
+        self.assertEqual([(row["family"], row["grade"]) for row in tracked],
+                         [("moneyline", "WIN"), ("spread", "PUSH"), ("total", "LOSS")])
+
+    def test_after_cost_moneyline_includes_price_details_and_its_own_results(self):
+        captured = self.start - timedelta(minutes=20)
+        cutoff = self.start - timedelta(minutes=15)
+        market = {**self.moneyline, "slug": "price-aware", "minimum_trade_qty": 1,
+                  "quote_source": "event_best_bid_offer", "quoted_at": stamp(captured),
+                  "quote": {"status": "two_sided", "bid": .48, "ask": .52}, "sides": [
+                      {"key": "home", "long": True, "model": .62, "face": .50, "ask": .52},
+                      {"key": "away", "long": False, "model": .38, "face": .50, "ask": .52},
+                  ]}
+        game = {"id": "price-aware", "sport": "NBA", "status": "upcoming", "start": stamp(self.start),
+                "captured_at": stamp(captured), "away": {"id": "away"}, "home": {"id": "home"},
+                "markets": [market], "projection": {"home_win": .62, "away_win": .38},
+                "after_cost": qualify_after_cost([market], captured, cutoff)}
+        self.journal.save_candidate(game, game, captured)
+        self.journal.freeze(game, cutoff)
+        before_start = self.start - timedelta(minutes=5)
+        closing = book_observation(game, market, {
+            "market_slug": market["slug"], "state": "MARKET_STATE_OPEN", "status": "two_sided",
+            "source": "market_best_bid_offer", "quoted_at": stamp(before_start),
+            "bid": .68, "ask": .70, "bid_shares": 10, "ask_shares": 15,
+        }, before_start)
+        self.journal.record_observation(game, closing)
+        self.journal.record_market_grade(game, {"market_id": "winner", "sides": {
+            "home": {"grade": "WIN", "payout": 1}, "away": {"grade": "LOSS", "payout": 0},
+        }})
+        write_json(self.state / "working" / "slate.json", {"games": [game]})
+
+        publish(self.state, self.site)
+
+        index = read_json(self.site / "data/results.json")
+        cohort, = index["after_cost"]["NBA"]["groups"]
+        self.assertEqual((cohort["family"], cohort["quote_only"]["cost"], cohort["quote_only"]["settled"]),
+                         ("moneyline", .55, 1))
+        self.assertEqual(cohort["slippage"][0]["quote_only"]["cost"], .56)
+        self.assertEqual(cohort["midpoint_movement"]["mean"], .19)
+        self.assertEqual(cohort["closing_bid"]["quote_only"]["mean"], .11)
+        self.assertEqual(index["observations"]["NBA"]["windows"]["5"]["with_book"], 1)
+        self.assertEqual(index["paper_execution"], {})
+        published, = read_json(self.site / "data/slate.json")["games"]
+        home, away = published["markets"][0]["sides"]
+        self.assertEqual((home["execution"]["break_even"], home["execution"]["paper_selected"]), (.55, True))
+        self.assertFalse(away["execution"]["paper_selected"])
 
     def test_qualification_uses_highest_distinct_positive_edge_on_main_market(self):
         home = {"key": "home", "model": .60, "face": .54, "edge": .06, "tier": "STRONG PLAY"}

@@ -10,9 +10,11 @@ import os
 from pipeline.common import SPORTS, Http, day, instant, now, read_json, stamp, write_json
 from pipeline.ledger.journal import FREEZE_LEAD, MAX_CANDIDATE_AGE, Journal, game_key, ledger_rows
 from pipeline.ledger.metrics import calibration_logit, fit_parameters, logistic, tier
-from pipeline.ledger.paper import depth_evidence, depth_targets
+from pipeline.ledger.observations import book_observation, event_observation, observation_window, pregame_start
+from pipeline.ledger.paper import depth_evidence, depth_targets, qualify_after_cost
 from pipeline.ledger.settlement import grade_market
 from pipeline.models.joint_score import InsufficientHistory, forecast_game, prepare_ratings
+from pipeline.models.prop_shadow import forecast_prop_shadow
 from pipeline.models.props import project_props
 from pipeline.models.ratings import identity
 from pipeline.models.shadow import forecast_shadow
@@ -27,6 +29,9 @@ GRADE_RETRY = timedelta(minutes=20)
 PAPER_DEPTH_WORKERS = 8
 PAPER_DEPTH_BATCH = 16
 PAPER_DEPTH_TIMEOUT = 1.0
+RESEARCH_BOOK_LIMIT = 5
+LATE_PICK_BOOK_LIMIT = 3
+LATE_AVAILABILITY_LIMIT = 12
 
 
 def _source(label, operation, *args, **kwargs):
@@ -136,6 +141,14 @@ def _forecast_view(game, markets, conditions, history, calibration, captured, ra
         else:
             if challenger:
                 displayed["shadow"] = challenger
+        try:
+            prop_challenger = forecast_prop_shadow(game, markets, conditions, history, captured,
+                                                   forecast["simulation"], displayed["markets"])
+        except (ArithmeticError, RuntimeError, TypeError, ValueError) as error:
+            LOG.warning("%s player prop input test unavailable: %s", game_key(game), error)
+        else:
+            if prop_challenger:
+                displayed["prop_shadow"] = prop_challenger
     return displayed
 
 
@@ -177,14 +190,20 @@ class Pipeline:
                   and (record := self.journal.at("verified_finals", game)) is not None]
         return _enriched_history(team_games, players, recent), self.clock()
 
-    def _quote(self, game, events, pre_cutoff):
+    def _quote(self, game, events, pre_cutoff, late_news=False):
         frozen = self.journal.at("frozen", game) if not pre_cutoff else None
         retained = [line["id"] for line in frozen["game"]["markets"]] if frozen else []
         options = {"retain_ids": retained} if retained else {}
         offered = (_source(f"{game_key(game)} Polymarket US lines", self.markets.markets_for_game, game, events, **options)
                    if events is not None else None)
         quote_at = self.clock()
-        conditions = (_source(f"{game_key(game)} conditions", self.sports.conditions, game) or {}) if pre_cutoff else {}
+        conditions = None
+        if pre_cutoff:
+            conditions = _source(f"{game_key(game)} conditions", self.sports.conditions, game)
+        elif late_news and observation_window(game, quote_at) in {15, 5}:
+            provider = getattr(self.sports, "availability_provider", None)
+            if provider is not None:
+                conditions = _source(f"{game_key(game)} late availability", provider.for_game, game)
         return offered, quote_at, conditions, self.clock()
 
     def _quotes(self, entries):
@@ -192,11 +211,17 @@ class Pipeline:
         event_lists = _parallel({sport: sport for sport in event_sports}, lambda sport: _source(
             f"{sport} Polymarket US events", self.markets.fetch_events, sport))
         quote_jobs = {}
-        for key, (game, pre_cutoff) in entries.items():
+        late_budget = LATE_AVAILABILITY_LIMIT
+        for key, (game, pre_cutoff) in sorted(entries.items(),
+                                            key=lambda item: (item[1][0]["sport"] not in {"NFL", "NBA"},
+                                                              item[1][0]["start"], item[0])):
             quote_now = self.clock()
             start = instant(game["start"])
             if quote_now < start:
-                quote_jobs[key] = (game, event_lists[game["sport"]], pre_cutoff and quote_now <= start - FREEZE_LEAD)
+                before_freeze = pre_cutoff and quote_now <= start - FREEZE_LEAD
+                late_news = not before_freeze and late_budget > 0 and observation_window(game, quote_now) in {15, 5}
+                late_budget -= int(late_news)
+                quote_jobs[key] = (game, event_lists[game["sport"]], before_freeze, late_news)
         return event_lists, _parallel(quote_jobs, lambda job: self._quote(*job))
 
     def _save_slate(self, previous, games, date, sources):
@@ -289,7 +314,7 @@ class Pipeline:
             history, history_at = histories[game["sport"]]
             captured = max(conditions_at, history_at)
             if captured <= start - FREEZE_LEAD:
-                candidate_inputs[key] = (offered or [], conditions, captured)
+                candidate_inputs[key] = (offered or [], conditions or {}, captured)
                 rating_groups[game["sport"]].append((game, captured))
 
         def fit(sport):
@@ -305,6 +330,7 @@ class Pipeline:
 
         calibration = read_json(self.calibration_path, {})
         updated_count = 0
+        forecast_times = {}
         # Record games with the nearest cutoff first. Each candidate carries the
         # latest actual input time even when simulation finishes later.
         for key in sorted(candidate_inputs, key=lambda key: entries[key][0]["start"]):
@@ -313,9 +339,19 @@ class Pipeline:
             sport = game["sport"]
             observed = {name: value for name, value in game.items()
                         if name not in {"projection", "independent_projection", "visuals", "markets", "training", "shadow",
-                                        "injuries", "weather", "injury_coverage", "nuggets", "freeze", "captured_at"}}
+                                        "prop_shadow", "after_cost", "injuries", "weather", "injury_coverage", "nuggets",
+                                        "freeze", "captured_at"}}
             view = _forecast_view(observed, offered, conditions, histories[sport][0],
                                   calibration.get(sport, {}), captured, ratings[sport])
+            ready_at = self.clock()
+            cutoff = pregame_start(game) - FREEZE_LEAD
+            if view["projection"]:
+                forecast_times[key] = (captured, ready_at)
+                if ready_at <= cutoff:
+                    view["after_cost"] = qualify_after_cost(view["markets"], captured, cutoff)
+                else:
+                    view.pop("shadow", None)
+                    view.pop("prop_shadow", None)
             games[key] = view
             self.journal.save_candidate(game, view, captured)
             updated_count += bool(view["projection"])
@@ -328,18 +364,32 @@ class Pipeline:
         if not active_only and forecast_upcoming and any(schedule is not None for schedule in schedules.values()):
             write_json(self.broad_refresh_path, {"started_at": stamp(started)})
         LOG.info("Refreshed %d upcoming projections from %d scheduled games", updated_count, len(games))
-        if candidate_inputs:
+        research = []
+        for key, (offered, quoted_at, conditions, conditions_at) in quotes.items():
+            game, _ = entries[key]
+            forecast_capture, forecast_ready = forecast_times.get(key, (None, None))
+            observation = event_observation(game, offered, quoted_at, conditions, conditions_at,
+                                            forecast_capture, forecast_ready)
+            if observation is not None:
+                self.journal.record_observation(game, observation)
+                if offered:
+                    research.append((game, offered))
+        if candidate_inputs or research:
             _source("Polymarket US paper depth supplement", self._capture_paper_depth,
-                    [games[key] for key in candidate_inputs])
+                    [games[key] for key in candidate_inputs], research=research)
 
-    def _capture_paper_depth(self, games):
+    def _capture_paper_depth(self, games, *, research=()):
         fetch = getattr(self.markets, "fetch_bbo", None)
         if not callable(fetch):
             return
         observed = self.clock()
         selections, candidates = {}, {}
+        for game, market in self._research_books(research, observed):
+            slug = market["slug"]
+            if slug in selections or len(selections) < RESEARCH_BOOK_LIMIT:
+                selections.setdefault(slug, []).append((game, market, None, observed, pregame_start(game)))
         for game in sorted(games, key=lambda game: (game["start"], game["sport"], str(game["id"]))):
-            cutoff = instant(game["start"]) - FREEZE_LEAD
+            cutoff = pregame_start(game) - FREEZE_LEAD
             if not cutoff - MAX_CANDIDATE_AGE <= observed < cutoff or game["status"] != "upcoming":
                 continue
             candidate = read_json(self.journal.working("candidates", game))
@@ -351,10 +401,16 @@ class Pipeline:
             key = game_key(game)
             candidates[key] = (game, candidate)
             saved = self.journal.candidate_paper_depth(game, candidate).get("quotes", {})
-            for market, side in sorted(depth_targets(candidate, observed, cutoff), key=lambda pair: -pair[1]["edge"]):
+            policy = (candidate["game"].get("after_cost") or {}).get("entries", {})
+
+            def priority(pair):
+                market, side = pair
+                return -policy.get(str(market["id"]), {}).get("net_edge", side.get("edge") or 0)
+
+            for market, side in sorted(depth_targets(candidate, observed, cutoff), key=priority):
                 identifier, slug = str(market["id"]), market["slug"]
                 if identifier not in saved and (slug in selections or len(selections) < PAPER_DEPTH_BATCH):
-                    selections.setdefault(slug, []).append((key, market, side, captured, cutoff))
+                    selections.setdefault(slug, []).append((game, market, side, captured, cutoff))
 
         def lookup(slug):
             latest = self.clock()
@@ -368,12 +424,47 @@ class Pipeline:
 
         supplements = defaultdict(dict)
         for slug, bbo in _parallel({slug: slug for slug in selections}, lookup, workers=PAPER_DEPTH_WORKERS).items():
-            for key, market, side, captured, cutoff in selections[slug]:
-                evidence = depth_evidence(market, side, bbo, captured, cutoff)
-                if evidence is not None:
-                    supplements[key][str(market["id"])] = evidence
+            if not bbo or not bbo.get("quoted_at"):
+                continue
+            try:
+                received = instant(bbo["quoted_at"])
+            except (TypeError, ValueError):
+                continue
+            if received > self.clock():
+                continue
+            observed_markets = set()
+            for game, market, side, captured, cutoff in selections[slug]:
+                key, market_id = game_key(game), str(market["id"])
+                if (key, market_id) not in observed_markets:
+                    observed_markets.add((key, market_id))
+                    if observation := book_observation(game, market, bbo, received):
+                        self.journal.record_observation(game, observation)
+                if side is not None and (evidence := depth_evidence(market, side, bbo, captured, cutoff)) is not None:
+                    supplements[key][market_id] = evidence
         for key, quotes in supplements.items():
             self.journal.save_paper_depth(*candidates[key], quotes)
+
+    def _research_books(self, research, observed):
+        picks, controls = [], []
+        for game, offered in sorted(research, key=lambda pair: (pair[0]["start"], game_key(pair[0]))):
+            window = observation_window(game, observed)
+            if window is None:
+                continue
+            frozen = self.journal.at("frozen", game)
+            baseline = frozen["game"]["markets"] if frozen else offered
+            retained = {str(market["id"]): market.get("slug") for market in baseline}
+            comparable = [market for market in offered if market.get("slug") and
+                          retained.get(str(market["id"])) == market["slug"]]
+            if frozen and window in {15, 5} and observed >= instant(frozen["cutoff"]):
+                policy = (frozen["game"].get("after_cost") or {}).get("entries", {})
+                eligible = [market for market in comparable if str(market["id"]) in policy]
+                eligible.sort(key=lambda market: -policy[str(market["id"])]["net_edge"])
+                picks.extend((game, market) for market in eligible[:LATE_PICK_BOOK_LIMIT])
+            controls.extend((game, market) for market in comparable
+                            if market.get("family") in {"moneyline", "spread", "total"})
+        selected = picks[:LATE_PICK_BOOK_LIMIT]
+        tracked = {(game_key(game), str(market["id"])) for game, market in selected}
+        return selected + [(game, market) for game, market in controls if (game_key(game), str(market["id"])) not in tracked]
 
     @staticmethod
     def _near_game(game, when):

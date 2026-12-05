@@ -14,6 +14,9 @@ CENT = Decimal("0.01")
 PRICE_FLOOR, PRICE_CEILING = CENT, Decimal("0.99")
 ZERO, ONE = Decimal(0), Decimal(1)
 DEPTH_MAX_AGE = timedelta(seconds=90)
+AFTER_COST_VERSION = 1
+AFTER_COST_BUFFER = CENT
+GAME_LINE_FAMILIES = {"moneyline", "spread", "total"}
 
 
 def _decimal(value):
@@ -112,17 +115,88 @@ def _entry_quote(market, side, captured, cutoff, evidence=None):
     return {"quoted_at": observed, "price": side_ask, "fee": fee, "cost": side_ask + fee, "size_status": size_status}
 
 
+def _after_cost_entry(market, side, captured, cutoff, evidence=None):
+    if market.get("main") is False or (market.get("family") not in GAME_LINE_FAMILIES
+                                      and market.get("category") != "player_props"):
+        return None
+    expected = _decimal(side.get("model"))
+    if expected is None or not ZERO <= expected <= ONE:
+        return None
+    entry = _entry_quote(market, side, captured, cutoff, evidence)
+    if not entry or captured - entry["quoted_at"].replace(microsecond=0) > DEPTH_MAX_AGE:
+        return None
+    # The model value is expected contract payout, which can include partial settlements.
+    return {**entry, "expected_payout": expected, "net_edge": expected - entry["cost"]}
+
+
+def after_cost_details(market, side, captured, cutoff, evidence=None):
+    """Return the published one-contract price estimate, even if it has negative value."""
+    captured, cutoff = _timestamp(captured), _timestamp(cutoff)
+    if not captured or not cutoff or captured > cutoff:
+        return None
+    entry = _after_cost_entry(market, side, captured, cutoff, evidence)
+    if not entry:
+        return None
+    return {"ask": float(entry["price"]), "fee": float(entry["fee"]), "break_even": float(entry["cost"]),
+            "expected_payout": float(entry["expected_payout"]), "net_edge": float(entry["net_edge"]),
+            "status": entry["size_status"], "quoted_at": market["quoted_at"]}
+
+
+def qualify_after_cost(markets, captured, cutoff):
+    """Lock at most one qualifying side per exact market before observing its settlement."""
+    policy = {"version": AFTER_COST_VERSION, "buffer": float(AFTER_COST_BUFFER), "entries": {}}
+    captured, cutoff = _timestamp(captured), _timestamp(cutoff)
+    if not captured or not cutoff or captured > cutoff:
+        return policy
+    for market in markets:
+        identifier = market.get("id")
+        if identifier is None:
+            continue
+        candidates = []
+        for side in market.get("sides", ()):
+            if not side.get("key"):
+                continue
+            entry = _after_cost_entry(market, side, captured, cutoff)
+            if entry and entry["size_status"] != "insufficient" and entry["net_edge"] >= AFTER_COST_BUFFER:
+                candidates.append((entry, side["key"]))
+        if not candidates:
+            continue
+        best, side_key = max(candidates, key=lambda pair: pair[0]["net_edge"])
+        if sum(entry["net_edge"] == best["net_edge"] for entry, _ in candidates) > 1:
+            continue
+        policy["entries"][str(identifier)] = {
+            "side": side_key, "ask": float(best["price"]), "fee": float(best["fee"]),
+            "expected_payout": float(best["expected_payout"]), "break_even": float(best["cost"]),
+            "net_edge": float(best["net_edge"]), "quoted_at": market["quoted_at"],
+        }
+    return policy
+
+
+def _prospective_entries(game):
+    policy = game.get("after_cost")
+    if not isinstance(policy, dict) or type(policy.get("version")) is not int:
+        return {}
+    entries = policy.get("entries")
+    if (policy["version"] == AFTER_COST_VERSION and _decimal(policy.get("buffer")) == AFTER_COST_BUFFER
+            and isinstance(entries, dict)):
+        return entries
+    return {}
+
+
 def depth_targets(candidate, observed, cutoff):
-    """Select only already-qualified entries whose event quote is fresh enough to corroborate."""
+    """Select prospective after-cost or legacy picks with a fresh event quote."""
     captured = _timestamp(candidate.get("captured_at"))
     if captured is None or not captured <= observed < cutoff:
         return
-    for market in candidate["game"].get("markets", ()):
+    game = candidate["game"]
+    prospective = _prospective_entries(game)
+    for market in game.get("markets", ()):
         minimum = _decimal(market.get("minimum_trade_qty"))
         if (not market.get("slug") or market.get("quote_source") != "event_best_bid_offer"
                 or minimum is None or not ZERO < minimum <= ONE):
             continue
-        side_key = qualified_play_side(market)
+        selected = prospective.get(str(market.get("id"))) or {}
+        side_key = selected.get("side") or qualified_play_side(market)
         if side_key is None:
             continue
         side = next(side for side in market["sides"] if side["key"] == side_key)
@@ -131,20 +205,90 @@ def depth_targets(candidate, observed, cutoff):
             yield market, side
 
 
-def _closing_delta(closing, market_id, side_key, entry, cutoff, start):
+def _closing_midpoint(closing, market_id, side_key, entry_at, cutoff, start):
     if not closing:
         return None
     quote = (closing.get("quotes") or {}).get(market_id) or {}
     observed = _timestamp(quote.get("captured_at"))
     boundary = _timestamp(closing.get("close_boundary")) or start
     midpoint = _decimal((quote.get("sides") or {}).get(side_key))
-    if observed is None or not cutoff <= observed < min(start, boundary) or observed <= entry["quoted_at"]:
+    if observed is None or not cutoff <= observed < min(start, boundary) or observed <= entry_at:
         return None
-    return midpoint - entry["cost"] if midpoint is not None and ZERO <= midpoint <= ONE else None
+    return (observed, midpoint) if midpoint is not None and ZERO <= midpoint <= ONE else None
+
+
+def _late_book_by_market(observations, frozen, cutoff, boundary):
+    eligible = defaultdict(list)
+    for observation in observations:
+        if (observation.get("kind") != "book" or observation.get("sport") != frozen["game"]["sport"]
+                or str(observation.get("game_id")) != str(frozen["game"]["id"])
+                or observation.get("scheduled_start") != frozen["scheduled_start"]):
+            continue
+        received = _timestamp(observation.get("observed_at"))
+        if received is None or not cutoff <= received < boundary:
+            continue
+        for identifier, book in (observation.get("book") or {}).items():
+            quoted = _timestamp(book.get("quoted_at"))
+            source_at = _timestamp(book.get("source_at"))
+            if (quoted is not None and cutoff <= quoted <= received
+                    and received - quoted <= DEPTH_MAX_AGE and (not book.get("source_at")
+                    or source_at is not None and timedelta() <= quoted - source_at <= DEPTH_MAX_AGE)):
+                eligible[identifier].append((quoted, book))
+    return eligible
+
+
+def _last_exact_book(market, side, entry, books):
+    identifier = str(market["id"])
+    direction = "long" if side["long"] else "short"
+    latest = None
+    for quoted, book in books.get(identifier, ()):
+        bid, ask = (_decimal(book.get(key)) for key in ("bid", "ask"))
+        if (quoted <= entry["quoted_at"] or latest and quoted <= latest[0]
+                or str(book.get("market_id")) != identifier or not market.get("slug")
+                or market["slug"] != book.get("slug") or market["family"] != book.get("family")
+                or market.get("line") != book.get("line") or book.get("state") != "MARKET_STATE_OPEN"
+                or book.get("quote_source") != "market_best_bid_offer"
+                or (book.get("sides") or {}).get(direction) != side["key"]
+                or bid is None or ask is None or not ZERO < bid <= ask < ONE):
+            continue
+        latest = (quoted, book, bid, ask)
+    return latest
+
+
+def _add_close_measurements(row, market, side, entry, midpoint, books, boundary):
+    direction = "long" if side["long"] else "short"
+    latest = _last_exact_book(market, side, entry, books)
+    if latest:
+        quoted, book, bid, ask = latest
+        close_midpoint = (bid + ask) / 2
+        sell = bid if side["long"] else ONE - ask
+        shares = _decimal(book.get("bid_shares" if side["long"] else "ask_shares"))
+        minimum = _decimal(book.get("minimum_trade_qty"))
+        if midpoint is None or midpoint[0] < quoted:
+            midpoint = (quoted, close_midpoint if direction == "long" else ONE - close_midpoint)
+        fee = standard_taker_fee(sell, quoted)
+        if shares is not None and shares >= ONE and minimum is not None and ZERO < minimum <= ONE and fee is not None:
+            row["closing_bid_delta"] = sell - fee - entry["cost"]
+            row["closing_bid_seconds"] = (boundary - quoted).total_seconds()
+    if midpoint:
+        bid, ask = (_decimal(market["quote"][key]) for key in ("bid", "ask"))
+        entry_midpoint = (bid + ask) / 2
+        row["midpoint_movement"] = midpoint[1] - (entry_midpoint if direction == "long" else ONE - entry_midpoint)
+        row["midpoint_seconds"] = (boundary - midpoint[0]).total_seconds()
 
 
 def paper_rows(frozen, grades, closing):
     """Score picks already selected on the frozen board, using the exact market and side."""
+    return _paper_rows(frozen, grades, closing, after_cost=False)
+
+
+def after_cost_paper_rows(frozen, grades, closing, *, book_observations=(), actual_start=None):
+    """Score only the prospective decisions explicitly locked into new receipts."""
+    return _paper_rows(frozen, grades, closing, after_cost=True,
+                       book_observations=book_observations, actual_start=actual_start)
+
+
+def _paper_rows(frozen, grades, closing, *, after_cost, book_observations=(), actual_start=None):
     if frozen.get("status") != "FROZEN":
         return []
     captured, cutoff, start = (_timestamp(frozen.get(key)) for key in ("captured_at", "cutoff", "scheduled_start"))
@@ -155,16 +299,36 @@ def paper_rows(frozen, grades, closing):
     evidence = (supplement.get("quotes") or {}) if (supplement.get("captured_at") == frozen["captured_at"]
                  and supplement.get("scheduled_start") == frozen["scheduled_start"]) else {}
     settled_markets = (grades or {}).get("markets", {})
+    prospective = _prospective_entries(game) if after_cost else {}
+    if after_cost and not prospective:
+        return []
+    boundary = min(start, _timestamp((closing or {}).get("close_boundary")) or start,
+                   _timestamp(actual_start) or start, _timestamp(game.get("actual_start")) or start)
+    books = _late_book_by_market(book_observations, frozen, cutoff, boundary) if after_cost else {}
     rows = []
     for market in game.get("markets", ()):
-        side_key = qualified_play_side(market)
+        market_id = str(market["id"])
+        selected = prospective.get(market_id) or {}
+        side_key = selected.get("side") if after_cost else qualified_play_side(market)
         if side_key is None:
             continue
-        side = next(side for side in market["sides"] if side["key"] == side_key)
-        market_id = str(market["id"])
-        row = {"sport": game["sport"], "game_id": str(game["id"]), "family": market["family"], "tier": side["tier"]}
+        side = next((side for side in market["sides"] if side["key"] == side_key), None)
+        if side is None:
+            continue
+        row = {"sport": game["sport"], "game_id": str(game["id"]), "family": market["family"], "tier": side.get("tier")}
         rows.append(row)
-        entry = _entry_quote(market, side, captured, cutoff, evidence.get(market_id))
+        if after_cost:
+            entry = _after_cost_entry(market, side, captured, cutoff, evidence.get(market_id))
+            if entry and (selected.get("quoted_at") != market.get("quoted_at")
+                          or _decimal(selected.get("ask")) != entry["price"]
+                          or _decimal(selected.get("fee")) != entry["fee"]
+                          or _decimal(selected.get("expected_payout")) != entry["expected_payout"]
+                          or _decimal(selected.get("break_even")) != entry["cost"]
+                          or selected.get("net_edge") != float(entry["net_edge"])
+                          or entry["net_edge"] < AFTER_COST_BUFFER):
+                entry = None
+        else:
+            entry = _entry_quote(market, side, captured, cutoff, evidence.get(market_id))
         if not entry:
             continue
         row.update(entry)
@@ -178,7 +342,11 @@ def paper_rows(frozen, grades, closing):
         # Only a recorded payout can be used as a paper settlement.
         if not row["pending"] and payout is not None and ZERO <= payout <= ONE:
             row["payout"] = payout
-        row["closing_delta"] = _closing_delta(closing, market_id, side_key, entry, cutoff, start)
+        midpoint = _closing_midpoint(closing, market_id, side_key, entry["quoted_at"], cutoff,
+                                     boundary if after_cost else start)
+        row["closing_delta"] = midpoint[1] - entry["cost"] if midpoint else None
+        if after_cost:
+            _add_close_measurements(row, market, side, entry, midpoint, books, boundary)
     return rows
 
 
@@ -193,16 +361,42 @@ def _cohort(rows):
             "roi": float((payout - cost) / cost) if cost else None}
 
 
-def _summary(rows):
+def _at_higher_ask(rows, increase):
+    for row in rows:
+        price = row["price"] + increase
+        fee = standard_taker_fee(price, row["quoted_at"])
+        if fee is not None:
+            yield {**row, "price": price, "fee": fee, "cost": price + fee}
+
+
+def _movement_sample(rows, value_key, time_key):
+    measured = [row for row in rows if value_key in row]
+    size = len(measured)
+    return {"n": size, "games": len({row["game_id"] for row in measured}),
+            "mean": float(sum(row[value_key] for row in measured) / size) if size else None,
+            "mean_seconds_before_start": sum(row[time_key] for row in measured) / size if size else None}
+
+
+def _summary(rows, *, stress=False):
     priced = [row for row in rows if "cost" in row]
     changes = [row["closing_delta"] for row in priced if row.get("closing_delta") is not None]
     groups = {status: _cohort([row for row in priced if row["size_status"] == status])
               for status in ("verified", "quote_only", "insufficient")}
-    return {"selected": len(rows), "priced": len(priced), "missing_price_or_fee": len(rows) - len(priced),
-            **groups, "closing": {"n": len(changes), "mean": float(sum(changes) / len(changes)) if changes else None}}
+    result = {"selected": len(rows), "priced": len(priced), "missing_price_or_fee": len(rows) - len(priced),
+              **groups, "closing": {"n": len(changes), "mean": float(sum(changes) / len(changes)) if changes else None}}
+    if stress:
+        cohorts = {status: [row for row in priced if row["size_status"] == status]
+                   for status in ("verified", "quote_only")}
+        result["slippage"] = [{"extra_ask": float(increase), **{
+            status: _cohort(list(_at_higher_ask(sample, increase))) for status, sample in cohorts.items()
+        }} for increase in (CENT, CENT * 2)]
+        result["midpoint_movement"] = _movement_sample(priced, "midpoint_movement", "midpoint_seconds")
+        result["closing_bid"] = {status: _movement_sample(sample, "closing_bid_delta", "closing_bid_seconds")
+                                 for status, sample in cohorts.items()}
+    return result
 
 
-def paper_summary(rows):
+def paper_summary(rows, *, stress=False):
     """Publish cost-weighted returns and distinct-game counts by sport and market."""
     sports = defaultdict(list)
     for row in rows:
@@ -212,6 +406,7 @@ def paper_summary(rows):
         markets = defaultdict(list)
         for row in cohort:
             markets[row["family"]].append(row)
-        results[sport] = {"overall": _summary(cohort),
-                          "groups": [{"family": family, **_summary(entries)} for family, entries in sorted(markets.items())]}
+        results[sport] = {"overall": _summary(cohort, stress=stress),
+                          "groups": [{"family": family, **_summary(entries, stress=stress)}
+                                     for family, entries in sorted(markets.items())]}
     return results

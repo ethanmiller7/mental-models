@@ -185,7 +185,7 @@ export function rowsForPendingGames(games, now, seenGames) {
     for (const market of game.markets) {
       for (const side of market.sides ?? []) {
         pending.push({...base, id: `${game.id}-${market.id}-${side.id ?? side.key}`,
-          category: marketCategory(market), market: market.label ?? market.family, contract: side.label,
+          category: marketCategory(market), family: market.family, market: market.label ?? market.family, contract: side.label,
           player: market.player ?? market.player_name, model: side.model, face: side.face, edge: side.edge, tier: side.tier});
       }
     }

@@ -157,6 +157,10 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
 .kpi { border: 1px solid var(--stroke-subtle); border-radius: 9px; background: #17161b; padding: 13px 15px; }
 .kpi strong { display: block; font-size: 1.33rem; font-weight: 720; letter-spacing: -.02em; font-variant-numeric: tabular-nums; }
 .kpi span { display: block; margin-top: 3px; color: var(--muted); font-size: .75rem; }
+.line-tracks { margin-bottom: 0; }
+.line-tracks h3 { margin-bottom: 4px; }
+.line-tracks p { margin-top: 8px; }
+.line-tracks .control { margin-top: 8px; font-size: .73rem; }
 .ledger-matchup { display: grid; gap: 3px; min-width: 140px; }
 .ledger-matchup .team-logo, .ledger-matchup .team-fallback { width: 20px; height: 20px; font-size: .48rem; }
 .ledger-matchup .team-name { font-size: .78rem; }
@@ -239,6 +243,7 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
   .kpi { padding: 8px; }
   .kpi strong { font-size: 1rem; }
   .kpi span { font-size: .68rem; }
+  .line-tracks { grid-template-columns: 1fr; gap: 8px; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }
