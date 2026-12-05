@@ -5,6 +5,7 @@ import {
 } from "./data.mjs";
 import {bindMovement, movementPanel} from "./movement.mjs";
 import {propHistoryHTML} from "./prop-history.mjs";
+import {rotationPanel} from "./rotation.mjs";
 import {bindScoreMap, scoreMap} from "./score-map.mjs";
 
 const EMPTY_MARKETS = "Polymarket US has no verified main lines for this matchup yet.";
@@ -475,8 +476,9 @@ export function gameHub(game, route, now, hasProps) {
   const tabs = gameTabs(hasProps);
   const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "lines";
   const renderTab = {
-    lines: () => linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
-      visible.eligible ? game.projection : null),
+    lines: () => (game.sport === "NBA" ? rotationPanel(visible.eligible ? game : {...game, rotation_preview: null}) : "") +
+      linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
+        visible.eligible ? game.projection : null),
     props: () => propsTab(markets.filter((market) => marketCategory(market) === "Player Props"), route.sport),
     visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),
     nuggets: () => nuggetsTab(game),

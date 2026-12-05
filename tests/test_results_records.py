@@ -133,6 +133,36 @@ class ResultsRecordTests(unittest.TestCase):
         self.assertEqual([(row["family"], row["grade"]) for row in tracked],
                          [("moneyline", "WIN"), ("spread", "PUSH"), ("total", "LOSS")])
 
+    def test_nba_rotation_preview_uses_the_frozen_matchup_detail(self):
+        captured = self.start - timedelta(minutes=20)
+        cutoff = self.start - timedelta(minutes=15)
+        scenario = {"player_id": "starter", "player": "Starter", "team": "home", "availability": "Questionable",
+                    "observed_at": stamp(captured), "source": "https://www.nba.com/players/injury-report",
+                    "players": [{"player_id": "reserve", "name": "Reserve",
+                                 "plays": {"minutes": 22, "shots": 8}, "sits": {"minutes": 29, "shots": 11}}]}
+        preview = {"scenarios": [scenario]}
+        game = {"id": "rotation", "sport": "NBA", "status": "upcoming", "start": stamp(self.start),
+                "captured_at": stamp(captured), "away": {"id": "away", "name": "Away"},
+                "home": {"id": "home", "name": "Home"}, "markets": [], "projection": {"home_win": .52},
+                "rotation_preview": preview}
+        self.journal.save_candidate(game, game, captured)
+        self.journal.freeze(game, cutoff)
+        receipt = self.journal.path("frozen", game)
+        fixed_bytes = receipt.read_bytes()
+        write_json(self.state / "working" / "slate.json", {"games": [
+            {**game, "rotation_preview": {"scenarios": [{**scenario, "player": "Changed"}]}, "status": "final"},
+            {**game, "id": "college", "sport": "CBB"},
+        ]})
+
+        publish(self.state, self.site)
+
+        college, published = read_json(self.site / "data/slate.json")["games"]
+        self.assertNotIn("details", college)
+        self.assertNotIn("rotation_preview", published)
+        self.assertTrue(published["details"]["rotation"])
+        self.assertEqual(read_json(self.site / published["details"]["path"])["rotation_preview"], preview)
+        self.assertEqual(receipt.read_bytes(), fixed_bytes)
+
     def test_after_cost_moneyline_includes_price_details_and_its_own_results(self):
         captured = self.start - timedelta(minutes=20)
         cutoff = self.start - timedelta(minutes=15)

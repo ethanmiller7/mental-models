@@ -4,6 +4,7 @@ import {
 } from "./data.mjs";
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
 import {resultsShell, updateResults} from "./results.mjs";
+import {bindRotationPanel, readRotationState} from "./rotation.mjs";
 
 const SLOT = 300_000;
 const STALE_AFTER = 35 * 60_000;
@@ -96,7 +97,9 @@ function replaceView(html) {
 function renderMatchup(game, now) {
   const hub = gameHub(game, route, now, chosenSport().props);
   if (hub.tab !== "visuals") {
-    replaceView(hub.html);
+    const rotation = hub.tab === "lines" && game.sport === "NBA";
+    const rotationState = rotation ? readRotationState(view, game.id) : null;
+    if (replaceView(hub.html) && rotation) bindRotationPanel(view, game, rotationState);
     return;
   }
   const key = `${game.sport}/${game.id}`;
@@ -216,17 +219,18 @@ function render() {
 
 function withMatchupDetail(game) {
   if (!matchupDetail || game.details?.version !== matchupDetail.version) return game;
-  const {score_map, props, movement, final_score} = matchupDetail;
-  return {...game, movement, final_score,
+  const {score_map, props, movement, final_score, rotation_preview} = matchupDetail;
+  return {...game, movement, final_score, rotation_preview,
     visuals: score_map ? {...game.visuals, score_map} : game.visuals,
     markets: props && route.tab === "props" ? game.markets.map((market) => Object.hasOwn(props, market.id)
       ? {...market, prop_projection: props[market.id]} : market) : game.markets};
 }
 
 async function fetchMatchupDetail() {
-  if (!["props", "visuals"].includes(route.tab)) return;
   const game = selectedGame();
   const descriptor = game?.details;
+  const rotation = route.tab === "lines" && game?.sport === "NBA" && descriptor?.rotation;
+  if (!rotation && !["props", "visuals"].includes(route.tab)) return;
   if (!descriptor || descriptor.version === matchupDetail?.version || descriptor.version === matchupRequest?.version) return;
   matchupRequest = descriptor;
   try {

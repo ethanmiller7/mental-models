@@ -68,7 +68,7 @@ def _game(game, frozen):
         if game.get("actual_start"):
             prepared["actual_start"] = game["actual_start"]
         if frozen["status"] == "MISSED":
-            for key in ("projection", "visuals", "captured_at"):
+            for key in ("projection", "visuals", "captured_at", "rotation_preview"):
                 prepared.pop(key, None)
     else:
         prepared = game
@@ -84,6 +84,9 @@ def _game(game, frozen):
              if (data := _fields(market.get("prop_projection") or {}, ("expected", "history")))}
     if props:
         details["props"] = props
+    rotation_preview = prepared.get("rotation_preview")
+    if prepared["sport"] == "NBA" and rotation_preview and rotation_preview.get("scenarios"):
+        details["rotation_preview"] = rotation_preview
     return published, details
 
 
@@ -235,7 +238,8 @@ def _feed_files(state):
             bundle = {"schema": SCHEMA, "sport": game["sport"], "id": str(game["id"]), **details}
             version = digest(bundle)
             published["details"] = {"path": path, "version": version,
-                                    "visuals": bool(details.get("score_map") or details.get("movement"))}
+                                    "visuals": bool(details.get("score_map") or details.get("movement")),
+                                    **({"rotation": True} if details.get("rotation_preview") else {})}
             yield path, {**bundle, "version": version}
         games.append(published)
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
