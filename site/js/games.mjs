@@ -1,5 +1,5 @@
 import {
-  DASH, TIERS, badge, bestBadge, decimal, edgeClass, edgeLabel, externalUrl, finite, freezeView,
+  DASH, TIERS, badge, decimal, edgeClass, edgeLabel, externalUrl, finite, freezeView,
   marketCategory, marketFamily, normalizedTier, pct, routeLink, safe, sportName, teamLabel,
   timeLabel, valueOf, validDate,
 } from "./data.mjs";
@@ -14,11 +14,21 @@ export function empty(title, detail = "") {
 const propPlayer = (market) => market.player?.name ?? market.player_name ?? (typeof market.player === "string" ? market.player : "");
 const displayNumber = (text, className = "") => `<span class="game-number ${className}">${text}</span>`;
 
-function winnerSide(markets, team, side) {
-  const winner = markets.find((market) => marketFamily(market) === "winner");
-  return winner?.sides?.find((choice) => String(choice.key).toLowerCase() === side
-    || (team?.name && choice.label?.toLowerCase() === team.name.toLowerCase())
-    || (team?.id != null && String(choice.team_id) === String(team.id)));
+function winnerChances(game, market, projection) {
+  const sides = market?.sides ?? [];
+  return ["away", "home"].map((key) => {
+    const team = game[key];
+    const side = sides.find((choice) => String(choice.key).toLowerCase() === key)
+      ?? sides.find((choice) => (team?.id != null && String(choice.team_id) === String(team.id))
+        || (team?.name && choice.label?.toLowerCase() === team.name.toLowerCase()));
+    return {team, label: side?.label || team?.name || team || DASH,
+      model: valueOf(projection?.[`${key}_win`], side?.model), market: side?.face};
+  });
+}
+
+function marketWinChance(quote) {
+  return finite(quote) ? pct(quote)
+    : `<span title="No verified Polymarket winner price"><span aria-hidden="true">${DASH}</span><span class="sr-only">Unavailable</span></span>`;
 }
 
 function marketTotal(markets) {
@@ -48,24 +58,22 @@ export function gameCard(game, now) {
   const projection = frozen.eligible ? game.projection : {};
   const score = displayedScore(projection);
   const markets = frozen.eligible ? (game.markets ?? []).filter((market) => market.main !== false) : [];
-  const best = bestBadge(markets);
-  const modelAway = valueOf(projection?.away_win, winnerSide(markets, game.away, "away")?.model);
-  const modelHome = valueOf(projection?.home_win, winnerSide(markets, game.home, "home")?.model);
+  const winner = markets.find((market) => marketFamily(market) === "winner");
+  const chances = winnerChances(game, winner, projection);
   const awayName = game.away?.name || game.away;
   const homeName = game.home?.name || game.home;
   return `<a class="card game-card" href="${routeLink(game.sport, "game", game.id)}"
-      aria-label="${safe(awayName)} at ${safe(homeName)}. Open matchup"${best ? ` data-best="${normalizedTier(best.tier)}"` : ""}>
+      aria-label="${safe(awayName)} at ${safe(homeName)}. Open matchup">
     <div class="card-head">
       <span><span class="card-clock">${timeLabel(game.start)}</span>${frozen.label ? `<span class="freeze-state">${safe(frozen.label)}</span>` : ""}</span>
-      ${best ? badge(best.tier, best.edge) : ""}
     </div>
     <div class="game-grid">
-      <span class="column-label">Team</span><span class="column-label" title="How often the team wins in the simulations">Model<br>Win %</span>
-      <span class="column-label">Polymarket<br>Win %</span><span class="column-label" title="Average points scored across the simulations">Avg.<br>Score</span>
-      ${teamLabel(game.away, "Away")}${displayNumber(pct(modelAway), "model")}
-      ${displayNumber(pct(winnerSide(markets, game.away, "away")?.face), "market")}${displayNumber(decimal(score?.away))}
-      ${teamLabel(game.home, "Home")}${displayNumber(pct(modelHome), "model")}
-      ${displayNumber(pct(winnerSide(markets, game.home, "home")?.face), "market")}${displayNumber(decimal(score?.home))}
+      <span class="column-label">Team</span>
+      <span class="column-label win-pair"><span class="win-pair-heading">Win chance</span><span>Model</span><span>Polymarket</span></span>
+      <span class="column-label" title="Average points scored across the simulations">Avg.<br>Score</span>
+      ${chances.map(({team, model, market}, i) => `${teamLabel(team, i === 0 ? "Away" : "Home")}
+        <span class="win-pair">${displayNumber(pct(model), "model")}${displayNumber(marketWinChance(market), "market")}</span>
+        ${displayNumber(decimal(i === 0 ? score?.away : score?.home))}`).join("")}
     </div>
     ${scoreWinNote(game, projection, score)}
     <div class="card-foot">
@@ -122,16 +130,33 @@ function rulesFor(markets) {
   }).join("");
 }
 
-function linesTab(markets, projection) {
-  const labels = {winner: "Winner", spread: "Point Spread", total: "Over/Under Total"};
-  const groups = ["winner", "spread", "total"].map((family) => ({family, market: markets.find((item) => marketFamily(item) === family)}));
-  if (groups.every(({market}) => !market?.sides?.length)) return empty("Main lines unavailable", EMPTY_MARKETS);
+function winnerPanel(market, chances) {
+  const available = chances.some(({model, market}) => finite(model) || finite(market));
+  return `<section class="panel"><div class="section-title"><h2>Winner</h2></div>
+    ${available ? `<div class="scroll-table"><table class="choice-table winner-table">
+      <thead><tr><th scope="col">Team</th><th scope="col">Model Win %</th><th scope="col">Polymarket Win %</th></tr></thead>
+      <tbody>${chances.map(({label, model, market}) => `<tr>
+        <td class="contract">${safe(label)}</td><td>${pct(model)}</td><td>${marketWinChance(market)}</td>
+      </tr>`).join("")}</tbody>
+    </table></div>` : '<p class="inline-note">Winner probabilities are currently unavailable.</p>'}
+    ${market?.sides?.some((side) => finite(side.model) && finite(side.face))
+      ? '<p class="inline-note winner-price-note">Model win chances come from simulations weighted using Polymarket prices.</p>' : ""}
+    ${market ? rulesFor([market]) + marketLink(market) : ""}
+  </section>`;
+}
+
+function linesTab(game, markets, projection) {
+  const winner = markets.find((market) => marketFamily(market) === "winner");
+  const chances = winnerChances(game, winner, projection);
+  const labels = {spread: "Point Spread", total: "Over/Under Total"};
+  const groups = ["spread", "total"].map((family) => ({family, market: markets.find((item) => marketFamily(item) === family)}));
+  if (!winner && !chances.some(({model}) => finite(model)) && groups.every(({market}) => !market?.sides?.length)) {
+    return empty("Main lines unavailable", EMPTY_MARKETS);
+  }
   const projectedTotal = displayedScore(projection)?.total;
   const hasComparison = (family, market) => family === "total" && finite(market?.line) && finite(projectedTotal);
-  return groups.map(({family, market}) => `<section class="panel"><div class="section-title"><h2>${labels[family]}</h2>
+  return winnerPanel(winner, chances) + groups.map(({family, market}) => `<section class="panel"><div class="section-title"><h2>${labels[family]}</h2>
     ${market && finite(market.line) ? `<span class="inline-note">${family === "total" ? "Polymarket O/U" : "Main line"} ${decimal(market.line)}</span>` : ""}</div>
-      ${family === "winner" && market?.sides?.some((side) => finite(side.model) && finite(side.face))
-      ? '<p class="inline-note total-explanation">Model win chances come from simulations weighted using Polymarket prices.</p>' : ""}
       ${hasComparison(family, market) ? `<p class="inline-note total-explanation"><strong>Projected total ${decimal(projectedTotal)}</strong> is the average combined score across simulations. The percentages below use the Polymarket line.</p>` : ""}
       ${market?.sides?.length ? choiceTable(market.sides.map((side, i) => ({market, side, link: i === 0}))) + rulesFor([market])
       : '<p class="inline-note">The main market is currently unavailable.</p>'}
@@ -405,7 +430,7 @@ export function gameHub(game, route, now, hasProps) {
   const tabs = gameTabs(hasProps);
   const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "lines";
   const renderTab = {
-    lines: () => linesTab(markets.filter((market) => marketCategory(market) === "Game Lines"),
+    lines: () => linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
       visible.eligible ? game.projection : null),
     props: () => propsTab(markets.filter((market) => marketCategory(market) === "Player Props"), route, game.id),
     visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),

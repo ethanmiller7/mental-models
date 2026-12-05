@@ -1,6 +1,6 @@
 import {
   DASH, GRADES, TIERS, badge, dateStamp, decimal, edgeClass, edgeLabel, finite, marketCategory,
-  normalizedTier, outcomeGrade, pct, safe, stat, teamLabel,
+  marketFamily, normalizedTier, outcomeGrade, pct, safe, stat, teamLabel,
 } from "./data.mjs";
 import {empty} from "./games.mjs";
 
@@ -68,29 +68,41 @@ function returnRate(row) {
   return finite(row.roi) ? row.roi : row.priced_count ? row.contribution / row.priced_count : null;
 }
 
-function summarySelected(rows, sport, filters) {
-  return rows.filter((row) => row.sport === sport
-    && (!filters.category || categoryOf(row) === filters.category)
-    && (!filters.tier || tierOf(row) === filters.tier));
+function recordKpis(metrics) {
+  return `<div class="results-kpis">
+    ${metrics.map(([metric, label]) => `<div class="kpi"><strong>${metric}</strong><span>${label}</span></div>`).join("")}
+  </div>`;
 }
 
-function summaryHtml(rows, sport, filters) {
-  const selected = summarySelected(rows, sport, filters);
+function winnerRecordHtml(index, sport) {
+  const result = index?.winner_records?.[sport];
+  if (!result) return '<p class="inline-note">Settled winner forecasts will appear here as final scores are verified.</p>';
+  const sample = counted(result.wins) + counted(result.losses) + counted(result.pushes);
+  return recordKpis([
+    [record(result), "Win–Loss–Push"],
+    [pct(winRate(result)), "Win rate"],
+    [sample.toLocaleString(), "Settled forecasts"],
+  ]);
+}
+
+function summaryHtml(index, sport, filters) {
+  const rows = index?.winner_records ? index.summary ?? [] : [];
+  const selected = rows.filter((row) => row.sport === sport
+    && (!filters.category || categoryOf(row) === filters.category)
+    && (!filters.tier || tierOf(row) === filters.tier));
   const total = aggregate(selected);
-  if (!selected.length) return '<p class="inline-note">Graded picks will appear here as results are verified.</p>';
-  const snapshot = [
+  if (!selected.length) return '<p class="inline-note">No settled plays for this view yet.</p>';
+  const metrics = recordKpis([
     [record(total), "Win–Loss–Push"],
     [pct(winRate(total)), "Win rate"],
     [pct(returnRate(total)), "Paper ROI"],
-  ];
+  ]);
   const breakdown = selected.map((row) => `<tr>
     <td>${safe(categoryOf(row))}</td><td>${badge(tierOf(row)) || DASH}</td><td>${record(row)}</td>
     <td>${pct(winRate(row))}</td><td>${pct(returnRate(row))}</td>
     <td>${counted(row.voids)}</td><td>${counted(row.splits)}</td>
   </tr>`).join("");
-  return `<div class="results-kpis">
-    ${snapshot.map(([metric, label]) => `<div class="kpi"><strong>${metric}</strong><span>${label}</span></div>`).join("")}
-  </div>
+  return `${metrics}
   <div class="scroll-table"><table><thead><tr><th scope="col">Market</th><th scope="col">Tier</th><th scope="col">W–L–P</th>
     <th scope="col">Win %</th><th scope="col">Paper ROI</th><th scope="col">Voids</th><th scope="col">Splits</th></tr></thead>
     <tbody>${breakdown}</tbody></table></div>`;
@@ -167,14 +179,20 @@ function tableHtml(rows, filters, loading, remaining = 0, archiveError = false) 
     : (filters.search || filters.grade || filters.tier || filters.category)
       ? empty("No matching entries", "Try a different search or filter.")
       : empty("No results yet", "Started games appear here while their grades are pending.")) + foot;
-  const body = pageRows.map((row) => `<tr>
-    <td class="ledger-date">${dateStamp(row.date ?? row.start)}</td><td>${safe(row.sport ?? DASH)}</td><td>${matchup(row)}</td>
-    <td><span class="contract">${safe(row.contract ?? row.market ?? DASH)}</span>
-      ${row.player ? `<br><span class="inline-note">${safe(row.player?.name ?? row.player)}</span>` : ""}
-      ${row.market && row.contract !== row.market ? `<br><span class="inline-note">${safe(row.market)}</span>` : ""}</td>
-    <td>${pct(row.model)}</td><td>${pct(row.face)}</td><td class="choice-edge ${edgeClass(row.edge)}">${edgeLabel(row.edge)}</td>
-    <td>${badge(row.tier, row.edge) || DASH}</td><td>${actualValue(row.actual)}</td><td>${gradeBadge(row.grade)}</td>
-  </tr>`).join("");
+  const body = pageRows.map((row) => {
+    const tracked = row.record_kind === "play" ? "Qualified play" : row.record_kind === "winner" ? "Model winner" : "";
+    const edge = marketFamily(row) === "winner" ? `<td>${DASH}</td>`
+      : `<td class="choice-edge ${edgeClass(row.edge)}">${edgeLabel(row.edge)}</td>`;
+    return `<tr>
+      <td class="ledger-date">${dateStamp(row.date ?? row.start)}</td><td>${safe(row.sport ?? DASH)}</td><td>${matchup(row)}</td>
+      <td><span class="contract">${safe(row.contract ?? row.market ?? DASH)}</span>
+        ${row.player ? `<br><span class="inline-note">${safe(row.player?.name ?? row.player)}</span>` : ""}
+        ${row.market && row.contract !== row.market ? `<br><span class="inline-note">${safe(row.market)}</span>` : ""}
+        ${tracked ? `<br><span class="inline-note">${tracked}</span>` : ""}</td>
+      <td>${pct(row.model)}</td><td>${pct(row.face)}</td>${edge}
+      <td>${badge(row.tier, row.edge) || DASH}</td><td>${actualValue(row.actual)}</td><td>${gradeBadge(row.grade)}</td>
+    </tr>`;
+  }).join("");
   return `<div class="scroll-table"><table>
     <thead><tr><th scope="col">Date</th><th scope="col">Sport</th><th scope="col">Matchup</th><th scope="col">Exact contract</th>
       <th scope="col">Frozen Model %</th><th scope="col">Frozen Polymarket %</th><th scope="col" title="Model % minus Polymarket %">Edge</th>
@@ -191,11 +209,17 @@ function filterSelect(name, title, defaultLabel, options, current) {
 
 export function resultsShell(index, sport, filters, hasProps) {
   return `<div class="section-stack">
-    <section class="panel"><div class="section-title"><h2>Record by tier</h2></div>
-      <div id="record-summary">${summaryHtml(index?.summary ?? [], sport, filters)}</div>
+    <section class="panel"><div class="section-title"><h2>Model winners</h2></div>
+      <p class="inline-note result-record-note">One pregame winner forecast per matchup when a team had a model win chance above 50%.</p>
+      ${winnerRecordHtml(index, sport)}
+    </section>
+    <section class="panel"><div class="section-title"><h2>Qualified plays</h2></div>
+      <p class="inline-note result-record-note">The highest qualifying pregame edge per spread, total, or player prop market.</p>
+      <div id="record-summary">${summaryHtml(index, sport, filters)}</div>
     </section>
     <section class="panel">
-      <div class="section-title"><h2>Pick ledger</h2></div>
+      <div class="section-title"><h2>Market ledger</h2></div>
+      <p class="inline-note result-record-note">The ledger includes both sides of each archived market.</p>
       <form class="filters" id="ledger-filters" role="search">
         <label class="field search">Search ledger<input type="search" name="search" value="${safe(filters.search)}" placeholder="Team, player, or contract"></label>
         ${hasProps ? filterSelect("category", "Market", "All markets", ["Game Lines", "Player Props"], filters.category) : ""}
@@ -222,5 +246,5 @@ export function updateResults(root, rows, index, sport, filters, archive) {
       }
     }
   }
-  if (summary) summary.innerHTML = summaryHtml(index?.summary ?? [], sport, filters);
+  if (summary) summary.innerHTML = summaryHtml(index, sport, filters);
 }

@@ -152,12 +152,6 @@ export function edgeClass(edge) {
   return edge <= -0.08 ? "deep-negative" : "negative";
 }
 
-export function bestBadge(markets) {
-  const sides = markets.flatMap((market) => market.sides ?? []);
-  const candidates = sides.filter((side) => TIERS.slice(0, 4).includes(normalizedTier(side.tier)));
-  return candidates.sort((a, b) => TIERS.indexOf(normalizedTier(a.tier)) - TIERS.indexOf(normalizedTier(b.tier)) || (b.edge ?? 0) - (a.edge ?? 0))[0];
-}
-
 export function teamImage(team, extraClass = "team-logo") {
   if (!team) return "";
   if (typeof team === "string") return `<span class="${extraClass} team-fallback" aria-hidden="true">${safe(team.slice(0, 3).toUpperCase())}</span>`;

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from pipeline.common import SPORTS, digest, json_bytes, read_json, write_json
 from pipeline.ledger.journal import Journal, ledger_rows
-from pipeline.ledger.metrics import health, summary
+from pipeline.ledger.metrics import health, model_winner_side, summary
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
 SCHEMA = 1
@@ -22,7 +22,8 @@ MARKET_FIELDS = (
     "line", "home_line", "threshold", "rules", "settlement_rules", "description",
 )
 SIDE_FIELDS = ("id", "key", "label", "team_id", "line", "model", "face", "edge", "tier")
-ROW_FIELDS = ("market", "category", "contract", "player", "model", "face", "edge", "tier", "actual", "grade")
+ROW_FIELDS = ("market", "family", "category", "contract", "player", "model", "face", "edge", "tier", "actual", "grade",
+              "record_kind")
 FREEZE_FIELDS = ("status", "cutoff", "captured_at")
 
 
@@ -61,15 +62,30 @@ def _week(value):
     return f"{year}-W{week:02}"
 
 
+def _score_pair(score):
+    return isinstance(score, dict) and all(
+        isinstance(score.get(side), (float, int)) and math.isfinite(score[side]) for side in ("away", "home")
+    )
+
+
 def _score_projection(projection, actual):
-    if not isinstance(projection, dict) or not isinstance(actual, dict):
-        return None
-    if not all(isinstance(score.get(side), (float, int)) and math.isfinite(score[side])
-               for score in (projection, actual) for side in ("away", "home")):
+    if not (_score_pair(projection) and _score_pair(actual)):
         return None
     return {"model_margin": projection["home"] - projection["away"],
             "model_total": projection["home"] + projection["away"],
             "actual_margin": actual["home"] - actual["away"], "actual_total": actual["home"] + actual["away"]}
+
+
+def _winner_record_key(frozen, grades):
+    if frozen["status"] != "FROZEN" or grades.get("verified_final") is not True:
+        return None
+    side = model_winner_side(frozen["game"].get("projection"))
+    actual = grades.get("actual")
+    if side is None or not _score_pair(actual):
+        return None
+    opponent = "away" if side == "home" else "home"
+    margin = actual[side] - actual[opponent]
+    return "wins" if margin > 0 else "losses" if margin < 0 else "pushes"
 
 
 def _archive(journal, frozen_records):
@@ -77,11 +93,15 @@ def _archive(journal, frozen_records):
     forecasts = defaultdict(list)
     independent = defaultdict(list)
     archives = defaultdict(lambda: defaultdict(list))
+    winner_records = defaultdict(lambda: {"wins": 0, "losses": 0, "pushes": 0})
     closing = {_key(row): row for row in journal.scan("closing")}
     for frozen in sorted(frozen_records, key=lambda row: (row["scheduled_start"], str(row["game_id"])), reverse=True):
         game = frozen["game"]
         sport = game["sport"]
         grades = journal.grades(game) or {}
+        winner_key = _winner_record_key(frozen, grades)
+        if winner_key:
+            winner_records[sport][winner_key] += 1
         game_rows = ledger_rows(frozen, grades, closing.get(_key(frozen)))
         rows.extend(game_rows)
         for by_sport, key in ((forecasts, "projection"), (independent, "independent_projection")):
@@ -98,7 +118,7 @@ def _archive(journal, frozen_records):
         if sport in metrics:
             metrics[sport]["forecasts"]["independent"].update(
                 {field: audit[field] for field in ("margin_mae", "total_mae", "score_sample")})
-    return archives, {"schema": SCHEMA, "summary": summary(rows), "health": metrics}
+    return archives, {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics}
 
 
 def _feed_files(state):

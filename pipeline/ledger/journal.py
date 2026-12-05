@@ -4,7 +4,7 @@ import re
 from datetime import timedelta
 
 from pipeline.common import day, digest, instant, read_json, stamp, write_json
-from pipeline.ledger.metrics import tier
+from pipeline.ledger.metrics import model_winner_side, qualified_play_side
 
 FREEZE_LEAD = timedelta(minutes=15)
 MAX_CANDIDATE_AGE = timedelta(minutes=20)
@@ -166,8 +166,10 @@ def ledger_rows(frozen, grades, closing):
             "game_status": payload.get("status", game["status"])}
     closing_markets = (closing or {}).get("quotes", {})
     output = []
+    winner = model_winner_side(game.get("projection")) if frozen["status"] == "FROZEN" else None
     for market in game["markets"]:
         identifier = str(market["id"])
+        play = qualified_play_side(market) if frozen["status"] == "FROZEN" else None
         actual_grade = payload.get("markets", {}).get(identifier, {})
         last = closing_markets.get(identifier, {}).get("sides", {})
         for index, side in enumerate(market["sides"]):
@@ -179,8 +181,14 @@ def ledger_rows(frozen, grades, closing):
                             else 0.0 if grade == "VOID" and price else None)
             late = last.get(side["key"])
             delta = late - side["face"] if late is not None and side.get("face") is not None else None
+            record_kind = None
+            if side["key"] == play:
+                record_kind = "play"
+            if market["family"] == "moneyline" and market.get("main") is not False and side["key"] == winner:
+                record_kind = "winner"
             output.append({**base, "id": f"{game['id']}:{identifier}:{side['key']}",
                            "market_id": identifier, "primary": index == 0,
+                           "record_kind": record_kind,
                            "family": market["family"], "category": market["category"],
                            "market": market["label"], "contract": side.get("label") or market["label"],
                            "player": market.get("player_name"), "model": side.get("model"),

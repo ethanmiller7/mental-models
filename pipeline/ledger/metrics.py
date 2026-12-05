@@ -45,11 +45,47 @@ def logistic(value):
     return 1 / (1 + math.exp(-max(-35, min(35, value))))
 
 
+def _probability(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 1
+
+
+def model_winner_side(projection):
+    """Use the frozen outright win chances shown on the matchup card."""
+    projection = projection or {}
+    favorites = []
+    for side in ("away", "home"):
+        chance = projection.get(f"{side}_win")
+        if _probability(chance) and chance > .5:
+            favorites.append(side)
+    return favorites[0] if len(favorites) == 1 else None
+
+
+def qualified_play_side(market):
+    """Select one side by pregame edge before looking at any settlement."""
+    if market.get("main") is False or market.get("family") == "moneyline":
+        return None
+    if market.get("family") not in {"spread", "total"} and market.get("category") != "player_props":
+        return None
+    leader = None
+    best_edge = 0
+    for side in market.get("sides", ()):
+        edge = side.get("edge")
+        if (side.get("tier") not in TIERS[:4] or not _probability(side.get("model"))
+                or not _probability(side.get("face")) or not _probability(edge) or not side.get("key")):
+            continue
+        edge = round(edge, 12)
+        if edge > best_edge:
+            best_edge, leader = edge, side["key"]
+        elif edge == best_edge:
+            leader = None
+    return leader
+
+
 def summary(rows):
     records = {}
     for row in rows:
         grade = row.get("grade")
-        if grade not in GRADE_KEYS or not row.get("tier"):
+        if grade not in GRADE_KEYS or row.get("record_kind") != "play":
             continue
         key = (row["sport"], row["category"], row["tier"])
         record = records.setdefault(key, {**dict.fromkeys(GRADE_KEYS.values(), 0),
