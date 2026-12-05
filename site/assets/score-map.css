@@ -3,11 +3,13 @@
   --score-negative: #73bddb;
   --score-partial: #f0c68a;
 }
-.score-map-header { flex-wrap: wrap; }
 .score-map-switch {
   display: flex;
   flex-wrap: wrap;
   gap: 4px;
+  width: fit-content;
+  max-width: 100%;
+  margin-top: 12px;
   padding: 4px;
   border: 1px solid var(--stroke);
   border-radius: 8px;
@@ -24,10 +26,28 @@
 }
 .score-map-switch button:hover { background: var(--surface-raised); color: var(--text); }
 .score-map-switch button[aria-pressed="true"] { background: #392646; color: #f5dfff; }
-.score-map-intro { margin-bottom: 15px; }
+.score-map-context { margin: 12px 0 9px; }
+.score-map-outcomes { display: grid; gap: 8px; padding: 0; margin: 0; list-style: none; }
+.score-map-outcome {
+  min-width: 0;
+  padding: 9px 11px;
+  border: 1px solid var(--stroke-subtle);
+  border-radius: 7px;
+}
+.score-map-outcome > div { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+.score-map-outcome strong { color: var(--text); font-size: .91rem; }
+.score-map-chance { color: var(--text); font-size: 1.12rem; font-weight: 750; font-variant-numeric: tabular-nums; }
+.score-map-condition { display: block; margin-top: 2px; color: var(--muted); font-size: .76rem; }
+.score-map-track { display: block; overflow: hidden; height: 5px; margin-top: 7px; border-radius: 4px; background: var(--stroke-subtle); }
+.score-map-track i { display: block; width: var(--chance); height: 100%; border-radius: inherit; background: var(--score-positive); }
+.score-map-outcome-1 .score-map-track i { background: var(--score-partial); }
+.score-map-outcome-2 .score-map-track i { background: var(--score-negative); }
+.score-map-detail { margin-top: 14px; padding-top: 11px; border-top: 1px solid var(--stroke-subtle); }
+.score-map-detail summary { width: fit-content; color: var(--text); font-size: .87rem; font-weight: 650; cursor: pointer; }
+.score-map-detail > .inline-note { margin: 11px 0; }
 .score-map-plot {
   display: grid;
-  grid-template-columns: auto auto minmax(0, 1fr);
+  grid-template-columns: auto minmax(0, 1fr);
   gap: 7px;
   width: min(100%, 525px);
   margin: 0 auto;
@@ -36,19 +56,18 @@
   font-variant-numeric: tabular-nums;
 }
 .score-map-axis-y {
-  grid-column: 1;
+  grid-column: 1 / -1;
   grid-row: 1;
-  align-self: center;
-  writing-mode: vertical-rl;
-  transform: rotate(180deg);
+  font-weight: 650;
 }
 .score-map-y-values, .score-map-x-values { display: flex; justify-content: space-between; gap: 3px; }
-.score-map-y-values { grid-column: 2; grid-row: 1; flex-direction: column; align-items: end; }
-.score-map-x-values { grid-column: 3; grid-row: 2; text-align: center; }
+.score-map-y-values { grid-column: 1; grid-row: 2; flex-direction: column; align-items: end; }
+.score-map-x-values { grid-column: 2; grid-row: 3; text-align: center; }
+.score-map-x-values > span:nth-child(2) { font-weight: 650; }
 .score-map-grid {
   position: relative;
-  grid-column: 3;
-  grid-row: 1;
+  grid-column: 2;
+  grid-row: 2;
   display: grid;
   grid-template-columns: repeat(var(--columns), minmax(0, 1fr));
   grid-template-rows: repeat(var(--rows), minmax(0, 1fr));
@@ -77,12 +96,10 @@
 .score-map-cell:focus-visible { outline: 2px solid var(--text); outline-offset: 1px; }
 .score-map-legend { display: flex; flex-wrap: wrap; justify-content: center; gap: 7px 16px; margin: 13px 0 0; }
 .score-map-legend span { display: inline-flex; align-items: center; gap: 6px; font-size: .76rem; color: var(--muted); }
-.score-map-legend strong { color: var(--text); font-variant-numeric: tabular-nums; }
 .score-map-swatch { width: 9px; height: 9px; border-radius: 2px; }
 .score-map-swatch-0 { background: var(--score-positive); }
 .score-map-swatch-1 { background: var(--score-partial); }
 .score-map-swatch-2 { background: var(--score-negative); }
-.score-map-scale { width: 76px; height: 7px; border-radius: 3px; background: linear-gradient(90deg, #2f203c, var(--score-positive)); }
 .score-map-readout, .score-map-final { margin-top: 12px; color: var(--muted); font-size: .82rem; }
 .score-map-readout { min-height: 3.2em; padding: 8px; border: 1px solid var(--stroke-subtle); border-radius: 6px; }
 .score-map-final { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }

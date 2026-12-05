@@ -239,7 +239,7 @@ export function resultsShell(index, sport, filters, hasProps) {
       </form>
       <div id="ledger-entries" aria-live="polite"></div>
     </section>
-    <details class="panel health-drawer"><summary>Model Health</summary>${calibrationChart(health, filters.calibrationMarket, hasProps)}${modelHealth(health)}</details>
+    <details class="panel health-drawer"><summary>Model Health</summary>${calibrationChart(health, filters, hasProps)}${modelHealth(health)}</details>
   </div>`;
 }
 

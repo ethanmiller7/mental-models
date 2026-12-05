@@ -173,6 +173,8 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
 .chart-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 13px; }
 .chart-panel { min-width: 0; }
 .chart-wide { grid-column: 1/-1; }
+.extra-charts > summary { cursor: pointer; font-weight: 700; }
+.extra-charts[open] > summary { margin-bottom: 12px; }
 .bar-metric { padding: 8px 0; }
 .metric-label { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; font-size: .82rem; }
 .metric-label span { color: var(--muted); }

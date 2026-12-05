@@ -402,12 +402,15 @@ function visualsTab(game, markets) {
       <select class="chart-select" id="chart-kind">${groups.map(([key, name]) => `<option value="${key}">${safe(name)}</option>`).join("")}</select>
     </div><div id="histogram">${distributionPanel(chart, groups[0][0], chartLines[groups[0][0]], game)}</div>
   </section>` : "";
-  return `<div class="chart-grid">
+  const strengths = strengthChart("Team strength", chart.strength ?? chart.team_strength, game)
+    + strengthChart("Matchup strengths", chart.matchup ?? chart.matchup_strength, game);
+  return `<div class="chart-grid" data-visual-game="${safe(`${game.sport}/${game.id}`)}">
     ${map}
     ${movement}
-    ${strengthChart("Team strength", chart.strength ?? chart.team_strength, game)}
-    ${strengthChart("Matchup strengths", chart.matchup ?? chart.matchup_strength, game)}
-    ${distributions}
+    ${strengths || distributions ? `<details class="panel chart-wide extra-charts" data-extra-charts>
+      <summary>Team strengths and score ranges</summary>
+      <div class="chart-grid">${strengths}${distributions}</div>
+    </details>` : ""}
   </div>`;
 }
 

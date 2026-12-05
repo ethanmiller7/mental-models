@@ -29,6 +29,7 @@ let renderedHtml = "";
 let renderedResults = null;
 let matchupDetail = null;
 let matchupRequest = null;
+let matchupVisualState = null;
 let clockTimer;
 let searchTimer;
 
@@ -90,6 +91,43 @@ function replaceView(html) {
     }
   }
   return true;
+}
+
+function renderMatchup(game, now) {
+  const hub = gameHub(game, route, now, chosenSport().props);
+  if (hub.tab !== "visuals") {
+    replaceView(hub.html);
+    return;
+  }
+  const key = `${game.sport}/${game.id}`;
+  if (matchupVisualState?.key !== key) matchupVisualState = {key, controls: new Map()};
+  const previous = view.querySelector("[data-visual-game]");
+  const controls = [["[data-score-detail]", "open"], ["[data-extra-charts]", "open"],
+    ["#chart-kind", "value"], ["[data-movement-team]", "value"]];
+  if (previous?.dataset.visualGame === key) {
+    const pressed = previous.querySelector('[data-score-mode][aria-pressed="true"]');
+    if (pressed) matchupVisualState.mode = pressed.dataset.scoreMode;
+    for (const [selector, property] of controls) {
+      const control = previous.querySelector(selector);
+      if (control) matchupVisualState.controls.set(selector, control[property]);
+    }
+  }
+  if (!replaceView(hub.html)) return;
+
+  bindChart(view, game, hub.markets);
+  const {mode} = matchupVisualState;
+  if (mode) view.querySelector(`[data-score-mode="${CSS.escape(mode)}"][aria-pressed="false"]`)?.click();
+  for (const [selector, property] of controls) {
+    const control = view.querySelector(selector);
+    const value = matchupVisualState.controls.get(selector);
+    if (!control || value === undefined) continue;
+    if (property === "open") {
+      control.open = value;
+    } else if (control.value !== value && [...control.options].some((option) => option.value === value)) {
+      control.value = value;
+      control.dispatchEvent(new Event("change"));
+    }
+  }
 }
 
 function renderResults(now) {
@@ -158,9 +196,7 @@ function render() {
       replaceView(`${empty("Matchup unavailable", "This matchup has moved off the current schedule.")}
         <p class="retry-box"><a class="back-link" href="${routeLink(route.sport, "today")}">← Today’s Games</a></p>`);
     } else {
-      const extended = withMatchupDetail(game);
-      const hub = gameHub(extended, route, now, chosenSport().props);
-      if (replaceView(hub.html) && hub.tab === "visuals") bindChart(view, extended, hub.markets);
+      renderMatchup(withMatchupDetail(game), now);
     }
   } else {
     const today = choices().filter((item) => scheduledForToday(item, now));
