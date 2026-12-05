@@ -13,6 +13,7 @@ from pipeline.ledger.settlement import grade_market
 from pipeline.models.joint_score import InsufficientHistory, forecast_game, prepare_ratings
 from pipeline.models.props import project_props
 from pipeline.models.ratings import identity
+from pipeline.models.shadow import forecast_shadow
 from pipeline.nuggets.history import build_nuggets
 from pipeline.sources.polymarket import Polymarket
 
@@ -122,6 +123,14 @@ def _forecast_view(game, markets, conditions, history, calibration, captured, ra
                          "as_of": stamp(ratings.context_as_of)},
             "injuries": _injuries(conditions, forecast["training"].get("injury_tags", {}))})
     displayed["markets"] = [_market_view(market, lines, props, calibration) for market in markets]
+    if forecast:
+        try:
+            challenger = forecast_shadow(game, markets, conditions, history, calibration, captured, ratings, forecast)
+        except (ArithmeticError, RuntimeError, TypeError, ValueError) as error:
+            LOG.warning("%s input test unavailable: %s", game_key(game), error)
+        else:
+            if challenger:
+                displayed["shadow"] = challenger
     return displayed
 
 
@@ -298,7 +307,7 @@ class Pipeline:
             game, _ = entries[key]
             sport = game["sport"]
             observed = {name: value for name, value in game.items()
-                        if name not in {"projection", "independent_projection", "visuals", "markets", "training",
+                        if name not in {"projection", "independent_projection", "visuals", "markets", "training", "shadow",
                                         "injuries", "weather", "injury_coverage", "nuggets", "freeze", "captured_at"}}
             view = _forecast_view(observed, offered, conditions, histories[sport][0],
                                   calibration.get(sport, {}), captured, ratings[sport])

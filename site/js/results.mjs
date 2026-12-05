@@ -4,6 +4,7 @@ import {
 } from "./data.mjs";
 import {bindCalibration, calibrationChart} from "./calibration.mjs";
 import {empty} from "./games.mjs";
+import {paperScorecard} from "./paper.mjs";
 
 const PAGE_SIZE = 50;
 const forecasts = [
@@ -217,6 +218,26 @@ function filterSelect(name, title, defaultLabel, options, current) {
   </select></label>`;
 }
 
+function forecastInputTests(rows, sport) {
+  const tests = (rows ?? []).filter((row) => row.sport === sport);
+  const families = {moneyline: "Winner", spread: "Spread", total: "Total"};
+  const statuses = {collecting: "Collecting results", outperformed: "Beat both in paired testing",
+    insufficient_evidence: "Improvement unproven"};
+  return `<details class="panel health-drawer"><summary>Forecast input tests</summary>
+    <p class="inline-note result-record-note">Tests compare recent pace and verified player availability against the current model and the same-time Polymarket midpoint. Each forecast is saved before the game.</p>
+    ${tests.length ? `<div class="scroll-table"><table>
+      <thead><tr><th scope="col">Market</th><th scope="col">Matched games</th><th scope="col">Pace</th><th scope="col">Availability</th>
+        <th scope="col">Test error</th><th scope="col">Current model error</th><th scope="col">Polymarket error</th><th scope="col">Status</th></tr></thead>
+      <tbody>${tests.map((row) => `<tr><th scope="row">${safe(families[row.family] ?? row.family)}</th>
+        <td>${safe(row.games)} <span class="inline-note">(${safe(row.min_games)} needed)</span></td>
+        <td>${safe(row.pace_games)}</td><td>${safe(row.availability_games)}</td>
+        <td>${stat(row.metrics?.challenger?.brier)}</td><td>${stat(row.metrics?.live?.brier)}</td><td>${stat(row.metrics?.polymarket?.brier)}</td>
+        <td>${safe(statuses[row.status] ?? "Collecting results")}</td></tr>`).join("")}</tbody>
+      </table></div><p class="inline-note">Lower error is better. Pace and availability counts show the matched games that had each input.</p>`
+      : '<p class="inline-note">The first paired results appear here after the new forecasts settle.</p>'}
+  </details>`;
+}
+
 export function resultsShell(index, sport, filters, hasProps) {
   const health = index?.health?.[sport];
   return `<div class="section-stack">
@@ -228,6 +249,7 @@ export function resultsShell(index, sport, filters, hasProps) {
       <p class="inline-note result-record-note">The highest qualifying pregame edge per spread, total, or player prop market.</p>
       <div id="record-summary">${summaryHtml(index, sport, filters)}</div>
     </section>
+    ${paperScorecard(index?.paper_execution?.[sport])}
     <section class="panel">
       <div class="section-title"><h2>Market ledger</h2></div>
       <p class="inline-note result-record-note">The ledger includes both sides of each archived market.</p>
@@ -240,6 +262,7 @@ export function resultsShell(index, sport, filters, hasProps) {
       <div id="ledger-entries" aria-live="polite"></div>
     </section>
     <details class="panel health-drawer"><summary>Model Health</summary>${calibrationChart(health, filters, hasProps)}${modelHealth(health)}</details>
+    ${forecastInputTests(index?.shadow, sport)}
   </div>`;
 }
 

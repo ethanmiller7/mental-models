@@ -9,6 +9,8 @@ from pathlib import Path
 from pipeline.common import SPORTS, digest, json_bytes, read_json, write_json
 from pipeline.ledger.journal import Journal, game_key, ledger_rows
 from pipeline.ledger.metrics import health, model_winner_side, summary
+from pipeline.ledger.paper import paper_rows, paper_summary
+from pipeline.models.shadow import shadow_scorecard
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
 SCHEMA = 1
@@ -25,6 +27,10 @@ SIDE_FIELDS = ("id", "key", "label", "team_id", "line", "model", "face", "edge",
 ROW_FIELDS = ("market", "family", "category", "contract", "player", "model", "face", "edge", "tier", "actual", "grade",
               "record_kind")
 FREEZE_FIELDS = ("status", "cutoff", "captured_at")
+ASSISTANT_GAME_FIELDS = ("id", "sport", "start", "actual_start", "status", "away", "home", "projection",
+                         "captured_at", "observed_at", "freeze", "injuries", "injury_coverage", "details")
+ASSISTANT_MARKET_FIELDS = ("id", "slug", "url", "label", "family", "category", "player", "player_name",
+                           "main", "line", "home_line", "threshold", "sides")
 
 
 def _fields(record, keys):
@@ -100,6 +106,8 @@ def _winner_record_key(frozen, grades):
 
 def _archive(journal, frozen_records):
     rows = []
+    execution_rows = []
+    shadow_entries = []
     forecasts = defaultdict(list)
     independent = defaultdict(list)
     archives = defaultdict(lambda: defaultdict(list))
@@ -112,8 +120,12 @@ def _archive(journal, frozen_records):
         winner_key = _winner_record_key(frozen, grades)
         if winner_key:
             winner_records[sport][winner_key] += 1
-        game_rows = ledger_rows(frozen, grades, closing.get(_key(frozen)))
+        last_quote = closing.get(_key(frozen))
+        game_rows = ledger_rows(frozen, grades, last_quote)
         rows.extend(game_rows)
+        execution_rows.extend(paper_rows(frozen, grades, last_quote))
+        if game.get("shadow"):
+            shadow_entries.append((frozen, game_rows))
         for by_sport, key in ((forecasts, "projection"), (independent, "independent_projection")):
             projection = _score_projection(game.get(key), grades.get("actual"))
             if projection is not None:
@@ -128,7 +140,8 @@ def _archive(journal, frozen_records):
         if sport in metrics:
             metrics[sport]["forecasts"]["independent"].update(
                 {field: audit[field] for field in ("margin_mae", "total_mae", "score_sample")})
-    return archives, {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics}
+    return archives, {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics,
+                      "shadow": shadow_scorecard(shadow_entries), "paper_execution": paper_summary(execution_rows)}
 
 
 def _feed_files(state):
@@ -154,6 +167,10 @@ def _feed_files(state):
                                     "visuals": bool(details.get("score_map") or details.get("movement"))}
             yield path, {**bundle, "version": version}
         games.append(published)
+        assistant_game = {**_fields(published, ASSISTANT_GAME_FIELDS),
+                          "markets": [_fields(market, ASSISTANT_MARKET_FIELDS) for market in published["markets"]]}
+        yield f"data/wayumsin/{game_key(game)}.json", {"schema": SCHEMA, "game": assistant_game,
+                                                     "generatedAt": slate.get("generated_at")}
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
                               "sources": slate.get("sources", {})}
     archives, index = _archive(journal, frozen_records)

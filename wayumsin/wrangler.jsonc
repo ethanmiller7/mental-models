@@ -1,0 +1,9 @@
+{
+  "name": "wayumsin",
+  "main": "worker.mjs",
+  "compatibility_date": "2026-12-05",
+  "ai": {"binding": "AI"},
+  "ratelimits": [{"name": "RATE", "namespace_id": "20261205", "simple": {"limit": 6, "period": 60}}],
+  "durable_objects": {"bindings": [{"name": "BUDGET", "class_name": "WayumsinBudget"}]},
+  "migrations": [{"tag": "v1", "new_sqlite_classes": ["WayumsinBudget"]}]
+}

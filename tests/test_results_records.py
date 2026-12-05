@@ -94,6 +94,12 @@ class ResultsRecordTests(unittest.TestCase):
         self.assertEqual(bundle["final_score"], actual)
         self.assertEqual(bundle["movement"]["polymarket"][-1][0], stamp(self.start - timedelta(minutes=5)))
         self.assertEqual(frozen_file.read_bytes(), frozen_bytes)
+        assistant = read_json(self.site / "data/wayumsin/nba/detail.json")
+        self.assertEqual(assistant["game"]["details"], descriptor)
+        self.assertEqual(assistant["game"]["freeze"]["status"], "FROZEN")
+        self.assertEqual(assistant["game"]["projection"], game["projection"])
+        self.assertNotIn("visuals", assistant["game"])
+        self.assertNotIn("rules", assistant["game"]["markets"][0])
 
     def test_qualification_uses_highest_distinct_positive_edge_on_main_market(self):
         home = {"key": "home", "model": .60, "face": .54, "edge": .06, "tier": "STRONG PLAY"}
