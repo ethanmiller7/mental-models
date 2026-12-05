@@ -268,6 +268,12 @@ def _patch_football_scoring(game, scoring_plays):
             stats[key] += 1
 
 
+class Schedule(list):
+    def __init__(self, games, *, complete):
+        super().__init__(games)
+        self.complete = complete
+
+
 class SportsSources:
     def __init__(self, client, cache_dir, config):
         self.client = client
@@ -322,7 +328,8 @@ class SportsSources:
                     continue
                 if game and datetime.fromisoformat(game["start"]).astimezone(CENTRAL).date() == date:
                     games.setdefault(game["id"], game)
-        return sorted(games.values(), key=lambda game: (game["start"], game["id"]))
+        ordered_games = sorted(games.values(), key=lambda game: (game["start"], game["id"]))
+        return Schedule(ordered_games, complete=len(dates) == len(keys))
 
     def history(self, sport, before: date):
         return self.history_provider.history(sport.upper(), before)

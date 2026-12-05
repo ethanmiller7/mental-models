@@ -165,16 +165,30 @@ function linesTab(game, markets, projection) {
 
 const PLAYABLE_TIERS = TIERS.slice(0, 4);
 const PROP_THRESHOLD = /^(?:(\d+(?:\.\d+)?)\+|Over\s+(\d+(?:\.\d+)?))\s+(.+)$/i;
+// Stat order follows the main Player Props groups in Polymarket US events.
+const PROP_GROUPS = {
+  NBA: {
+    points: "Points", assists: "Assists", rebounds: "Rebounds", pra: "Points + Rebounds + Assists",
+    threes: "Threes", steals: "Steals", blocks: "Blocks", double_double: "Double-Double", triple_double: "Triple-Double",
+  },
+  NFL: {
+    touchdowns_scored: "Anytime Touchdowns", first_td: "First Touchdown", passing_tds: "Passing Touchdowns",
+    passing_yards: "Passing Yards", rushing_yards: "Rushing Yards", receiving_yards: "Receiving Yards", receptions: "Receptions",
+    team_first_td: "First Touchdown by Team", fantasy_ppr: "Fantasy Points (PPR)", most_passing_yards: "Most Passing Yards",
+    pass_attempts: "Passing Attempts", pass_completions: "Passing Completions", rushing_attempts: "Rushing Attempts",
+    longest_reception: "Longest Reception", scrimmage_yards: "Scrimmage Yards", interceptions_thrown: "Interceptions Thrown",
+  },
+};
 
 function playableProp(side) {
   return finite(side.model) && finite(side.face) && finite(side.edge) && side.edge > 0
     && PLAYABLE_TIERS.includes(normalizedTier(side.tier));
 }
 
-function preferredPropSide(sides) {
-  const compared = sides.filter((side) => finite(side.model) && finite(side.face) && finite(side.edge))
-    .sort((a, b) => b.edge - a.edge);
-  return compared.find(playableProp) ?? compared[0] ?? sides.find((side) => finite(side.model)) ?? sides[0] ?? {};
+function comparePropSides(a, b) {
+  const edgeA = valueOf(a.edge) ?? -Infinity;
+  const edgeB = valueOf(b.edge) ?? -Infinity;
+  return (edgeB - edgeA) || ((valueOf(b.model) ?? -Infinity) - (valueOf(a.model) ?? -Infinity)) || 0;
 }
 
 function propSelection(market, side, threshold) {
@@ -192,7 +206,7 @@ function propPassReason(side) {
   if (!finite(side.model)) return "Model % unavailable";
   if (!finite(side.face)) return "Polymarket % unavailable";
   if (!finite(side.edge)) return "Edge unavailable";
-  return side.edge < 0 ? "Negative edge" : "Below play threshold";
+  return side.edge < 0 ? "Negative edge" : "Nonqualifying";
 }
 
 function propChoiceTable(lines) {
@@ -209,47 +223,37 @@ function propChoiceTable(lines) {
   </table></div>`;
 }
 
-function propsTab(markets, route, gameId) {
+function propsTab(markets, sport) {
   const props = new Map();
-  let plays = 0;
-  let stayAway = 0;
+  const groups = PROP_GROUPS[sport] ?? {};
   for (const market of markets) {
     const player = propPlayer(market);
     const family = market.family || market.stat;
-    if (!player || !family || market.main === false) continue;
+    if (!player || !family || market.main === false || !market.sides?.length) continue;
     const threshold = PROP_THRESHOLD.exec(market.label);
     if (!props.has(family)) {
-      const label = threshold?.[3] || market.label;
-      props.set(family, {label: label || family.replaceAll("_", " ").replace(/\b\w/g, (letter) => letter.toUpperCase()), lines: []});
+      const label = groups[family] || threshold?.[3] || market.label || family.replaceAll("_", " ");
+      props.set(family, {label, lines: new Map()});
     }
-    const side = preferredPropSide(market.sides ?? []);
-    const playable = playableProp(side);
-    if (playable) plays++;
-    else stayAway++;
-    props.get(family).lines.push({player, market, side, threshold, playable});
+    const key = market.player?.id ?? player.trim().toLowerCase();
+    const lines = props.get(family).lines;
+    const side = [...market.sides].sort(comparePropSides)[0];
+    const retained = lines.get(key);
+    const sameLine = retained && (retained.market.line ?? retained.market.threshold ?? retained.market.label)
+      === (market.line ?? market.threshold ?? market.label);
+    if (!retained || (sameLine && comparePropSides(side, retained.side) < 0)) {
+      lines.set(key, {player, market, side, threshold, playable: playableProp(side)});
+    }
   }
-  const showPlays = route.propView !== "stay-away";
-  const nav = `<nav class="view-nav prop-nav" aria-label="Player Props views">
-    <a class="view-link" href="${routeLink(route.sport, "game", gameId, "props")}"${showPlays ? ' aria-current="page"' : ""}>Plays <span>${plays}</span></a>
-    <a class="view-link" href="${routeLink(route.sport, "game", gameId, "props", "stay-away")}"${showPlays ? "" : ' aria-current="page"'}>Stay Away <span>${stayAway}</span></a>
-  </nav>`;
-  const sections = Array.from(props.values()).sort((a, b) => a.label.localeCompare(b.label)).map(({label, lines: allLines}) => {
-    const lines = allLines.filter(({playable}) => playable === showPlays);
-    if (!lines.length) return "";
-    lines.sort((a, b) => {
-      const lineA = valueOf(a.market.line, a.market.threshold) ?? -Infinity;
-      const lineB = valueOf(b.market.line, b.market.threshold) ?? -Infinity;
-      const chanceA = valueOf(a.side.model) ?? -Infinity;
-      const chanceB = valueOf(b.side.model) ?? -Infinity;
-      return (lineB - lineA) || (chanceB - chanceA) || a.player.localeCompare(b.player);
-    });
+  const order = [...new Set([...Object.keys(groups), ...Array.from(props.keys()).sort()])];
+  const sections = order.filter((family) => props.has(family)).map((family) => {
+    const {label, lines: playerLines} = props.get(family);
+    const lines = [...playerLines.values()].sort((a, b) => comparePropSides(a.side, b.side) || a.player.localeCompare(b.player));
     return `<section class="panel"><div class="section-title"><h2>${safe(label)}</h2></div>
       ${propChoiceTable(lines)}
     </section>`;
   }).join("");
-  const missing = props.size ? empty(showPlays ? "No qualified plays" : "No props to stay away from")
-    : empty("Player props unavailable", "Polymarket US has no verified player props for this matchup yet.");
-  return nav + (sections || missing);
+  return sections || empty("Player props unavailable", "Polymarket US has no verified player props for this matchup yet.");
 }
 
 function sourceLink(source, label = "Source") {
@@ -432,7 +436,7 @@ export function gameHub(game, route, now, hasProps) {
   const renderTab = {
     lines: () => linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
       visible.eligible ? game.projection : null),
-    props: () => propsTab(markets.filter((market) => marketCategory(market) === "Player Props"), route, game.id),
+    props: () => propsTab(markets.filter((market) => marketCategory(market) === "Player Props"), route.sport),
     visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),
     nuggets: () => nuggetsTab(game),
     injuries: () => injuriesTab(game, visible.eligible),

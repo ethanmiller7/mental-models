@@ -24,6 +24,24 @@ ALIASES = {
 }
 
 
+# Some ESPN team names omit a campus or state name used by Torvik.
+ESPN_TEAM_KEYS = {
+    "82": "illinoischicago",
+    "399": "albany",
+    "2239": "calstfullerton",
+    "2377": "mcneesestate",
+    "2433": "louisianamonroe",
+    "2437": "nebraskaomaha",
+    "2443": "neworleans",
+    "2447": "nichollsstate",
+    "2463": "calstnorthridge",
+    "2545": "southeasternlouisiana",
+    "2630": "tennesseemartin",
+    "2755": "gramblingstate",
+    "2934": "calstbakersfield",
+}
+
+
 def _team_key(value):
     plain = unicodedata.normalize("NFKD", str(value or "")).encode("ascii", "ignore").decode().casefold()
     plain = re.sub(r"\bst\.?\s*$", "state", plain)
@@ -62,6 +80,8 @@ def _match(team, table):
             candidates.add("miamifl")
         elif "redhawks" in name:
             candidates.add("miamioh")
+    if not candidates:
+        return table.get(ESPN_TEAM_KEYS.get(str(team.get("id"))))
     return table[next(iter(candidates))] if len(candidates) == 1 else None
 
 

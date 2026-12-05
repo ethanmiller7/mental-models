@@ -515,7 +515,10 @@ def _player_model(game, market, rows, teams, conditions, sport, nba_priors):
         return None
     latest = rows[0][2]
     injury = _injury_record(market, latest, conditions)
-    side = _team_side(injury.get("team_id") or market.get("player_team_id") or market.get("player_team"), teams)
+    market_side = market.get("player_team")
+    side = market_side if market_side in ("away", "home") else _team_side(
+        injury.get("team_id") or market.get("player_team_id") or market_side, teams
+    )
     if side is None:
         side = _team_side(latest.get("team_id"), teams)
     if side is None:

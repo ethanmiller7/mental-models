@@ -2,7 +2,7 @@ from datetime import datetime, timedelta, timezone
 from random import Random
 import unittest
 
-from pipeline.models.props import _cap_scoring, _history, _rotation_minutes, project_props
+from pipeline.models.props import _cap_scoring, _history, _player_model, _rotation_minutes, project_props
 
 
 class PropModelTests(unittest.TestCase):
@@ -34,6 +34,18 @@ class PropModelTests(unittest.TestCase):
                            "passing_tds": 1}, True, False)}
         _cap_scoring(Random(1), samples, {"a": "home"}, {"home": 12}, {"home": 0}, "NFL")
         self.assertEqual(sum(samples["a"][0].values()), 0)
+
+    def test_verified_prop_team_is_used_after_a_trade(self):
+        game = {"id": "next", "start": self.start.isoformat()}
+        teams = {"away": {"former team"}, "home": {"current team"}}
+        player = {"id": "1", "name": "Traded Player", "team_id": "former team",
+                  "stats": {"minutes": 32, "points": 24}}
+        rows = [(self.start - timedelta(days=age), 1, player) for age in (1, 2)]
+        for offered_team, expected in (("home", "home"), ("away", "away"), (None, "away")):
+            with self.subTest(offered_team=offered_team):
+                market = {"player_name": player["name"], "player_team": offered_team}
+                model = _player_model(game, market, rows, teams, {}, "NBA", {})
+                self.assertEqual(model["side"], expected)
 
     def test_available_props_return_distinct_market_weighted_and_independent_views(self):
         game = {"sport": "NBA", "id": "next", "start": self.start.isoformat(),

@@ -4,7 +4,7 @@ from random import Random
 from tempfile import TemporaryDirectory
 import unittest
 
-from pipeline.common import stamp
+from pipeline.common import read_json, stamp
 from pipeline.ledger.journal import ledger_rows
 from pipeline.stages import Pipeline
 
@@ -65,6 +65,28 @@ class PipelineStageTest(unittest.TestCase):
 
     def fetch_settlement(self, slug):
         return self.settled if slug == "total" else None
+
+    def test_pregame_check_refreshes_whole_slate_when_broad_check_is_overdue(self):
+        self.clock = first_check = self.start - timedelta(minutes=100)
+        with TemporaryDirectory() as temporary:
+            stage = Pipeline(Path(temporary), sports=self, markets=self, clock=lambda: self.clock)
+            candidate = stage.journal.working("candidates", self.game())
+            stage.refresh()
+            self.assertEqual(read_json(candidate)["captured_at"], stamp(first_check))
+
+            self.clock = first_check + timedelta(minutes=10)
+            stage.refresh(active_only=True)
+            self.assertEqual(read_json(candidate)["captured_at"], stamp(first_check))
+
+            self.clock = first_check + timedelta(minutes=19)
+            stage.grade()
+            self.assertEqual(read_json(stage.broad_refresh_path)["started_at"], stamp(first_check))
+
+            self.clock = first_check + timedelta(minutes=21)
+            stage.refresh(active_only=True)
+            self.assertEqual(read_json(candidate)["captured_at"], stamp(self.clock))
+            self.assertEqual(read_json(stage.broad_refresh_path)["started_at"], stamp(self.clock))
+            self.assertIsNone(stage.journal.at("frozen", self.game()))
 
     def test_records_final_lines_and_resolves_missing_settlement_without_edits(self):
         with TemporaryDirectory() as temporary:

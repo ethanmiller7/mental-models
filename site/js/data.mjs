@@ -60,17 +60,15 @@ export function readRoute(hash) {
   const sport = SPORTS.find((item) => item.id === segments[0]?.toUpperCase())?.id ?? "NFL";
   if (segments[1] === "game" && segments[2]) {
     const tab = segments[3] || "lines";
-    const propView = tab === "props" && segments[4] === "stay-away" ? "stay-away" : "";
-    return {sport, view: "game", id: segments[2], tab, propView};
+    return {sport, view: "game", id: segments[2], tab};
   }
   return {sport, view: segments[1] === "results" ? "results" : "today"};
 }
 
-export function routeLink(sport, view, id = "", tab = "lines", propView = "") {
+export function routeLink(sport, view, id = "", tab = "lines") {
   const path = `#/${sport}/${view}`;
   if (view !== "game") return path;
-  const subtab = tab === "props" && propView === "stay-away" ? "/stay-away" : "";
-  return `${path}/${encodeURIComponent(id)}/${tab}${subtab}`;
+  return `${path}/${encodeURIComponent(id)}/${tab}`;
 }
 
 export async function loadFeed(path) {

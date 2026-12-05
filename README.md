@@ -20,7 +20,7 @@ The workflow uses the repository’s automatic `GITHUB_TOKEN`. The generation jo
 | Every five minutes between broad refreshes | Check games in the final pregame hour and collect price, freeze, and closing evidence |
 | Tuesday at 6:47 a.m. | Broad refresh and walk-forward model audit |
 
-The workflow uses UTC cron and routes its morning and weekly jobs using Central Time. The morning run and the weekly audit replace their coincident broad refreshes. GitHub Actions can delay or skip scheduled runs. The 15-minute freeze is a data cutoff, and each receipt records the actual observation and freeze timestamps. If there is no eligible pre-cutoff forecast, the site reports a missed freeze. The browser moves started games to Results on the game clock even if a Pages deployment is queued.
+The workflow uses UTC cron and routes its morning and weekly jobs using Central Time. The morning run and the weekly audit replace their coincident broad refreshes. GitHub Actions can delay or skip scheduled runs. A pregame check refreshes the whole slate when 20 minutes have passed since the last broad check. The 15-minute freeze is a data cutoff, and each receipt records the actual observation and freeze timestamps. If there is no eligible pre-cutoff forecast, the site reports a missed freeze. An open, visible dashboard checks for new data every five minutes and moves started games to Results on the game clock.
 
 The slate shows games for the current Central Time date. Results includes the frozen tracked contracts, settlement details, and the Model Health audit when outcomes are available.
 
@@ -28,7 +28,7 @@ The slate shows games for the current Central Time date. Results includes the fr
 
 - The site displays projected scores and winner probabilities alongside Polymarket US main lines.
 - The projected total is the mean combined score across simulations. The Over and Under probabilities come from each simulated score compared with the Polymarket line.
-- NFL and NBA props use verified Polymarket US contracts. Each player and stat shows one main line and one side, selected by edge among the qualifying sides. Stay Away holds props with no side that qualifies. College sports use game lines.
+- NFL and NBA props use verified Polymarket US contracts and follow the source's stat order. The board shows the higher-edge side of each player's main line, with players sorted by edge within each stat. Props without an edge appear last. College sports use game lines.
 - Edge is the displayed model probability minus the displayed Polymarket probability. Paper results use the settlement value of the contract, including fractional payouts where supported.
 - Results counts one outright winner call when a frozen model win probability exceeds 50% and one selected side per qualified spread, total, or player prop. The market ledger lists both contract sides.
 - Coverage varies by sport, game, and market. Incomplete official settlement evidence can leave a grade pending until the source appears.

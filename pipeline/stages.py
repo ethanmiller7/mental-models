@@ -18,6 +18,7 @@ from pipeline.sources.polymarket import Polymarket
 
 LOG = logging.getLogger(__name__)
 PREGAME_WINDOW = timedelta(minutes=65)
+BROAD_REFRESH_MAX_AGE = timedelta(minutes=20)
 GRADE_BATCH = 40
 GRADE_RETRY = timedelta(minutes=20)
 
@@ -136,6 +137,7 @@ class Pipeline:
         self.clock = clock
         self.journal = Journal(state)
         self.slate_path = state / "working" / "slate.json"
+        self.broad_refresh_path = state / "working" / "broad_refresh.json"
         self.retries_path = state / "working" / "settlement_retries.json"
         self.calibration_path = state / "working" / "calibration.json"
         self.calibration_audit_path = state / "working" / "calibration_audit.json"
@@ -201,6 +203,11 @@ class Pipeline:
         games = {game_key(game): game for game in previous.get("games", ())}
         sources = {sport: dict(status) for sport, status in previous.get("sources", {}).items()}
         fresh = previous.get("date") == str(date)
+        if active_only and forecast_upcoming:
+            last_broad = read_json(self.broad_refresh_path, {}).get("started_at")
+            if not fresh or not last_broad or started - instant(last_broad) >= BROAD_REFRESH_MAX_AGE:
+                LOG.info("Whole-slate refresh is due during a pregame check")
+                active_only = False
         selected = SPORTS
         if active_only and fresh:
             selected = sorted({game["sport"] for game in games.values()
@@ -209,21 +216,28 @@ class Pipeline:
                 LOG.info("No games near the pregame or closing window")
                 return
         schedules = self._schedule(date, selected)
+        unconfirmed = set()
         for sport, schedule in schedules.items():
             status = sources.setdefault(sport, {})
             status["schedule"] = "available" if schedule is not None else "unavailable"
             if schedule is None:
                 continue
+            complete = getattr(schedule, "complete", True)
             incoming = {game_key(game): game for game in schedule}
             for key, game in list(games.items()):
                 if (game["sport"] == sport and day(game["start"]) == date and game["status"] == "upcoming"
                         and key not in incoming and not self.journal.at("frozen", game)):
-                    del games[key]
+                    if complete:
+                        del games[key]
+                    else:
+                        unconfirmed.add(key)
             for key, game in incoming.items():
                 games[key] = _working_game(games.get(key, {}), game)
 
         entries, forecast_sports = {}, set()
         for key, game in games.items():
+            if key in unconfirmed:
+                continue
             start = instant(game["start"])
             ready = day(start) == date and (not active_only or self._near_game(game, started))
             pre_cutoff = started <= start - FREEZE_LEAD
@@ -292,10 +306,13 @@ class Pipeline:
             self.journal.save_candidate(game, view, captured)
             updated_count += bool(view["projection"])
             self._mark_boundaries(game, self.clock())
-        for game in games.values():
-            self._mark_boundaries(game, self.clock())
+        for key, game in games.items():
+            if key not in unconfirmed:
+                self._mark_boundaries(game, self.clock())
         self.journal.trim_working(started)
         self._save_slate(previous, games, date, sources)
+        if not active_only and forecast_upcoming and any(schedule is not None for schedule in schedules.values()):
+            write_json(self.broad_refresh_path, {"started_at": stamp(started)})
         LOG.info("Refreshed %d upcoming projections from %d scheduled games", updated_count, len(games))
 
     @staticmethod

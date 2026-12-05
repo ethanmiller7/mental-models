@@ -131,8 +131,6 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
 .choice-table td:nth-child(2), .choice-table td:nth-child(3), .choice-table td:nth-child(4) { white-space: nowrap; }
 .winner-table th { white-space: normal; }
 .winner-price-note { margin-top: 9px; }
-.prop-nav { justify-self: start; }
-.prop-nav .view-link span { margin-left: 4px; color: var(--dim); font-variant-numeric: tabular-nums; }
 .prop-choice-table .prop-player { width: 55%; vertical-align: top; white-space: normal; }
 .prop-choice-table tr:last-child .prop-player { border-bottom: 0; }
 .prop-choice-table td { vertical-align: top; }
