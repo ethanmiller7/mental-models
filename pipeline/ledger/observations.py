@@ -9,6 +9,7 @@ from pipeline.common import instant, stamp
 OBSERVATION_VERSION = 1
 WINDOWS = (60, 30, 15, 5)
 PROP_QUOTE_SAMPLE = 24
+NEWS_CAPTURE_LEAD = timedelta(hours=4)
 
 
 def pregame_start(game):
@@ -111,6 +112,42 @@ def book_observation(game, market, source, observed):
     return {**result, "book": {str(market["id"]): book}}
 
 
+def outright_moneyline(market):
+    return (market.get("family") == "moneyline" and market.get("main") is not False
+            and not market.get("regulation_only") and market.get("id") is not None and market.get("slug"))
+
+
+def news_observation(game, offered, quoted_at, conditions, conditions_at, forecast, *, cutoff):
+    """Retain just the winner quote, availability and usable forecast from an existing refresh."""
+    start = pregame_start(game)
+    if game.get("status") != "upcoming" or not start - NEWS_CAPTURE_LEAD <= quoted_at < start:
+        return None
+    result = {"version": OBSERVATION_VERSION, "kind": "news", "sport": game["sport"], "game_id": game["id"],
+              "scheduled_start": game["start"], "observed_at": quoted_at.isoformat()}
+    market = next((market for market in offered or () if outright_moneyline(market)), None)
+    if market and (quote := _quote(market, market.get("quote", {}), quoted_at)):
+        result["markets"] = {quote["market_id"]: quote}
+    if conditions is not None and quoted_at <= conditions_at < start:
+        availability = _news(conditions, conditions_at)
+        if availability["reports"]:
+            seen_at = conditions_at.isoformat()
+            result["availability"] = {**availability, "observed_at": seen_at, "reports": [
+                {**report, "seen_at": seen_at} for report in availability["reports"]
+            ]}
+    if forecast:
+        captured, ready, view = forecast
+        if quoted_at <= captured <= ready <= cutoff:
+            modeled = next((market for market in view["markets"] if outright_moneyline(market)), None)
+            if modeled:
+                result["model"] = {
+                    "inputs_at": captured.isoformat(), "ready_at": ready.isoformat(),
+                    "market_id": str(modeled["id"]), "slug": modeled["slug"], "family": "moneyline",
+                    "sides": {"long" if side.get("long") else "short": side["key"] for side in modeled["sides"]},
+                    "probabilities": {side: view["projection"].get(f"{side}_win") for side in ("home", "away")},
+                }
+    return result if {"markets", "availability", "model"} & result.keys() else None
+
+
 def availability_key(report):
     return (report.get("source"), report.get("team_id"), report.get("player_id") or report.get("player"),
             report.get("status"), report.get("published_at"))
@@ -127,7 +164,7 @@ def observation_summary(observations, frozen_records):
         if frozen.get("observation_version") == OBSERVATION_VERSION:
             registrations[key(frozen)] = frozen
     for observation in observations:
-        if observation.get("version") != OBSERVATION_VERSION:
+        if observation.get("version") != OBSERVATION_VERSION or observation.get("kind") == "news":
             continue
         identifier = key(observation)
         grouped[identifier][observation["window_minutes"]].append(observation)

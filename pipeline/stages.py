@@ -10,7 +10,7 @@ import os
 from pipeline.common import SPORTS, Http, day, instant, now, read_json, stamp, write_json
 from pipeline.ledger.journal import FREEZE_LEAD, MAX_CANDIDATE_AGE, Journal, game_key, ledger_rows
 from pipeline.ledger.metrics import calibration_logit, fit_parameters, logistic, tier
-from pipeline.ledger.observations import book_observation, event_observation, observation_window, pregame_start
+from pipeline.ledger.observations import book_observation, event_observation, news_observation, observation_window, pregame_start
 from pipeline.ledger.paper import depth_evidence, depth_targets, qualify_after_cost
 from pipeline.ledger.settlement import grade_market
 from pipeline.models.joint_score import InsufficientHistory, forecast_game, prepare_ratings
@@ -339,7 +339,7 @@ class Pipeline:
 
         calibration = read_json(self.calibration_path, {})
         updated_count = 0
-        forecast_times = {}
+        forecasts = {}
         # Record games with the nearest cutoff first. Each candidate carries the
         # latest actual input time even when simulation finishes later.
         for key in sorted(candidate_inputs, key=lambda key: entries[key][0]["start"]):
@@ -355,7 +355,7 @@ class Pipeline:
             ready_at = self.clock()
             cutoff = pregame_start(game) - FREEZE_LEAD
             if view["projection"]:
-                forecast_times[key] = (captured, ready_at)
+                forecasts[key] = (captured, ready_at, view)
                 if ready_at <= cutoff:
                     view["after_cost"] = qualify_after_cost(view["markets"], captured, cutoff)
                 else:
@@ -376,7 +376,12 @@ class Pipeline:
         research = []
         for key, (offered, quoted_at, conditions, conditions_at) in quotes.items():
             game, _ = entries[key]
-            forecast_capture, forecast_ready = forecast_times.get(key, (None, None))
+            forecast = forecasts.get(key)
+            forecast_capture, forecast_ready = forecast[:2] if forecast else (None, None)
+            cutoff = pregame_start(game) - FREEZE_LEAD
+            news = news_observation(game, offered, quoted_at, conditions, conditions_at, forecast, cutoff=cutoff)
+            if news is not None:
+                self.journal.record_observation(game, news)
             observation = event_observation(game, offered, quoted_at, conditions, conditions_at,
                                             forecast_capture, forecast_ready)
             if observation is not None:

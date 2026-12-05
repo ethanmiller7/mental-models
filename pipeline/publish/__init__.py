@@ -6,11 +6,14 @@ from collections import defaultdict
 from datetime import date
 from pathlib import Path
 
-from pipeline.common import SPORTS, digest, instant, json_bytes, read_json, write_json
+from pipeline.common import SPORTS, day, digest, instant, json_bytes, read_json, write_json
+from pipeline.ledger.disagreements import disagreement_entries, disagreement_scorecard
 from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
 from pipeline.ledger.metrics import GRADE_KEYS, health, model_winner_side, summary
+from pipeline.ledger.news_movement import news_movement
 from pipeline.ledger.observations import observation_summary
 from pipeline.ledger.paper import after_cost_details, after_cost_paper_rows, paper_rows, paper_summary
+from pipeline.models.postgame_rarity import postgame_rarity
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
 
@@ -161,6 +164,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
     rows = []
     execution_rows = []
     after_cost_rows = []
+    disagreement_rows = []
     shadow_entries = []
     prop_trials = []
     forecasts = defaultdict(list)
@@ -185,6 +189,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
         game_rows = ledger_rows(frozen, grades, last_quote)
         _track_game_lines(frozen, game_rows, line_tracks[sport])
         rows.extend(game_rows)
+        disagreement_rows.extend(disagreement_entries(frozen, grades))
         execution_rows.extend(paper_rows(frozen, grades, last_quote))
         game_key_at_start = (*_key(frozen), frozen["scheduled_start"])
         after_cost_rows.extend(after_cost_paper_rows(frozen, grades, last_quote,
@@ -201,6 +206,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
         entry = {"id": str(game["id"]), "start": frozen["scheduled_start"], "date": frozen["date"],
                  "away": _team(game["away"]), "home": _team(game["home"]),
                  "rows": [_fields(row, ROW_FIELDS) for row in game_rows]}
+        if rarity := postgame_rarity(frozen, grades):
+            entry["postgame_rarity"] = rarity
         archives[sport][_week(frozen["date"])].append(entry)
 
     metrics = health(rows, forecasts)
@@ -209,7 +216,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
             metrics[sport]["forecasts"]["independent"].update(
                 {field: audit[field] for field in ("margin_mae", "total_mae", "score_sample")})
     return archives, {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics,
-                      "game_line_tracks": line_tracks,
+                      "game_line_tracks": line_tracks, "disagreements": disagreement_scorecard(disagreement_rows),
                       "shadow": shadow_scorecard(shadow_entries), "shadow_experiments": shadow_experiments(shadow_entries),
                       "prop_shadow": prop_shadow_scorecard(prop_trials), "paper_execution": paper_summary(execution_rows),
                       "after_cost": paper_summary(after_cost_rows, stress=True)}
@@ -218,33 +225,47 @@ def _archive(journal, frozen_records, observations, actual_starts):
 def _feed_files(state):
     journal = Journal(state)
     slate = read_json(state / "working" / "slate.json", {})
+    slate_games = slate.get("games", [])
     frozen_records = list(journal.scan("frozen"))
     saved = {_key(frozen): frozen for frozen in frozen_records}
+    oldest_slate_day = min((day(game["start"]) for game in slate_games), default=slate.get("date"))
+    observations = list(journal.scan_observations(news_since=oldest_slate_day))
+    observations_by_game = defaultdict(list)
+    for observation in observations:
+        observations_by_game[(*_key(observation), observation["scheduled_start"])].append(observation)
     games = []
     actual_starts = {}
-    for game in sorted(slate.get("games", []), key=lambda row: (row["start"], row["sport"], str(row["id"]))):
+    for game in sorted(slate_games, key=lambda row: (row["start"], row["sport"], str(row["id"]))):
         key = game["sport"], str(game["id"])
+        frozen = saved.get(key)
+        if frozen and frozen["scheduled_start"] != game["start"]:
+            frozen = None
         if game.get("actual_start"):
             actual_starts[(*key, game["start"])] = game["actual_start"]
-        published, details = _game(game, saved.get(key))
+        published, details = _game(game, frozen)
+        game_observations = observations_by_game.get((*key, game["start"]), ())
+        if news := news_movement(game, frozen, game_observations):
+            details["news_movement"] = news
         if movement := journal.movement(game):
             details["movement"] = movement
-        if details.get("score_map") and game["status"] == "final":
+        if game["status"] == "final":
             final = journal.at("grades", game) or {}
-            if final.get("verified_final") is True and _score_pair(final.get("actual")):
+            if details.get("score_map") and final.get("verified_final") is True and _score_pair(final.get("actual")):
                 details["final_score"] = final["actual"]
+            if frozen and (rarity := postgame_rarity(frozen, final)):
+                details["postgame_rarity"] = rarity
         if details:
             path = f"data/matchups/{game_key(game)}.json"
             bundle = {"schema": SCHEMA, "sport": game["sport"], "id": str(game["id"]), **details}
             version = digest(bundle)
             published["details"] = {"path": path, "version": version,
-                                    "visuals": bool(details.get("score_map") or details.get("movement")),
-                                    **({"rotation": True} if details.get("rotation_preview") else {})}
+                                    "visuals": any(details.get(key) for key in ("score_map", "movement", "postgame_rarity")),
+                                    **({"rotation": True} if details.get("rotation_preview") else {}),
+                                    **({"news": True} if details.get("news_movement") else {})}
             yield path, {**bundle, "version": version}
         games.append(published)
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
                               "sources": slate.get("sources", {})}
-    observations = list(journal.scan_observations())
     archives, index = _archive(journal, frozen_records, observations, actual_starts)
     index["observations"] = observation_summary(observations, frozen_records)
     index["archives"] = {sport: [] for sport in SPORTS}

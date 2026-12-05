@@ -5,9 +5,14 @@ import {
 import {bindCalibration, calibrationChart} from "./calibration.mjs";
 import {empty} from "./games.mjs";
 import {marketName, paperScorecard} from "./paper.mjs";
+import {postgameRarityPanel} from "./postgame-rarity.mjs";
 
 const PAGE_SIZE = 50;
 const gameLineTracks = [["moneyline", "Moneyline"], ["spread", "Spread"], ["total", "Total"]];
+const disagreementPercent = new Intl.NumberFormat("en-US", {style: "percent", maximumFractionDigits: 2});
+const disagreementOutcomes = {
+  model_wins: "Model was right", polymarket_wins: "Polymarket was right", pending: "Pending", voids: "Void", splits: "Split",
+};
 const forecasts = [
   ["raw", "Raw Polymarket midpoint"], ["recalibrated", "Recalibrated midpoint"],
   ["independent", "Independent sports model"], ["blend", "Market-anchored blend"],
@@ -98,6 +103,52 @@ function gameLineRecords(index, sport) {
         <button class="control" type="button" data-track-family="${key}">View ${label.toLowerCase()} ledger</button></section>`;
     }).join("")}</div>
   </section>`;
+}
+
+function disagreementSide(side) {
+  const chance = disagreementPercent.format(side.chance);
+  return `<strong>${safe(side.label)}</strong> <span class="inline-note">${chance === "50%" ? "&gt;50%" : chance}</span>`;
+}
+
+function disagreements(tracks) {
+  const active = gameLineTracks.filter(([family]) => tracks?.[family]?.games);
+  const recent = active.flatMap(([family, label]) => (tracks[family].sample ?? []).map((game) => ({game, label})))
+    .sort((a, b) => b.game.start.localeCompare(a.game.start)).slice(0, 8);
+  return `<details class="panel health-drawer" data-results-drawer="disagreements"><summary>Where We Disagreed</summary>
+    <p class="inline-note result-record-note">Each comparison uses the same main line at the pregame freeze. The model and Polymarket each favored an opposite side above 50%.</p>
+    ${active.length ? `<div class="scroll-table"><table>
+      <thead><tr><th scope="col">Market</th><th scope="col">Disagreements</th><th scope="col">Model right</th>
+        <th scope="col">Polymarket right</th><th scope="col">Ties or pushes</th><th scope="col">Pending</th><th scope="col">Void or split</th></tr></thead>
+      <tbody>${gameLineTracks.map(([family, label]) => {
+        const line = tracks[family] ?? {};
+        return `<tr><th scope="row">${label}</th><td>${counted(line.games)}</td><td>${counted(line.model_wins)}</td>
+          <td>${counted(line.polymarket_wins)}</td><td>${counted(line.pushes)}</td><td>${counted(line.pending)}</td>
+          <td>${counted(line.voids) + counted(line.splits)}</td></tr>`;
+      }).join("")}</tbody></table></div>` : '<p class="inline-note">No opposite favorites recorded yet for this sport.</p>'}
+    ${recent.length ? `<h3>Recent disagreements</h3><div class="scroll-table"><table><thead><tr>
+      <th scope="col">Matchup</th><th scope="col">Market</th><th scope="col">Model favored</th>
+      <th scope="col">Polymarket favored</th><th scope="col">Result</th>
+      </tr></thead><tbody>${recent.map(({game, label}) => {
+        const result = game.result === "pushes" ? (game.family === "moneyline" ? "Tie" : "Push") : disagreementOutcomes[game.result];
+        const actual = game.actual == null ? "" : `<div class="inline-note">${actualValue(game.actual)}</div>`;
+        return `<tr><td>${matchup(game, false)}<div class="inline-note">${dateStamp(game.start)}</div></td><td>${label}</td>
+          <td>${disagreementSide(game.model)}</td><td>${disagreementSide(game.polymarket)}</td><td>${result}${actual}</td></tr>`;
+      }).join("")}</tbody></table></div>` : ""}
+  </details>`;
+}
+
+function recentPostgameRarity(rows, loading) {
+  const games = new Map();
+  for (const row of rows) {
+    if (row.postgame_rarity && !games.has(row.game_id)) games.set(row.game_id, row);
+    if (games.size === 6) break;
+  }
+  if (!games.size) return `<p class="inline-note">${loading ? "Loading recent results…"
+    : "Waiting for a verified final with a saved score forecast."}</p>`;
+  return `<div class="scroll-table"><table><thead><tr><th scope="col">Matchup</th><th scope="col">Final score rarity</th></tr></thead>
+    <tbody>${[...games.values()].map((row) => `<tr><td>${matchup(row, row.visuals_link)}
+      <div class="inline-note">${dateStamp(row.date ?? row.start)}</div></td>
+      <td>${postgameRarityPanel(row.postgame_rarity, {compact: true})}</td></tr>`).join("")}</tbody></table></div>`;
 }
 
 function summaryHtml(index, sport) {
@@ -318,6 +369,11 @@ export function resultsShell(index, sport, filters, hasProps) {
   const health = index?.health?.[sport];
   return `<div class="section-stack">
     ${gameLineRecords(index, sport)}
+    ${disagreements(index?.disagreements?.[sport])}
+    <details class="panel health-drawer" data-results-drawer="postgame-rarity"><summary>Was That Weird?</summary>
+      <p class="inline-note result-record-note">Recent final scores compared with the frozen pregame simulations.</p>
+      <div id="postgame-rarity-entries" aria-live="polite"></div>
+    </details>
     ${paperScorecard(index?.after_cost?.[sport], index?.paper_execution?.[sport],
       index?.summary?.some((row) => row.sport === sport) ? summaryHtml(index, sport) : "")}
     <section class="panel" aria-labelledby="market-ledger-title">
@@ -341,6 +397,14 @@ export function resultsShell(index, sport, filters, hasProps) {
 
 export function updateResults(root, rows, index, sport, filters, archive) {
   bindCalibration(root, index?.health?.[sport], filters);
+  const rarity = root.querySelector("#postgame-rarity-entries");
+  if (rarity) {
+    const rendered = recentPostgameRarity(rows, archive.loading);
+    if (rarity.dataset.signature !== rendered) {
+      rarity.innerHTML = rendered;
+      rarity.dataset.signature = rendered;
+    }
+  }
   const table = root.querySelector("#ledger-entries");
   if (table) {
     const updated = tableHtml(rows, filters, archive.loading, archive.remaining, archive.error);

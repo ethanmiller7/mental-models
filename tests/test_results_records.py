@@ -6,7 +6,7 @@ import unittest
 from pipeline.common import read_json, stamp, write_json
 from pipeline.ledger.journal import Journal
 from pipeline.ledger.metrics import qualified_play_side
-from pipeline.ledger.observations import book_observation
+from pipeline.ledger.observations import book_observation, news_observation
 from pipeline.ledger.paper import qualify_after_cost
 from pipeline.publish import publish
 
@@ -44,7 +44,7 @@ class ResultsRecordTests(unittest.TestCase):
             "yes": {"grade": "LOSS"}, "no": {"grade": "WIN"}
         }})
         self.journal.record_market_grade(game, {"market_id": "pending", "sides": {"no": {"grade": "WIN"}}})
-        self.journal.record_market_grade(game, {"market_id": "winner", "sides": {
+        self.journal.record_market_grade(game, {"market_id": "winner", "source": "verified_final_score", "sides": {
             "home": {"grade": "WIN"}, "away": {"grade": "LOSS"}
         }})
         self.freeze_game("unpriced", .42, {"home": 99, "away": 98})
@@ -56,6 +56,12 @@ class ResultsRecordTests(unittest.TestCase):
 
         index = read_json(self.site / "data/results.json")
         self.assertEqual(index["winner_records"]["NBA"], {"wins": 1, "losses": 1, "pushes": 1})
+        disagreements = index["disagreements"]["NBA"]["moneyline"]
+        self.assertEqual((disagreements["games"], disagreements["model_wins"], disagreements["polymarket_wins"]),
+                         (1, 1, 0))
+        comparison, = disagreements["sample"]
+        self.assertEqual((comparison["market_id"], comparison["model"]["side"], comparison["polymarket"]["side"]),
+                         ("winner", "home", "away"))
         play, = index["summary"]
         self.assertEqual((play["category"], play["tier"], play["wins"], play["losses"], play["win_pct"]),
                          ("player_props", "MENTAL PLAY", 0, 1, 0))
@@ -70,7 +76,9 @@ class ResultsRecordTests(unittest.TestCase):
         history = [{"start": stamp(self.start - timedelta(days=2)), "value": 25, "status": "played", "hit": True}]
         game = {"id": "detail", "sport": "NBA", "status": "upcoming", "start": stamp(self.start),
                 "away": {"id": "away", "name": "Away"}, "home": {"id": "home", "name": "Home"},
-                "projection": {"home_win": .60, "away_win": .40}, "visuals": {"score_map": score_map},
+                "projection": {"home_win": .60, "away_win": .40},
+                "visuals": {"score_map": score_map,
+                            "margin": [{"value": -5, "probability": .25}, {"value": 1, "probability": .75}]},
                 "markets": [{**self.prop, "prop_projection": {"expected": 21.5, "history": history}}, self.moneyline]}
         self.journal.save_quote(game, game["markets"], self.start - timedelta(minutes=20))
         self.journal.save_candidate(game, game, self.start - timedelta(minutes=20))
@@ -94,8 +102,46 @@ class ResultsRecordTests(unittest.TestCase):
         self.assertEqual(bundle["score_map"], score_map)
         self.assertEqual(bundle["props"]["points"]["history"], history)
         self.assertEqual(bundle["final_score"], actual)
+        self.assertEqual(bundle["postgame_rarity"], {"margin": {"points": 3, "probability": .25}})
+        index = read_json(self.site / "data/results.json")
+        archived, = read_json(self.site / index["archives"]["NBA"][0]["path"])["games"]
+        self.assertEqual(archived["postgame_rarity"], bundle["postgame_rarity"])
         self.assertEqual(bundle["movement"]["polymarket"][-1][0], stamp(self.start - timedelta(minutes=5)))
         self.assertEqual(frozen_file.read_bytes(), frozen_bytes)
+
+    def test_before_the_news_publishes_real_comparisons_on_college_game_lines(self):
+        game = {"id": "news", "sport": "CBB", "status": "upcoming", "start": stamp(self.start),
+                "away": {"id": "away", "name": "Away"}, "home": {"id": "home", "name": "Home"}, "markets": []}
+        reported_at = self.start - timedelta(minutes=45)
+        cutoff = self.start - timedelta(minutes=15)
+        report = {"name": "Starter", "team_id": "home", "status": "Out", "reported_at": stamp(reported_at),
+                  "source": "https://www.secsports.com/mbbreports"}
+        for offset, model, price, injuries in ((-10, .65, .62, []), (5, .56, .53, [report])):
+            quote_at = reported_at + timedelta(minutes=offset)
+            inputs_at = quote_at + timedelta(seconds=10)
+            ready_at = inputs_at + timedelta(seconds=5)
+            market = {**self.moneyline, "slug": "main-winner", "quoted_at": stamp(quote_at),
+                      "quote": {"status": "two_sided", "bid": price - .01, "ask": price + .01},
+                      "sides": [{**self.moneyline["sides"][0], "long": True},
+                                {**self.moneyline["sides"][1], "long": False}]}
+            game.update(markets=[market], projection={"home_win": model, "away_win": 1 - model})
+            observation = news_observation(game, [market], quote_at, {"injuries": injuries}, inputs_at,
+                                           (inputs_at, ready_at, game), cutoff=cutoff)
+            self.journal.record_observation(game, observation)
+        self.journal.save_candidate(game, game, inputs_at)
+        self.journal.freeze(game, cutoff)
+        write_json(self.state / "working" / "slate.json", {"games": [game]})
+
+        publish(self.state, self.site)
+
+        published, = read_json(self.site / "data/slate.json")["games"]
+        self.assertTrue(published["details"]["news"])
+        bundle = read_json(self.site / published["details"]["path"])
+        event, = bundle["news_movement"]["events"]
+        self.assertEqual((event["player"], event["team"], event["reported_at"], event["forecast_locked"]),
+                         ("Starter", "Home", stamp(reported_at), False))
+        for provider, expected in (("model", (.65, .56)), ("polymarket", (.62, .53))):
+            self.assertEqual(tuple(event[provider][when]["probability"] for when in ("before", "after")), expected)
 
     def test_results_track_a_single_frozen_side_per_main_game_line(self):
         spread = {"id": "spread", "label": "Spread", "family": "spread", "category": "game_lines", "sides": [

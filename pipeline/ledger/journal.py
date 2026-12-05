@@ -99,21 +99,28 @@ class Journal:
         reports = availability.get("reports", ())
         if reports and not path.exists():
             first_seen = {availability_key(report): instant(report["seen_at"]) for report in reports}
-            for item in directory.glob("event-*.json"):
+            for item in (*directory.glob("event-*.json"), *directory.glob("news-*.json")):
                 previous = self._read_record(item).get("availability") or {}
                 for report in previous.get("reports", ()):
                     key = availability_key(report)
                     if key in first_seen:
                         first_seen[key] = min(first_seen[key], instant(report.get("first_seen_at") or report["seen_at"]))
-            rows = [{**report, "first_seen_at": stamp(first_seen[availability_key(report)])} for report in reports]
+            rows = []
+            for report in reports:
+                seen = first_seen[availability_key(report)]
+                first_seen_at = seen.isoformat() if observation["kind"] == "news" else stamp(seen)
+                rows.append({**report, "first_seen_at": first_seen_at})
             observation = {**observation, "availability": {**availability, "reports": rows}}
         return self._record(path, observation)["payload"]
 
-    def scan_observations(self, *, since=None):
+    def scan_observations(self, *, since=None, news_since=None):
         for date in sorted((self.root / "ledger" / "observations").glob("????-??-??")):
             if since is not None and date.name < str(since):
                 continue
+            skip_news = news_since is not None and date.name < str(news_since)
             for path in sorted(date.glob("*/*/*/*.json")):
+                if skip_news and path.name.startswith("news-"):
+                    continue
                 yield self._read_record(path)
 
     def _save_movement(self, game, track, values, captured):

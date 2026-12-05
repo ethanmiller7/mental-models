@@ -4,6 +4,8 @@ import {
   timeLabel, valueOf, validDate,
 } from "./data.mjs";
 import {bindMovement, movementPanel} from "./movement.mjs";
+import {newsPanel} from "./news.mjs";
+import {postgameRarityPanel} from "./postgame-rarity.mjs";
 import {propHistoryHTML} from "./prop-history.mjs";
 import {rotationPanel} from "./rotation.mjs";
 import {bindScoreMap, scoreMap} from "./score-map.mjs";
@@ -415,7 +417,8 @@ function visualsTab(game, markets) {
   const chart = game.visuals ?? {};
   const map = scoreMap(game);
   const movement = movementPanel(game);
-  if (!Object.keys(chart).length && !movement) return empty("Visuals unavailable", "Charts appear when a forecast is available.");
+  const rarity = postgameRarityPanel(game.postgame_rarity);
+  if (!Object.keys(chart).length && !movement && !rarity) return empty("Visuals unavailable", "Charts appear when a forecast is available.");
   const groups = [
     ["margin", "Scoring margin"], ["total", "Total points"],
     ["away", `${game.away?.abbr ?? "Away"} points`], ["home", `${game.home?.abbr ?? "Home"} points`],
@@ -431,6 +434,7 @@ function visualsTab(game, markets) {
     + strengthChart("Matchup strengths", chart.matchup ?? chart.matchup_strength, game);
   return `<div class="chart-grid" data-visual-game="${safe(`${game.sport}/${game.id}`)}">
     ${map}
+    ${rarity}
     ${movement}
     ${strengths || distributions ? `<details class="panel chart-wide extra-charts" data-extra-charts>
       <summary>Team strengths and score ranges</summary>
@@ -477,7 +481,7 @@ export function gameHub(game, route, now, hasProps) {
   const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "lines";
   const renderTab = {
     lines: () => (game.sport === "NBA" ? rotationPanel(visible.eligible ? game : {...game, rotation_preview: null}) : "") +
-      linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
+      newsPanel(game) + linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
         visible.eligible ? game.projection : null),
     props: () => propsTab(markets.filter((market) => marketCategory(market) === "Player Props"), route.sport),
     visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),

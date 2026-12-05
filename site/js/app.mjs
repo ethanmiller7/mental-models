@@ -3,6 +3,7 @@ import {
   scheduledForToday, sportName, timeLabel, validDate,
 } from "./data.mjs";
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
+import {bindNewsPanel, readNewsState} from "./news.mjs";
 import {resultsShell, updateResults} from "./results.mjs";
 import {bindRotationPanel, readRotationState} from "./rotation.mjs";
 
@@ -31,6 +32,7 @@ let renderedResults = null;
 let matchupDetail = null;
 let matchupRequest = null;
 let matchupVisualState = null;
+let matchupNewsState = null;
 let clockTimer;
 let searchTimer;
 
@@ -96,13 +98,19 @@ function replaceView(html) {
 
 function renderMatchup(game, now) {
   const hub = gameHub(game, route, now, chosenSport().props);
+  const key = `${game.sport}/${game.id}`;
+  if (matchupNewsState?.key !== key) matchupNewsState = {key, controls: null};
+  else if (hub.tab === "lines") matchupNewsState.controls = readNewsState(view, game.id) ?? matchupNewsState.controls;
   if (hub.tab !== "visuals") {
-    const rotation = hub.tab === "lines" && game.sport === "NBA";
+    const lines = hub.tab === "lines";
+    const rotation = lines && game.sport === "NBA";
     const rotationState = rotation ? readRotationState(view, game.id) : null;
-    if (replaceView(hub.html) && rotation) bindRotationPanel(view, game, rotationState);
+    if (replaceView(hub.html) && lines) {
+      if (rotation) bindRotationPanel(view, game, rotationState);
+      bindNewsPanel(view, game, matchupNewsState.controls);
+    }
     return;
   }
-  const key = `${game.sport}/${game.id}`;
   if (matchupVisualState?.key !== key) matchupVisualState = {key, controls: new Map()};
   const previous = view.querySelector("[data-visual-game]");
   const controls = [["[data-score-detail]", "open"], ["[data-extra-charts]", "open"],
@@ -219,8 +227,8 @@ function render() {
 
 function withMatchupDetail(game) {
   if (!matchupDetail || game.details?.version !== matchupDetail.version) return game;
-  const {score_map, props, movement, final_score, rotation_preview} = matchupDetail;
-  return {...game, movement, final_score, rotation_preview,
+  const {score_map, props, movement, final_score, rotation_preview, news_movement, postgame_rarity} = matchupDetail;
+  return {...game, movement, final_score, rotation_preview, news_movement, postgame_rarity,
     visuals: score_map ? {...game.visuals, score_map} : game.visuals,
     markets: props && route.tab === "props" ? game.markets.map((market) => Object.hasOwn(props, market.id)
       ? {...market, prop_projection: props[market.id]} : market) : game.markets};
@@ -229,8 +237,8 @@ function withMatchupDetail(game) {
 async function fetchMatchupDetail() {
   const game = selectedGame();
   const descriptor = game?.details;
-  const rotation = route.tab === "lines" && game?.sport === "NBA" && descriptor?.rotation;
-  if (!rotation && !["props", "visuals"].includes(route.tab)) return;
+  const lineDetails = route.tab === "lines" && (descriptor?.rotation || descriptor?.news);
+  if (!lineDetails && !["props", "visuals"].includes(route.tab)) return;
   if (!descriptor || descriptor.version === matchupDetail?.version || descriptor.version === matchupRequest?.version) return;
   matchupRequest = descriptor;
   try {
