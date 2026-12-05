@@ -48,7 +48,8 @@ class MarketSelectionTests(unittest.TestCase):
             "marketGroups": [{"id": "game-lines/spread/full-game", "line": -3.5, "marketIds": ["1", "2"]}],
             "markets": [
                 sample_market(1, spread, [("-2.50", AWAY), ("+2.50", HOME)], line=-2.5),
-                sample_market(2, spread, [("-3.50", AWAY), ("+3.50", HOME)], line=-3.5, bid="0.41", ask="0.47"),
+                {**sample_market(2, spread, [("-3.50", AWAY), ("+3.50", HOME)], line=-3.5, bid="0.41", ask="0.47"),
+                 "minimumTradeQty": 1},
             ],
         }
         responses = MarketResponses(event)
@@ -57,6 +58,7 @@ class MarketSelectionTests(unittest.TestCase):
         self.assertEqual(responses.calls[-1][1], {"groups": "true"})
         self.assertEqual(market["id"], "2")
         self.assertEqual(market["line"], 3.5)
+        self.assertEqual(market["minimum_trade_qty"], 1)
         first, second = market["sides"]
         self.assertEqual((first["key"], second["key"]), ("away", "home"))
         self.assertAlmostEqual(first["face"], .44)

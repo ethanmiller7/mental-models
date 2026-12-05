@@ -159,6 +159,21 @@ class Journal:
             projection = displayed["projection"]
             self._save_movement(game, "model", {team: projection.get(f"{team}_win") for team in ("home", "away")}, captured)
 
+    def candidate_paper_depth(self, game, candidate):
+        saved = read_json(self.working("paper_depth", game), {})
+        if saved.get("candidate_sha256") != digest(candidate):
+            return {}
+        return saved
+
+    def save_paper_depth(self, game, candidate, quotes):
+        if not quotes or candidate != read_json(self.working("candidates", game)):
+            return
+        prior = self.candidate_paper_depth(game, candidate)
+        write_json(self.working("paper_depth", game), {
+            "scheduled_start": candidate["scheduled_start"], "captured_at": candidate["captured_at"],
+            "candidate_sha256": digest(candidate), "quotes": {**prior.get("quotes", {}), **quotes},
+        })
+
     def freeze(self, game, observed):
         start = instant(game["start"])
         cutoff = start - FREEZE_LEAD
@@ -173,6 +188,8 @@ class Journal:
                    "recorded_at": stamp(observed), "status": "FROZEN" if valid else "MISSED",
                    "captured_at": candidate["captured_at"] if valid else None,
                    "game": candidate["game"] if valid else {**game, "markets": []}}
+        if valid and (supplement := self.candidate_paper_depth(game, candidate)):
+            payload["paper_depth"] = supplement
         return self.record("frozen", game, payload)["payload"]
 
     def close(self, game, observed):
@@ -199,7 +216,7 @@ class Journal:
 
     def trim_working(self, seen_at):
         oldest = day(seen_at) - timedelta(days=3)
-        for kind in ("candidates", "close_quotes", "movement"):
+        for kind in ("candidates", "close_quotes", "movement", "paper_depth"):
             for path in (self.root / "working" / kind).glob("*/*.json"):
                 value = read_json(path, {})
                 starts = value.get("scheduled_start")

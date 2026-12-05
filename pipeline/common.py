@@ -69,7 +69,7 @@ class SourceError(RuntimeError):
 class Http:
     """Bounded, read-only HTTP with no credentials except explicit source headers."""
 
-    def get_bytes(self, url, params=None, *, headers=None, timeout=12):
+    def get_bytes(self, url, params=None, *, headers=None, timeout=12, retry=True):
         if urlsplit(url).scheme != "https":
             raise SourceError("Only HTTPS sources are accepted")
         if params:
@@ -79,7 +79,7 @@ class Http:
             "Accept": "application/json, text/plain, application/pdf, */*",
             **(headers or {}),
         })
-        for attempt in range(2):
+        for attempt in range(2 if retry else 1):
             try:
                 with urlopen(request, timeout=timeout) as response:
                     payload = response.read(128_000_001)
@@ -87,11 +87,11 @@ class Http:
                     raise SourceError(f"{urlsplit(url).hostname}: response exceeded size limit")
                 return payload
             except HTTPError as exc:
-                if exc.code not in {408, 429, 500, 502, 503, 504} or attempt == 1:
+                if not retry or exc.code not in {408, 429, 500, 502, 503, 504} or attempt == 1:
                     raise SourceError(f"{urlsplit(url).hostname}: HTTP {exc.code}") from exc
                 time.sleep(1.0)
             except (TimeoutError, URLError) as exc:
-                if attempt == 1:
+                if not retry or attempt == 1:
                     raise SourceError(f"{urlsplit(url).hostname}: {type(exc).__name__}") from exc
         raise SourceError("Request failed")
 

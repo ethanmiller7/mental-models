@@ -1,7 +1,7 @@
 """One-contract paper returns from immutable Polymarket US pregame quotes."""
 
 from collections import defaultdict
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from decimal import Decimal, InvalidOperation, ROUND_HALF_EVEN
 
 from pipeline.ledger.metrics import GRADE_KEYS, qualified_play_side
@@ -13,6 +13,7 @@ TAKER_COEFFICIENT = Decimal("0.11")
 CENT = Decimal("0.01")
 PRICE_FLOOR, PRICE_CEILING = CENT, Decimal("0.99")
 ZERO, ONE = Decimal(0), Decimal(1)
+DEPTH_MAX_AGE = timedelta(seconds=90)
 
 
 def _decimal(value):
@@ -42,7 +43,40 @@ def standard_taker_fee(price, quoted_at):
     return (TAKER_COEFFICIENT * price * (ONE - price)).quantize(CENT, rounding=ROUND_HALF_EVEN)
 
 
-def _entry_quote(market, side, captured, cutoff):
+def _depth_shares(market, side, evidence, captured, cutoff):
+    if not evidence or not market.get("slug") or not isinstance(side.get("long"), bool):
+        return None
+    quote_time = _timestamp(market.get("quoted_at"))
+    observed = _timestamp(evidence.get("observed_at"))
+    if (quote_time is None or observed is None or not captured <= observed < cutoff
+            or not timedelta() <= observed - quote_time <= DEPTH_MAX_AGE
+            or evidence.get("event_quoted_at") != market.get("quoted_at")
+            or evidence.get("market_slug") != market["slug"] or evidence.get("side") != side.get("key")
+            or evidence.get("long") is not side["long"] or evidence.get("source") != "market_best_bid_offer"
+            or evidence.get("state") != "MARKET_STATE_OPEN"):
+        return None
+    ask = _decimal(side.get("ask"))
+    long_price = _decimal(market["quote"].get("ask" if side["long"] else "bid"))
+    if (ask is None or long_price is None or _decimal(evidence.get("ask")) != ask
+            or _decimal(evidence.get("long_price")) != long_price):
+        return None
+    shares = _decimal(evidence.get("shares"))
+    return shares if shares is not None and shares >= ZERO else None
+
+
+def depth_evidence(market, side, bbo, captured, cutoff):
+    """Keep size only when the public book confirms the frozen side's precise price."""
+    if not bbo or bbo.get("status") != "two_sided":
+        return None
+    direction = "ask" if side["long"] else "bid"
+    evidence = {"event_quoted_at": market.get("quoted_at"), "observed_at": bbo.get("quoted_at"),
+                "market_slug": bbo.get("market_slug"), "source": bbo.get("source"), "state": bbo.get("state"),
+                "side": side["key"], "long": side["long"], "ask": side["ask"],
+                "long_price": bbo.get(direction), "shares": bbo.get(f"{direction}_shares")}
+    return evidence if _depth_shares(market, side, evidence, captured, cutoff) is not None else None
+
+
+def _entry_quote(market, side, captured, cutoff, evidence=None):
     quote = market.get("quote") or {}
     source = market.get("quote_source")
     if (source not in {"event_best_bid_offer", "market_best_bid_offer"} or quote.get("status") != "two_sided"
@@ -66,6 +100,8 @@ def _entry_quote(market, side, captured, cutoff):
     size = None
     if source == "market_best_bid_offer":
         size = _decimal(quote.get("ask_shares" if side["long"] else "bid_shares"))
+    elif evidence:
+        size = _depth_shares(market, side, evidence, captured, cutoff)
     minimum = _decimal(market.get("minimum_trade_qty"))
     if (minimum is not None and minimum > ONE) or (size is not None and ZERO <= size < ONE):
         size_status = "insufficient"
@@ -74,6 +110,25 @@ def _entry_quote(market, side, captured, cutoff):
     else:
         size_status = "quote_only"
     return {"quoted_at": observed, "price": side_ask, "fee": fee, "cost": side_ask + fee, "size_status": size_status}
+
+
+def depth_targets(candidate, observed, cutoff):
+    """Select only already-qualified entries whose event quote is fresh enough to corroborate."""
+    captured = _timestamp(candidate.get("captured_at"))
+    if captured is None or not captured <= observed < cutoff:
+        return
+    for market in candidate["game"].get("markets", ()):
+        minimum = _decimal(market.get("minimum_trade_qty"))
+        if (not market.get("slug") or market.get("quote_source") != "event_best_bid_offer"
+                or minimum is None or not ZERO < minimum <= ONE):
+            continue
+        side_key = qualified_play_side(market)
+        if side_key is None:
+            continue
+        side = next(side for side in market["sides"] if side["key"] == side_key)
+        entry = _entry_quote(market, side, captured, cutoff)
+        if entry and timedelta() <= observed - entry["quoted_at"] <= DEPTH_MAX_AGE:
+            yield market, side
 
 
 def _closing_delta(closing, market_id, side_key, entry, cutoff, start):
@@ -96,6 +151,9 @@ def paper_rows(frozen, grades, closing):
     if not captured or not cutoff or not start or not captured <= cutoff < start:
         return []
     game = frozen["game"]
+    supplement = frozen.get("paper_depth") or {}
+    evidence = (supplement.get("quotes") or {}) if (supplement.get("captured_at") == frozen["captured_at"]
+                 and supplement.get("scheduled_start") == frozen["scheduled_start"]) else {}
     settled_markets = (grades or {}).get("markets", {})
     rows = []
     for market in game.get("markets", ()):
@@ -106,7 +164,7 @@ def paper_rows(frozen, grades, closing):
         market_id = str(market["id"])
         row = {"sport": game["sport"], "game_id": str(game["id"]), "family": market["family"], "tier": side["tier"]}
         rows.append(row)
-        entry = _entry_quote(market, side, captured, cutoff)
+        entry = _entry_quote(market, side, captured, cutoff, evidence.get(market_id))
         if not entry:
             continue
         row.update(entry)

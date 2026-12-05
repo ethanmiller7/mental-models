@@ -3,12 +3,14 @@
 from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
+from http.client import HTTPException
 import logging
 import os
 
 from pipeline.common import SPORTS, Http, day, instant, now, read_json, stamp, write_json
-from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
+from pipeline.ledger.journal import FREEZE_LEAD, MAX_CANDIDATE_AGE, Journal, game_key, ledger_rows
 from pipeline.ledger.metrics import calibration_logit, fit_parameters, logistic, tier
+from pipeline.ledger.paper import depth_evidence, depth_targets
 from pipeline.ledger.settlement import grade_market
 from pipeline.models.joint_score import InsufficientHistory, forecast_game, prepare_ratings
 from pipeline.models.props import project_props
@@ -22,6 +24,9 @@ PREGAME_WINDOW = timedelta(minutes=65)
 BROAD_REFRESH_MAX_AGE = timedelta(minutes=20)
 GRADE_BATCH = 40
 GRADE_RETRY = timedelta(minutes=20)
+PAPER_DEPTH_WORKERS = 8
+PAPER_DEPTH_BATCH = 16
+PAPER_DEPTH_TIMEOUT = 1.0
 
 
 def _source(label, operation, *args, **kwargs):
@@ -323,6 +328,52 @@ class Pipeline:
         if not active_only and forecast_upcoming and any(schedule is not None for schedule in schedules.values()):
             write_json(self.broad_refresh_path, {"started_at": stamp(started)})
         LOG.info("Refreshed %d upcoming projections from %d scheduled games", updated_count, len(games))
+        if candidate_inputs:
+            _source("Polymarket US paper depth supplement", self._capture_paper_depth,
+                    [games[key] for key in candidate_inputs])
+
+    def _capture_paper_depth(self, games):
+        fetch = getattr(self.markets, "fetch_bbo", None)
+        if not callable(fetch):
+            return
+        observed = self.clock()
+        selections, candidates = {}, {}
+        for game in sorted(games, key=lambda game: (game["start"], game["sport"], str(game["id"]))):
+            cutoff = instant(game["start"]) - FREEZE_LEAD
+            if not cutoff - MAX_CANDIDATE_AGE <= observed < cutoff or game["status"] != "upcoming":
+                continue
+            candidate = read_json(self.journal.working("candidates", game))
+            if not candidate or candidate["scheduled_start"] != game["start"]:
+                continue
+            captured = instant(candidate["captured_at"])
+            if not cutoff - MAX_CANDIDATE_AGE <= captured <= observed or self.journal.at("frozen", game):
+                continue
+            key = game_key(game)
+            candidates[key] = (game, candidate)
+            saved = self.journal.candidate_paper_depth(game, candidate).get("quotes", {})
+            for market, side in sorted(depth_targets(candidate, observed, cutoff), key=lambda pair: -pair[1]["edge"]):
+                identifier, slug = str(market["id"]), market["slug"]
+                if identifier not in saved and (slug in selections or len(selections) < PAPER_DEPTH_BATCH):
+                    selections.setdefault(slug, []).append((key, market, side, captured, cutoff))
+
+        def lookup(slug):
+            latest = self.clock()
+            if not any(latest < selection[-1] for selection in selections[slug]):
+                return None
+            try:
+                return _source(f"{slug} Polymarket US best bid and offer", fetch, slug, timeout=PAPER_DEPTH_TIMEOUT)
+            except HTTPException as error:
+                LOG.warning("%s Polymarket US best bid and offer unavailable: %s", slug, error)
+                return None
+
+        supplements = defaultdict(dict)
+        for slug, bbo in _parallel({slug: slug for slug in selections}, lookup, workers=PAPER_DEPTH_WORKERS).items():
+            for key, market, side, captured, cutoff in selections[slug]:
+                evidence = depth_evidence(market, side, bbo, captured, cutoff)
+                if evidence is not None:
+                    supplements[key][str(market["id"])] = evidence
+        for key, quotes in supplements.items():
+            self.journal.save_paper_depth(*candidates[key], quotes)
 
     @staticmethod
     def _near_game(game, when):

@@ -1,7 +1,11 @@
 from decimal import Decimal
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 
+from pipeline.common import instant
 from pipeline.ledger.paper import paper_rows, paper_summary, standard_taker_fee
+from pipeline.stages import Pipeline
 
 
 class PaperExecutionTests(unittest.TestCase):
@@ -14,7 +18,7 @@ class PaperExecutionTests(unittest.TestCase):
         quote = {"bid": .30, "ask": .35, "midpoint": .325, "status": "two_sided"}
         if shares is not None:
             quote["ask_shares" if long else "bid_shares"] = shares
-        return {"id": "prop", "family": "points", "category": "player_props", "label": "Points",
+        return {"id": "prop", "slug": "player-points", "family": "points", "category": "player_props", "label": "Points",
                 "quoted_at": self.quoted_at, "quote_source": source, "quote": quote, "minimum_trade_qty": minimum,
                 "sides": [{"key": side_key, "model": .82 if long else .78, "tier": "MENTAL PLAY",
                            "ask": ask if ask is not None else (.35 if long else .7),
@@ -79,6 +83,60 @@ class PaperExecutionTests(unittest.TestCase):
             row, = paper_rows(self.frozen(market), self.outcome(1), None)
             self.assertNotIn("cost", row)
         self.assertEqual(paper_rows({**self.frozen(self.market()), "status": "MISSED"}, self.outcome(1), None), [])
+
+    def test_captures_short_size_for_the_same_candidate_and_never_rewrites_a_receipt(self):
+        observed = "2026-12-05T17:40:05Z"
+        response = {"source": "market_best_bid_offer", "market_slug": "player-points", "state": "MARKET_STATE_OPEN",
+                    "status": "two_sided", "quoted_at": observed, "bid": .30, "ask": .36,
+                    "bid_shares": 4, "ask_shares": .25}
+
+        class Markets:
+            def __init__(self):
+                self.requested = []
+
+            def fetch_bbo(self, slug, *, timeout):
+                self.requested.append((slug, timeout))
+                return response
+
+        with TemporaryDirectory() as state:
+            markets = Markets()
+            stage = Pipeline(Path(state), sports=object(), markets=markets, clock=lambda: instant(observed))
+            saved = self.frozen(self.market(long=False, minimum=1))
+            game = {**saved["game"], "status": "upcoming", "start": self.start,
+                    "projection": {"home_win": .53, "away_win": .47}}
+            stage.journal.save_candidate(game, game, instant(saved["captured_at"]))
+            stage._capture_paper_depth([game])
+            stage._capture_paper_depth([game])
+            self.assertEqual(markets.requested, [("player-points", 1.0)])
+            frozen = stage.journal.freeze(game, instant(self.cutoff))
+            row, = paper_rows(frozen, self.outcome(1, key="no"), None)
+            self.assertEqual(row["size_status"], "verified")
+            self.assertEqual(row["price"], Decimal("0.7"))
+            self.assertEqual(frozen["game"], game)
+
+            stage.journal.save_candidate(game, {**game, "other": "replacement"}, instant(observed))
+            self.assertEqual(stage.journal.freeze(game, instant(self.cutoff)), frozen)
+
+    def test_mismatched_candidate_or_depth_evidence_stays_quote_only(self):
+        frozen = self.frozen(self.market(minimum=1))
+        evidence = {"side": "yes", "long": True, "market_slug": "player-points", "ask": .35, "long_price": .35,
+                    "shares": 8, "event_quoted_at": self.quoted_at, "observed_at": "2026-12-05T17:40:05Z",
+                    "state": "MARKET_STATE_OPEN", "source": "market_best_bid_offer"}
+        supplement = {"captured_at": frozen["captured_at"], "scheduled_start": self.start,
+                      "quotes": {"prop": evidence}}
+        row, = paper_rows({**frozen, "paper_depth": supplement}, self.outcome(1), None)
+        self.assertEqual(row["size_status"], "verified")
+        old_capture = {**supplement, "captured_at": "2026-12-05T17:39:59Z"}
+        row, = paper_rows({**frozen, "paper_depth": old_capture}, self.outcome(1), None)
+        self.assertEqual(row["size_status"], "quote_only")
+        for change in ({"ask": .36}, {"long_price": .36}, {"event_quoted_at": frozen["captured_at"]},
+                       {"market_slug": None}, {"state": None}, {"side": "no"},
+                       {"observed_at": "2026-12-05T17:39:59Z"}, {"observed_at": "2026-12-05T17:41:31Z"},
+                       {"observed_at": self.cutoff}):
+            with self.subTest(change=change):
+                invalid = {**supplement, "quotes": {"prop": {**evidence, **change}}}
+                row, = paper_rows({**frozen, "paper_depth": invalid}, self.outcome(1), None)
+                self.assertEqual(row["size_status"], "quote_only")
 
     def test_report_totals_profit_over_cost_and_counts_distinct_games(self):
         first, = paper_rows(self.frozen(self.market()), self.outcome(1), None)

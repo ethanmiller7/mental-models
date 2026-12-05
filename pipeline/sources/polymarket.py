@@ -85,7 +85,7 @@ def _number(value):
         return None
     try:
         result = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return result if math.isfinite(result) else None
 
@@ -381,6 +381,7 @@ def _market(raw, game, family, category, observed_at):
         "line": line, "label": label, "title": raw.get("title"), "question": raw.get("question"),
         "sides": sides, "rules": rules, "provider_line": _number(raw.get("line")),
         "quote": quotes, "quoted_at": observed_at, "quote_source": "event_best_bid_offer",
+        "minimum_trade_qty": _number(raw.get("minimumTradeQty")),
         "open_interest": _number(raw.get("openInterest")), "volume": _number(raw.get("volume")),
         "includes_overtime": bool(re.search(r"overtime (?:is )?included", rules, re.I)),
         "regulation_only": bool(re.search(r"overtime (?:is )?(?:excluded|not included)|regulation (?:time )?only", rules, re.I)),
@@ -577,9 +578,10 @@ class Polymarket:
             market["event_id"] = str(event["id"])
         return chosen
 
-    def fetch_bbo(self, slug):
+    def fetch_bbo(self, slug, *, timeout=None):
         """Return signed long-side BBO and a UTC observation time."""
-        payload = self.client.get_json(_market_path(slug, "bbo"))
+        options = {"timeout": timeout, "retry": False} if timeout is not None else {}
+        payload = self.client.get_json(_market_path(slug, "bbo"), **options)
         data = payload.get("marketData") if isinstance(payload, dict) else None
         if not isinstance(data, dict) or data.get("marketSlug", str(slug)) != str(slug):
             raise ValueError(f"Missing or mismatched Polymarket US quote for {slug}")
@@ -588,7 +590,7 @@ class Polymarket:
         if str(state or "").upper() in NOT_A_PREGAME_PRICE:
             quotes.update(midpoint=None, status="unavailable")
         return {
-            **quotes, "quoted_at": _observed_at(), "state": state,
+            **quotes, "quoted_at": _observed_at(), "state": state, "market_slug": data.get("marketSlug"),
             "bid_depth": _number(data.get("bidDepth")), "ask_depth": _number(data.get("askDepth")),
             "bid_shares": _number(data.get("bidShares")), "ask_shares": _number(data.get("askShares")),
             "source": "market_best_bid_offer",

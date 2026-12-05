@@ -36,7 +36,7 @@ The slate shows games for the current Central Time date. Results includes the fr
 - Coverage varies by sport, game, and market. Incomplete official settlement evidence can leave a grade pending until the source appears.
 - Broadcast Nuggets queries historical evidence separately from the modeling inputs.
 - Forecast input tests compare recent pace and verified availability with the live forecast and the same-time Polymarket quote. The first 50 paired settled games by sport and market form the initial evaluation cohort.
-- Paper execution grades one contract per qualified side at the frozen buy price, with documented app/web fees. It distinguishes quote-only estimates from quotes with verified size.
+- Paper execution grades one contract per qualified side at the frozen buy price, with documented app/web fees. A limited pregame order book check can verify size when the exact price matches before the cutoff. Older records and quotes without a matching size check appear as quote-only estimates.
 
 The models refresh their team and player inputs as verified results arrive. Each weekly calibration audit uses at least 50 earlier settled games and a fresh set of 20 later games per sport and market family. An update has to improve Brier score by more than the paired game-level uncertainty margin and improve log loss against both the frozen forecasts and the Polymarket midpoint. Passing coefficients apply to future forecasts. The audit keeps a record of which games it has already evaluated.
 

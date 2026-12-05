@@ -23,7 +23,7 @@ export function paperScorecard(data) {
   const overall = data?.overall;
   return `<section class="panel" aria-labelledby="paper-execution-title">
     <div class="section-title"><h2 id="paper-execution-title">Paper results at the buy price</h2></div>
-    <p class="inline-note result-record-note">One contract per qualified pregame pick at the frozen Polymarket US buy price plus the standard app/web Tier 1 trading fee, before rebates. Quote-only estimates have unverified size.</p>
+    <p class="inline-note result-record-note">Simulates buying one contract per qualified pregame pick at the recorded Polymarket US buy price, plus the standard app/web Tier 1 fee before rebates. Verified size means the pregame order book showed at least one contract available at that price.</p>
     ${overall?.selected ? `<div class="scroll-table"><table>
       <thead><tr><th scope="col">Market</th><th scope="col">Return with size verified</th><th scope="col">Quote-only return</th><th scope="col">Closing midpoint minus buy cost</th></tr></thead>
       <tbody><tr><th scope="row">All markets</th><td>${sample(overall.verified)}</td><td>${sample(overall.quote_only)}</td><td>${closingPrice(overall.closing)}</td></tr>
