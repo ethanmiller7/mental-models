@@ -8,6 +8,7 @@ from pipeline.ledger.journal import Journal
 from pipeline.ledger.metrics import qualified_play_side
 from pipeline.ledger.observations import book_observation, news_observation
 from pipeline.ledger.paper import qualify_after_cost
+from pipeline.ledger.prop_calibration import PROP_VERSIONS
 from pipeline.publish import publish
 
 
@@ -127,6 +128,43 @@ class ResultsRecordTests(unittest.TestCase):
         archive = read_json(self.site / index["archives"]["NBA"][0]["path"])
         self.assertEqual(archive["games"][0]["rows"][0]["edge"], .08)
         self.assertEqual(frozen_file.read_bytes(), before)
+
+    def test_research_estimates_publish_by_side_and_version_without_live_badges(self):
+        def market(id_, status, version, estimates):
+            return {**self.prop, "id": id_, "prop_status": status, "sides": [
+                {**side, "forecasts": {"prop_version": version, "prop_estimate": probability}}
+                for side, probability in zip(self.prop["sides"], estimates, strict=True)
+            ]}
+
+        current = PROP_VERSIONS["NBA"]
+        game = self.freeze_game("research", .60, {"home": 105, "away": 101}, markets=(
+            market("pending", "calibration_pending", current, (.37, .63)),
+            market("quote", "quote_unavailable", current, (0, 1)),
+            market("tail", "large_edge_unverified", current, (.82, .18)),
+            market("stale", "calibration_pending", PROP_VERSIONS["NFL"], (.35, .65)),
+            market("invalid", "calibration_pending", current, (1.01, True)),
+            market("calibrated", "calibrated", current, (.70, .30)),
+            market("legacy", None, current, (.37, .63)),
+        ))
+        frozen_path = self.journal.path("frozen", game)
+        before = frozen_path.read_bytes()
+        write_json(self.state / "working" / "slate.json", {"games": [game]})
+
+        publish(self.state, self.site)
+
+        live, = read_json(self.site / "data/slate.json")["games"]
+        sides = {entry["id"]: entry["sides"] for entry in live["markets"]}
+        for id_, pair in {"pending": [.37, .63], "quote": [0, 1], "tail": [.82, .18]}.items():
+            self.assertEqual([side["research_probability"] for side in sides[id_]], pair)
+            self.assertEqual([side["face"] for side in sides[id_]], [.52, .48])
+            self.assertTrue(all(not {"model", "edge", "tier", "execution"} & side.keys() for side in sides[id_]))
+        for id_ in ("stale", "invalid", "legacy", "calibrated"):
+            self.assertTrue(all("research_probability" not in side for side in sides[id_]))
+        self.assertEqual(sides["calibrated"][0]["model"], .60)
+        index = read_json(self.site / "data/results.json")
+        archive = read_json(self.site / index["archives"]["NBA"][0]["path"])
+        self.assertTrue(all("research_probability" not in row for row in archive["games"][0]["rows"]))
+        self.assertEqual(frozen_path.read_bytes(), before)
 
     def test_before_the_news_publishes_real_comparisons_on_college_game_lines(self):
         game = {"id": "news", "sport": "CBB", "status": "upcoming", "start": stamp(self.start),

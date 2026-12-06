@@ -98,8 +98,9 @@ const gameTabs = (hasProps) => [
 const quoteHeadings = `<th scope="col">Model %</th><th scope="col">Polymarket %</th>
   <th scope="col" title="Model % minus Polymarket midpoint, before fees">Edge</th>`;
 
-function quoteCells(side) {
-  return `<td>${pct(side.model)}</td><td>${pct(side.face)}</td>
+function quoteCells(side, showResearch = false) {
+  const research = showResearch && !finite(side.model) && finite(side.research_probability);
+  return `<td>${pct(research ? side.research_probability : side.model)}${research ? '<small class="prop-model-label">Research</small>' : ""}</td><td>${pct(side.face)}</td>
     <td class="choice-edge ${edgeClass(side.edge)}">${edgeLabel(side.edge)}</td>`;
 }
 
@@ -249,7 +250,7 @@ function propChoiceTable(lines) {
       return `<tr class="prop-data-row"><th scope="row" class="prop-player">
         <button class="prop-row-toggle" type="button" aria-expanded="false" aria-controls="${id}">${title}</button>
         ${playable ? badge(side.tier, side.edge) : `<span class="prop-pass">${propPassReason(market, side)}</span>`}
-      </th>${quoteCells(side)}</tr>
+      </th>${quoteCells(side, true)}</tr>
       <tr class="prop-expansion" id="${id}" hidden><td colspan="4">
         ${propHistoryHTML(market, side)}
         ${marketPricing(market, [side])}
@@ -290,8 +291,8 @@ function propsTab(markets, sport) {
     </section>`;
   }).join("");
   if (!sections) return empty("Player props unavailable", "Polymarket US has no verified player props for this matchup yet.");
-  const testing = markets.some((market) => market.prop_status === "calibration_pending");
-  return `${testing ? '<p class="inline-note">Calibration pending props show Polymarket prices while model estimates are tested on settled games.</p>' : ""}${sections}`;
+  const research = markets.some((market) => market.sides?.some((side) => finite(side.research_probability)));
+  return `${research ? '<p class="inline-note">Research percentages are model estimates awaiting validation on settled games. Edges appear for validated forecasts.</p>' : ""}${sections}`;
 }
 
 function sourceLink(source, label = "Source") {
