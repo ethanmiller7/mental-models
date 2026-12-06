@@ -18,6 +18,7 @@ from pipeline.models.nfl_starter_shadow import VERSION as NFL_STARTER_SHADOW_VER
 from pipeline.models.postgame_rarity import postgame_rarity
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
+from pipeline.publish.prop_records import prop_records
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
 SCHEMA = 1
@@ -103,6 +104,10 @@ def _key(record):
 def _week(value):
     year, week, _ = date.fromisoformat(value).isocalendar()
     return f"{year}-W{week:02}"
+
+
+def _archive_path(sport, week):
+    return f"data/results/{sport.lower()}/{week}.json"
 
 
 def _score_pair(score):
@@ -197,6 +202,7 @@ def _mark_prop_skips(frozen, rows):
 
 def _archive(journal, frozen_records, observations, actual_starts):
     rows = []
+    frozen_rows = []
     execution_rows = []
     after_cost_rows = []
     disagreement_rows = []
@@ -251,7 +257,10 @@ def _archive(journal, frozen_records, observations, actual_starts):
                  "rows": [_fields(row, ROW_FIELDS) for row in game_rows]}
         if rarity := postgame_rarity(frozen, grades):
             entry["postgame_rarity"] = rarity
-        archives[sport][_week(frozen["date"])].append(entry)
+        week = _week(frozen["date"])
+        archives[sport][week].append(entry)
+        if frozen["status"] == "FROZEN":
+            frozen_rows.append((_archive_path(sport, week), game_rows))
 
     metrics = health(rows, forecasts)
     for sport, audit in health([], independent).items():
@@ -266,6 +275,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
         binary_only=True,
     )
     return archives, {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics,
+                      "prop_records": prop_records(frozen_rows),
                       "game_line_tracks": line_tracks, "disagreements": disagreement_scorecard(disagreement_rows),
                       "shadow": shadow_scorecard(shadow_entries), "shadow_experiments": shadow_experiments(shadow_entries),
                       "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
@@ -321,7 +331,7 @@ def _feed_files(state):
     index["archives"] = {sport: [] for sport in SPORTS}
     for sport in SPORTS:
         for week, archive_games in sorted(archives[sport].items(), reverse=True):
-            path = f"data/results/{sport.lower()}/{week}.json"
+            path = _archive_path(sport, week)
             bundle = {"schema": SCHEMA, "sport": sport, "games": archive_games}
             yield path, bundle
             index["archives"][sport].append({"path": path, "version": digest(bundle),

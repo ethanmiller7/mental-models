@@ -44,6 +44,17 @@ const choices = () => slate?.games?.filter((game) => game.sport === route.sport)
 const selectedGame = () => route.view === "game" ? choices().find((game) => String(game.id) === route.id) : null;
 const manifests = (sport) => index?.archives?.[sport] ?? [];
 
+function filteredManifests(sport, {mode, category, tier}) {
+  const files = manifests(sport);
+  if (mode !== "props" || (!category && !tier)) return files;
+  const records = index?.prop_records?.[sport];
+  const group = category ? records?.stats?.find(({family}) => family === category) : records;
+  const paths = tier ? group?.archive_paths_by_tier?.[tier] : group?.archive_paths;
+  if (!Array.isArray(paths)) return files;
+  const matching = new Set(paths);
+  return files.filter(({path}) => matching.has(path));
+}
+
 function setStatus(now) {
   const checked = slate?.generated_at;
   if (slateFailed) {
@@ -157,6 +168,8 @@ function renderResults(now) {
   }
   const files = manifests(route.sport);
   const loaded = files.filter((file) => state.chunks.get(file.path)?.version === file.version);
+  const filtered = filteredManifests(route.sport, state.filters);
+  const loadedPaths = new Set(loaded.map(({path}) => path));
   const archiveRows = loaded.flatMap((file) => state.chunks.get(file.path).rows)
     .filter((row) => hasStarted({start: row.start, status: row.status}, now));
   const seen = new Set(archiveRows.map((row) => String(row.game_id)));
@@ -165,8 +178,9 @@ function renderResults(now) {
   const rows = [...archiveRows, ...pending].sort((a, b) => Date.parse(b.start) - Date.parse(a.start))
     .map((row) => linkedGames.has(String(row.game_id)) ? {...row, visuals_link: true} : row);
   updateResults(view, rows, index, route.sport, state.filters, {
-    loading: Boolean(indexRequest || state.pending.size),
-    remaining: files.length - loaded.length,
+    rows: archiveRows,
+    loading: Boolean(indexRequest || filtered.some(({path}) => state.pending.has(path))),
+    remaining: filtered.filter(({path}) => !loadedPaths.has(path)).length,
     error: indexFailed || state.error,
   });
 }
@@ -294,7 +308,7 @@ async function loadChunks(sport, retries = false) {
   if (retries) state.error = false;
   if (state.error) return;
   const targetCount = state.filters.search.trim() ? Infinity : state.required;
-  const files = manifests(sport).slice(0, targetCount);
+  const files = filteredManifests(sport, state.filters).slice(0, targetCount);
   const awaiting = files.filter((file) => !state.pending.has(file.path) && state.chunks.get(file.path)?.version !== file.version);
 
   async function load(file) {
@@ -365,6 +379,8 @@ function changeFilter(event) {
     clearTimeout(searchTimer);
     const sport = route.sport;
     searchTimer = setTimeout(() => void loadResults(sport), 300);
+  } else if (data.filters.mode === "props" && ["category", "tier"].includes(event.target.name)) {
+    void loadResults(route.sport);
   }
 }
 
@@ -386,8 +402,23 @@ view.addEventListener("click", (event) => {
   if ((mode === "lines" || mode === "props") && mode !== state.filters.mode) {
     if (mode === "props" && !chosenSport().props) return;
     Object.assign(state.filters, {mode, category: "", scope: "tracked", page: 1});
+    if (mode === "lines" && state.filters.tier === "UNRATED") state.filters.tier = "";
     renderResults(Date.now());
     view.querySelector(`[data-results-mode="${mode}"]`)?.focus({preventScroll: true});
+    void loadResults(route.sport);
+  } else if (state.filters.mode === "props" && Object.hasOwn(button.dataset, "propTier")) {
+    const tier = button.dataset.propTier;
+    Object.assign(state.filters, {tier, page: 1});
+    renderResults(Date.now());
+    view.querySelector(`[data-prop-tier="${CSS.escape(tier)}"]`)?.focus({preventScroll: true});
+    void loadResults(route.sport);
+  } else if (state.filters.mode === "props" && button.dataset.propStat) {
+    const family = button.dataset.propStat;
+    const category = state.filters.category === family ? "" : family;
+    Object.assign(state.filters, {category, page: 1});
+    renderResults(Date.now());
+    view.querySelector("#prop-ledger-title")?.focus();
+    void loadResults(route.sport);
   } else if (button.dataset.trackFamily) {
     const market = view.querySelector('#ledger-filters select[name="category"]');
     if (market) {

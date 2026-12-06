@@ -12,6 +12,7 @@ const lineNames = {winner: "Moneyline", spread: "Spread", total: "Total"};
 const lineOrder = {winner: 0, spread: 1, total: 2};
 const propNames = {touchdowns_scored: "Anytime Touchdowns", first_td: "First Touchdown", team_first_td: "First Touchdown by Team",
   pass_attempts: "Passing Attempts", pass_completions: "Passing Completions", double_double: "Double-Double", triple_double: "Triple-Double"};
+const propTiers = [...TIERS, "UNRATED"];
 const gradeCounts = Object.fromEntries([["WIN", "wins"], ["LOSS", "losses"], ["PUSH", "pushes"],
   ["VOID", "voids"], ["SPLIT", "splits"], ["PENDING", "pending"]]);
 const skipOutcomes = new Map([
@@ -30,6 +31,11 @@ function categoryOf(row) {
 
 function tierOf(row) {
   return normalizedTier(row.tier);
+}
+
+function propTierOf(row) {
+  const tier = tierOf(row).trim();
+  return TIERS.includes(tier) ? tier : "UNRATED";
 }
 
 function matchup(row, showVisuals) {
@@ -141,18 +147,69 @@ function preferredProps(rows) {
   return [...markets.values()].filter(({tied}) => !tied).map(({row}) => row);
 }
 
-function propRecords(rows) {
-  const stats = new Map();
-  for (const row of rows) {
-    const key = propFamily(row);
-    if (!stats.has(key)) stats.set(key, {good_skips: 0, would_have_hit: 0});
-    const result = stats.get(key);
+function propRecords(rows, selections) {
+  const families = new Set(rows.filter((row) => categoryOf(row) === "Player Props").map(propFamily));
+  const stats = new Map([...families].map((family) => [family, {family, total: {}, by_tier: {}}]));
+  const total = {};
+  const byTier = {};
+  for (const row of selections) {
+    const tier = propTierOf(row);
+    const stat = stats.get(propFamily(row));
     const grade = gradeCounts[outcomeGrade(row.grade)];
-    if (grade) result[grade] = counted(result[grade]) + 1;
     const skip = skipOutcomes.get(row.skip_outcome);
-    if (skip) result[skip.count] += 1;
+    for (const result of [total, (byTier[tier] ??= {}), stat.total, (stat.by_tier[tier] ??= {})]) {
+      if (grade) result[grade] = counted(result[grade]) + 1;
+      if (skip) result[skip.count] = counted(result[skip.count]) + 1;
+    }
   }
-  return [...stats].sort(([a], [b]) => propLabel(a).localeCompare(propLabel(b)));
+  return {tiers: propTiers, stats: [...stats.values()], total, by_tier: byTier};
+}
+
+function propRecord(recordGroup, tier) {
+  return (tier ? recordGroup.by_tier?.[tier] : recordGroup.total) ?? {};
+}
+
+function winsLosses(result) {
+  return `${counted(result.wins).toLocaleString()}–${counted(result.losses).toLocaleString()}`;
+}
+
+function propOutcomes(result) {
+  const counts = [[result.pushes, "Push"], [result.splits, "Split"], [result.voids, "Void"]];
+  if (result.good_skips > 0) counts.push([result.good_skips, result.good_skips === 1 ? "Good skip" : "Good skips"]);
+  if (result.would_have_hit > 0) counts.push([result.would_have_hit, "Would have hit"]);
+  return counts.map(([value, label]) => `<span><b>${counted(value).toLocaleString()}</b> ${label}</span>`).join("");
+}
+
+function propBreakdown(records, stats, filters, archived, loading) {
+  const {tier, category} = filters;
+  const total = propRecord(records, tier);
+  const props = Object.values(gradeCounts).reduce((count, key) => count + counted(total[key]), 0);
+  const metrics = recordKpis([
+    [winsLosses(total), "Win–Loss"], [pct(winRate(total)), "Win rate"], [props.toLocaleString(), "Archived props"],
+  ]);
+  const tiers = [["", "All tiers"], ...records.tiers.map((name) => [name, name])];
+  const rows = stats.map(({family, ...counts}) => {
+    const result = propRecord(counts, tier);
+    const pending = counted(result.pending).toLocaleString();
+    return `<tr><th scope="row"><button type="button" class="prop-breakdown-stat" data-prop-stat="${safe(family)}"
+      aria-pressed="${category === family}" aria-controls="ledger-entries">${safe(propLabel(family))}</button></th>
+      <td>${winsLosses(result)}</td><td>${pct(winRate(result))}</td>
+      <td class="prop-breakdown-outcomes">${propOutcomes(result)}<span class="prop-breakdown-mobile-pending"><b>${pending}</b> Pending</span></td>
+      <td class="prop-breakdown-pending">${pending}</td></tr>`;
+  }).join("");
+  return `<header class="prop-breakdown-header"><h3 id="prop-breakdown-title">Prop breakdown</h3>
+    <p class="inline-note prop-breakdown-note">${archived ? "All archived prop results" : "Loaded archive results only"}. Win rate uses wins and losses.</p>
+  </header>
+  <div class="prop-breakdown-tiers" role="group" aria-label="Prop record tier">
+    ${tiers.map(([value, label]) => `<button type="button" class="prop-breakdown-tier" data-prop-tier="${safe(value)}"
+      aria-pressed="${tier === value}">${safe(label)}</button>`).join("")}
+  </div>
+  <div class="prop-breakdown-overview">${metrics}</div>
+  ${rows ? `<div class="prop-breakdown-table-wrap scroll-table"><table class="prop-breakdown-table" aria-labelledby="prop-breakdown-title">
+    <thead><tr><th scope="col">Stat</th><th scope="col">W–L</th><th scope="col">Win %</th>
+      <th scope="col">Other outcomes</th><th scope="col" class="prop-breakdown-pending">Pending</th></tr></thead><tbody>${rows}</tbody></table></div>
+    <p class="inline-note prop-breakdown-table-note">Select a stat to view its individual props.</p>`
+    : `<p class="inline-note prop-breakdown-empty">${loading ? "Loading prop results…" : "No archived prop results yet."}</p>`}`;
 }
 
 function summaryHtml(index, sport) {
@@ -223,12 +280,13 @@ function filterRows(rows, filters) {
     if (selectedFamily && family !== selectedFamily) return false;
     if (!props && filters.scope === "tracked" && category && !row.line_track && row.record_kind !== "winner"
         && !(row.id && outcomeGrade(row.grade) === "PENDING" && lineNames[family] && row.model > .5)) return false;
-    if (filters.tier && tierOf(row) !== filters.tier) return false;
+    const tier = props ? propTierOf(row) : tierOf(row);
+    if (filters.tier && tier !== filters.tier) return false;
     if (filters.grade && outcomeGrade(row.grade) !== filters.grade) return false;
     if (!needle) return true;
     return [row.date, dateStamp(row.date ?? row.start), row.away?.name ?? row.away, row.away?.abbr,
       row.home?.name ?? row.home, row.home?.abbr, row.matchup, row.contract, row.player?.name ?? row.player,
-      row.market, props ? propLabel(family) : lineNames[family], row.tier, row.grade, skipOutcomes.get(row.skip_outcome)?.label]
+      row.market, props ? propLabel(family) : lineNames[family], row.tier, props ? tier : null, row.grade, skipOutcomes.get(row.skip_outcome)?.label]
       .some((field) => String(field ?? "").toLowerCase().includes(needle));
   });
 }
@@ -256,7 +314,8 @@ function entryHtml(row, props) {
     : props && scoreResult ? DASH : actualValue(hasFinalTotal ? row.actual.total : row.actual);
   const actualLabel = hasFinalTotal ? "Final total" : !props && scoreResult ? "Final (away–home)" : "Actual";
   const hasProbabilities = [row.model, row.face, row.edge].some(finite);
-  const tier = badge(row.tier, row.edge);
+  const tierName = props ? propTierOf(row) : row.tier;
+  const tier = props && tierName === "UNRATED" ? '<span class="badge">UNRATED</span>' : badge(tierName, row.edge);
   const officialSelection = row.line_track || row.record_kind === "winner" ? "Tracked forecast"
     : row.record_kind === "play" ? "Recorded pick" : "";
   const skip = skipOutcomes.get(row.skip_outcome);
@@ -449,14 +508,14 @@ export function resultsShell(index, sport, filters, hasProps) {
       <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">${props ? "Player prop results" : "Game line results"}</h2></div>
       <p class="inline-note results-skip-note">For Pass and Caution forecasts above 50%, a loss earns a Good skip and a win shows as Would have hit.</p>
       ${props ? `<p class="inline-note result-record-note">Tracks the side with the higher pregame Model % for each prop.</p>
-        <details class="results-prop-records" data-results-drawer="prop-records"><summary>Record by stat</summary>
-        <p class="inline-note">Records cover the games loaded below.</p><div id="prop-record-entries"></div></details>`
+        <section class="prop-breakdown" id="prop-record-entries" aria-labelledby="prop-breakdown-title"></section>
+        <h3 id="prop-ledger-title" tabindex="-1">Individual props</h3>`
         : `<div class="results-records">${gameLineRecords(index, sport)}</div>`}
       <form class="filters results-filters" id="ledger-filters" role="search">
         <label class="field search">Search<input type="search" name="search" value="${safe(filters.search)}" placeholder="${props ? "Player, team, or line" : "Team, date, or line"}"></label>
         ${filterSelect("category", props ? "Stat" : "Market", props ? "All stats" : "All game lines", props ? [] : gameLineTracks, filters.category)}
         ${props ? "" : filterSelect("scope", "Show", "All contract sides", [["tracked", "Tracked forecasts"]], filters.scope)}
-        ${filterSelect("tier", "Tier", "All tiers", TIERS, filters.tier)}
+        ${filterSelect("tier", "Tier", "All tiers", props ? index?.prop_records?.[sport]?.tiers ?? propTiers : TIERS, filters.tier)}
         ${filterSelect("grade", "Grade", "All grades", GRADES, filters.grade)}
       </form>
       <div id="ledger-entries" aria-live="polite"></div>
@@ -478,20 +537,27 @@ export function updateResults(root, rows, index, sport, filters, archive) {
   const resultRows = filters.mode === "props" ? preferredProps(rows) : rows;
   const records = root.querySelector("#prop-record-entries");
   if (records) {
-    const stats = propRecords(resultRows);
-    const rendered = stats.length ? `<div class="results-record-grid">${stats.map(([key, result]) => recordCard(key, propLabel(key), result)).join("")}</div>`
-      : `<p class="inline-note">${archive.loading ? "Loading prop results…" : "No saved prop results yet."}</p>`;
+    const archived = index?.prop_records?.[sport];
+    const breakdown = archived ?? propRecords(archive.rows ?? rows, archive.rows ? preferredProps(archive.rows) : resultRows);
+    const stats = [...breakdown.stats].sort((a, b) => propLabel(a.family).localeCompare(propLabel(b.family)));
+    const rendered = propBreakdown(breakdown, stats, filters, Boolean(archived), archive.loading);
     if (records.dataset.signature !== rendered) {
+      const focus = records.contains(document.activeElement) ? document.activeElement?.dataset : null;
       records.innerHTML = rendered;
       records.dataset.signature = rendered;
+      if (focus) {
+        const key = focus.propTier !== undefined ? "propTier" : "propStat";
+        [...records.querySelectorAll("button")].find((button) => button.dataset[key] === focus[key])?.focus({preventScroll: true});
+      }
     }
     const statFilter = root.querySelector('#ledger-filters select[name="category"]');
-    const options = `<option value="">All stats</option>${stats.map(([key]) => `<option value="${safe(key)}">${safe(propLabel(key))}</option>`).join("")}`;
+    const options = `<option value="">All stats</option>${stats.map(({family}) => `<option value="${safe(family)}">${safe(propLabel(family))}</option>`).join("")}`;
     if (statFilter.dataset.signature !== options) {
       statFilter.innerHTML = options;
       statFilter.dataset.signature = options;
-      statFilter.value = stats.some(([key]) => key === filters.category) ? filters.category : "";
     }
+    statFilter.value = filters.category;
+    root.querySelector('#ledger-filters select[name="tier"]').value = filters.tier;
   }
   const table = root.querySelector("#ledger-entries");
   if (table) {
