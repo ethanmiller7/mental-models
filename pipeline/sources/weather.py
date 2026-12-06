@@ -1,6 +1,7 @@
-"""Venue-level National Weather Service forecasts for outdoor football."""
+"""Venue roof reports and National Weather Service forecasts for football."""
 
 from functools import lru_cache
+import json
 from pathlib import Path
 import re
 from urllib.parse import urlsplit
@@ -9,9 +10,11 @@ from pipeline.common import SourceError, instant, now, read_json, stamp, write_j
 
 NWS = "https://api.weather.gov"
 GEOCODER = "https://geocoding-api.open-meteo.com/v1/search"
+MERCEDES_BENZ_STADIUM = "Mercedes-Benz Stadium"
+FALCONS_GAMEDAY = "https://www.mercedesbenzstadium.com/falcons-gameday/"
 RETRACTABLE = {
     "allegiant stadium", "at&t stadium", "caesars superdome", "lucas oil stadium",
-    "mercedes-benz stadium", "nrg stadium", "state farm stadium",
+    MERCEDES_BENZ_STADIUM.lower(), "nrg stadium", "state farm stadium",
 }
 FIXED_INDOOR = {
     "allegiant stadium", "caesars superdome", "ford field", "u.s. bank stadium",
@@ -53,6 +56,29 @@ def _roof(venue):
     return "Unknown"
 
 
+def _falcons_event_roof(html, game):
+    roof = re.search(
+        r'<div class="events_feature_details_label">\s*Roof Status\s*</div>\s*'
+        r'<div class="events_feature_details_dt">\s*(Open|Closed)\s*</div>',
+        html, flags=re.I,
+    )
+    if not roof:
+        return None
+    kickoff = instant(game["start"])
+    for block in re.findall(r'<script type="application/ld\+json">(.*?)</script>', html, re.S):
+        try:
+            event = json.loads(block)
+            if (event.get("@type") == "SportsEvent"
+                and event["location"]["name"].casefold() == MERCEDES_BENZ_STADIUM.casefold()
+                and event["homeTeam"]["name"].casefold() == game["home"]["name"].casefold()
+                and event["awayTeam"]["name"].casefold() == game["away"]["name"].casefold()
+                and instant(event["startDate"]) == kickoff):
+                return roof.group(1).title()
+        except (AttributeError, KeyError, TypeError, ValueError):
+            continue
+    return None
+
+
 def _valid_interval(value, kickoff):
     start, _, duration = str(value).partition("/")
     match = re.fullmatch(r"P(?:(\d+)D)?(?:T(?:(\d+)H)?(?:(\d+)M)?)?", duration)
@@ -67,6 +93,23 @@ class Weather:
     def __init__(self, client, cache_dir, config):
         self.client = client
         self.cache_dir = Path(cache_dir) / "weather"
+
+    def _published_roof(self, game, venue):
+        if (game["sport"] != "NFL"
+            or venue.get("name") != MERCEDES_BENZ_STADIUM
+            or (game.get("home") or {}).get("abbr") != "ATL"
+            or not 0 <= (instant(game["start"]) - now()).total_seconds() <= 3 * 3600):
+            return None, None
+        opponent = str((game.get("away") or {}).get("name") or "")
+        slug = re.sub(r"[^a-z0-9]+", "-", opponent.lower()).strip("-")
+        if not slug:
+            return None, None
+        url = FALCONS_GAMEDAY + slug
+        try:
+            roof = _falcons_event_roof(self.client.get_text(url, timeout=5, retry=False), game)
+        except (SourceError, OSError, ValueError):
+            return None, None
+        return roof, url if roof else None
 
     @lru_cache(maxsize=128)
     def _coordinates(self, city, state):
@@ -115,8 +158,14 @@ class Weather:
             return {}
         venue = game.get("venue") or {}
         roof = _roof(venue)
+        roof_source = None
+        if roof == "Unknown":
+            published_roof, roof_source = self._published_roof(game, venue)
+            roof = published_roof or roof
         weather = {"roof": roof, "outdoor": roof in {"Outdoor", "Open"},
-                   "source": game.get("source"), "observed_at": stamp(now())}
+                   "source": roof_source or game.get("source"), "observed_at": stamp(now())}
+        if roof_source:
+            weather["roof_source"] = roof_source
         if roof == "Closed":
             weather["summary"] = "Indoor game"
             return weather
