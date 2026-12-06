@@ -126,6 +126,52 @@ class PropRecordsBreakdownTests(unittest.TestCase):
         self.assertEqual(nba["total"], counts(wins=1, voids=1, pending=1))
         self.assertEqual(nba["by_tier"]["UNRATED"], counts(pending=1))
 
+    def test_main_prop_record_filters_frozen_prices_and_scorer_markets_without_regrading(self):
+        def priced(identifier, family, price, model=.70, tier="CAUTION"):
+            prop = market(identifier, family, tier, model, 1 - model)
+            for side, face in zip(prop["sides"], (price, None if price is None else 1 - price)):
+                side["face"] = face
+                if face is not None:
+                    side["edge"] = side["model"] - face
+            return prop
+
+        self.freeze("nfl", "NFL", self.start, [
+            priced("near", "passing_yards", .899),
+            priced("exact", "receiving_yards", .90),
+            priced("short", "receptions", .97),
+            priced("anytime", "touchdowns_scored", .60),
+            priced("team-first", "team_first_td", .65),
+            priced("pass-td", "passing_tds", .62, tier="PLAY"),
+            priced("missing", "rushing_yards", None),
+            priced("zero", "fantasy_ppr", 0),
+        ], {"near": ("LOSS", "WIN"), "exact": ("WIN", "LOSS"), "short": ("LOSS", "WIN"),
+            "anytime": ("WIN", "LOSS"), "team-first": ("LOSS", "WIN"), "pass-td": ("WIN", "LOSS"),
+            "missing": ("WIN", "LOSS"), "zero": ("WIN", "LOSS")})
+        self.freeze("older", "NFL", self.start - timedelta(days=14),
+                    [priced("first", "first_td", .70)], {"first": ("WIN", "LOSS")})
+
+        publish(self.state, self.site)
+
+        index = read_json(self.site / "data/results.json")
+        nfl = index["prop_records"]["NFL"]
+        main = nfl["main"]
+        self.assertEqual((nfl["total"]["wins"], nfl["total"]["losses"]), (6, 3))
+        self.assertEqual((main["total"]["wins"], main["total"]["losses"]), (1, 1))
+        self.assertEqual(main["by_tier"]["CAUTION"], counts(losses=1, good_skips=1))
+        self.assertEqual(main["by_tier"]["PLAY"], counts(wins=1))
+        self.assertEqual(len(nfl["archive_paths"]), 2)
+        self.assertEqual(main["archive_paths"], nfl["archive_paths"][:1])
+        families = {stat["family"]: stat for stat in main["stats"]}
+        self.assertTrue({"first_td", "team_first_td", "touchdowns_scored"}.isdisjoint(families))
+        self.assertEqual(families["passing_tds"]["total"], counts(wins=1))
+        self.assertEqual(families["receiving_yards"]["total"], counts())
+        signals = index["result_signals"]["NFL"]["props"]
+        self.assertEqual(signals["negative_edge_favorite"]["main"]["total"], counts(losses=1, good_skips=1))
+        self.assertEqual(signals["positive_edge_underdog"]["main"]["total"], counts(wins=2, losses=1))
+        recent, older = [read_json(self.site / path)["games"][0]["rows"] for path in nfl["archive_paths"]]
+        self.assertEqual(len(recent), 16)
+        self.assertEqual([row["grade"] for row in older], ["WIN", "LOSS"])
+
 
 if __name__ == "__main__":
     unittest.main()

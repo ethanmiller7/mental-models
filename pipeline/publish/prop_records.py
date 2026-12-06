@@ -12,6 +12,8 @@ RESULT_TIERS = (*TIERS, "UNRATED")
 SKIP_KEYS = {"good_skip": "good_skips", "would_have_hit": "would_have_hit"}
 COUNT_KEYS = (*GRADE_KEYS.values(), "pending", *SKIP_KEYS.values())
 SIGNALS = ("caution", "negative_edge_favorite", "positive_edge_underdog")
+TOUCHDOWN_SCORER_FAMILIES = {"first_td", "team_first_td", "touchdowns_scored"}
+MAIN_PROP_PRICE_LIMIT = .90
 
 
 def _record():
@@ -24,6 +26,11 @@ def _record():
 
 def _group(families):
     return {**_record(), "stats": {family: _record() for family in families}}
+
+
+def _prop_group(families):
+    families = set(families)
+    return {**_group(families), "main": _group(families - TOUCHDOWN_SCORER_FAMILIES)}
 
 
 def _tier(row):
@@ -55,6 +62,17 @@ def _count_group(group, family, tier, row, archive_path):
     _count(group["stats"][family], tier, row, archive_path)
 
 
+def _count_prop_group(group, family, tier, row, archive_path):
+    _count_group(group, family, tier, row, archive_path)
+    price = row.get("face")
+    # Keep in step with inMainPropRecord in site/js/results.mjs.
+    if family not in TOUCHDOWN_SCORER_FAMILIES and type(price) in (int, float) and 0 < price < MAIN_PROP_PRICE_LIMIT:
+        main = group["main"]
+        if family not in main["stats"]:
+            main["stats"][family] = _record()
+        _count_group(main, family, tier, row, archive_path)
+
+
 def _publish_paths(record):
     paths = record["archive_paths_by_tier"]
     record["archive_paths"] = sorted(set().union(*paths.values()), reverse=True)
@@ -69,11 +87,13 @@ def _publish_group(group):
         _publish_paths(stat)
         stats.append({"family": family, **stat})
     group["stats"] = stats
+    if "main" in group:
+        group["main"] = _publish_group(group["main"])
     return group
 
 
 def prop_records(archived_rows):
-    records = {sport: _group(set(types.values())) for sport, types in PROP_TYPES.items()}
+    records = {sport: _prop_group(types.values()) for sport, types in PROP_TYPES.items()}
     markets = {}
     for archive_path, rows in archived_rows:
         for row in rows:
@@ -105,7 +125,7 @@ def prop_records(archived_rows):
     for row, family, archive_path, tied in markets.values():
         if tied:
             continue
-        _count_group(records[row["sport"]], family, _tier(row), row, archive_path)
+        _count_prop_group(records[row["sport"]], family, _tier(row), row, archive_path)
 
     return {sport: _publish_group(record) for sport, record in records.items()}
 
@@ -129,13 +149,14 @@ def game_line_and_signal_records(archived_rows, line_families):
     lines = {sport: _group(line_families) for sport in SPORTS}
     signals = {sport: {"lines": {signal: _group(line_families) for signal in SIGNALS}} for sport in SPORTS}
     for sport, types in PROP_TYPES.items():
-        signals[sport]["props"] = {signal: _group(set(types.values())) for signal in SIGNALS}
+        signals[sport]["props"] = {signal: _prop_group(types.values()) for signal in SIGNALS}
 
     for archive_path, rows in archived_rows:
         for row in rows:
             sport = row["sport"]
             family = _prop_family(row)
-            if family is not None:
+            is_prop = family is not None
+            if is_prop:
                 groups = signals[sport]["props"]
                 for group in groups.values():
                     if family not in group["stats"]:
@@ -149,7 +170,10 @@ def game_line_and_signal_records(archived_rows, line_families):
             if row.get("main_line") and row.get("line_track"):
                 _count_group(lines[sport], family, tier, row, archive_path)
             for signal in _signals(row, tier):
-                _count_group(groups[signal], family, tier, row, archive_path)
+                if is_prop:
+                    _count_prop_group(groups[signal], family, tier, row, archive_path)
+                else:
+                    _count_group(groups[signal], family, tier, row, archive_path)
 
     return {sport: _publish_group(record) for sport, record in lines.items()}, {
         sport: {mode: {signal: _publish_group(record) for signal, record in groups.items()}

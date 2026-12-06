@@ -13,6 +13,9 @@ const lineNames = {winner: "Moneyline", spread: "Spread", total: "Total"};
 const lineOrder = {winner: 0, spread: 1, total: 2};
 const propNames = {touchdowns_scored: "Anytime Touchdowns", first_td: "First Touchdown", team_first_td: "First Touchdown by Team",
   pass_attempts: "Passing Attempts", pass_completions: "Passing Completions", double_double: "Double-Double", triple_double: "Triple-Double"};
+const touchdownScorerFamilies = new Set(["first_td", "team_first_td", "touchdowns_scored"]);
+const mainPropPriceLimit = .90;
+const propScopes = [["main", "Main record"], ["all", "All props"]];
 const recordTiers = [...TIERS, "UNRATED"];
 const gradeCounts = Object.fromEntries([["WIN", "wins"], ["LOSS", "losses"], ["PUSH", "pushes"],
   ["VOID", "voids"], ["SPLIT", "splits"], ["PENDING", "pending"]]);
@@ -130,6 +133,16 @@ function propLabel(key) {
   return propNames[key] ?? marketName(key);
 }
 
+function inMainPropRecord(row) {
+  return !touchdownScorerFamilies.has(propFamily(row)) && finite(row.face) && row.face > 0 && row.face < mainPropPriceLimit;
+}
+
+export function selectedResultRecords(index, sport, {mode, signal, propScope}) {
+  const records = signal ? resultSignalRecords(index, sport, mode, signal)
+    : (mode === "props" ? index?.prop_records : index?.line_records)?.[sport];
+  return mode === "props" && propScope !== "all" ? records?.main : records;
+}
+
 function lineFamily(row) {
   const family = marketFamily(row);
   return family === "winner" ? "moneyline" : family;
@@ -166,12 +179,13 @@ function preferredProps(rows) {
   return [...markets.values()].filter(({tied}) => !tied).map(({row}) => row);
 }
 
-function loadedRecords(rows, props, signal) {
+function loadedRecords(rows, props, signal, mainProps) {
   const familyOf = props ? propFamily : lineFamily;
   const candidates = rows.filter((row) => categoryOf(row) === (props ? "Player Props" : "Game Lines"));
-  const families = props ? [...new Set(candidates.map(familyOf))] : gameLineTracks.map(([family]) => family);
-  const selections = signal ? candidates.filter((row) => matchesLedgerSignal(row, props, signal))
+  let selections = signal ? candidates.filter((row) => matchesLedgerSignal(row, props, signal))
     : props ? preferredProps(candidates) : candidates.filter(isTrackedLine);
+  if (mainProps) selections = selections.filter(inMainPropRecord);
+  const families = props ? [...new Set((mainProps ? selections : candidates).map(familyOf))] : gameLineTracks.map(([family]) => family);
   const stats = new Map(families.map((family) => [family, {family, total: {}, by_tier: {}}]));
   const total = {};
   const byTier = {};
@@ -216,7 +230,7 @@ function signalFilters(current) {
 }
 
 function resultsBreakdown(records, stats, filters, archived, loading) {
-  const {tier, category, signal = "", mode} = filters;
+  const {tier, category, signal = "", mode, propScope = "main"} = filters;
   const props = mode === "props";
   const label = props ? propLabel : lineLabel;
   const total = tierRecord(records, tier);
@@ -241,6 +255,13 @@ function resultsBreakdown(records, stats, filters, archived, loading) {
   return `<header class="prop-breakdown-header"><h3 id="prop-breakdown-title">${props ? "Prop breakdown" : "Game line breakdown"}</h3>
     <p class="inline-note prop-breakdown-note">${archived ? "Full archive" : "Loaded archive results only"}. ${note} Win rate uses wins and losses.</p>
   </header>
+  ${props ? `<div class="results-mode prop-record-scope" role="group" aria-label="Player prop record">
+    ${propScopes.map(([key, label]) => `<button type="button" data-prop-scope="${key}" aria-pressed="${propScope === key}"
+      aria-controls="ledger-entries">${label}</button>`).join("")}
+  </div>
+  <p class="inline-note prop-breakdown-note">${propScope === "all"
+    ? "Includes all pregame price levels and touchdown scorer props."
+    : `Uses a verified pregame Polymarket price below ${pct(mainPropPriceLimit)}. First and anytime touchdown scorer props appear in All props.`}</p>` : ""}
   ${signalFilters(signal)}
   <div class="prop-breakdown-tiers" role="group" aria-label="Result tier">
     ${tiers.map(([value, label]) => `<button type="button" class="prop-breakdown-tier" data-prop-tier="${safe(value)}"
@@ -583,6 +604,7 @@ export function updateResults(root, rows, index, sport, filters, archive) {
   bindCalibration(root, index?.health?.[sport], filters);
   const {mode, signal} = filters;
   const props = mode === "props";
+  const mainProps = props && filters.propScope !== "all";
   const archivedRows = archive.rows ?? rows;
   const lineRecords = index?.line_records?.[sport];
   let resultRows = rows;
@@ -594,10 +616,11 @@ export function updateResults(root, rows, index, sport, filters, archive) {
     const archivedGames = new Set(archivedRows.map((row) => row.game_id));
     resultRows = rows.filter((row) => row.line_track || !archivedGames.has(row.game_id) || !categoryOf(row));
   }
+  if (mainProps) resultRows = resultRows.filter(inMainPropRecord);
   const records = root.querySelector("#prop-record-entries");
   if (records) {
-    const archived = signal ? resultSignalRecords(index, sport, mode, signal) : props ? index?.prop_records?.[sport] : lineRecords;
-    const breakdown = archived ?? loadedRecords(archivedRows, props, signal);
+    const archived = selectedResultRecords(index, sport, filters);
+    const breakdown = archived ?? loadedRecords(archivedRows, props, signal, mainProps);
     const stats = props ? [...breakdown.stats].sort((a, b) => propLabel(a.family).localeCompare(propLabel(b.family))) : breakdown.stats;
     const rendered = resultsBreakdown(breakdown, stats, filters, Boolean(archived), archive.loading);
     if (records.dataset.signature !== rendered) {
@@ -605,7 +628,7 @@ export function updateResults(root, rows, index, sport, filters, archive) {
       records.innerHTML = rendered;
       records.dataset.signature = rendered;
       if (focus) {
-        const key = ["resultSignal", "propTier", "propStat"].find((name) => Object.hasOwn(focus, name));
+        const key = ["propScope", "resultSignal", "propTier", "propStat"].find((name) => Object.hasOwn(focus, name));
         if (key) [...records.querySelectorAll("button")].find((button) => button.dataset[key] === focus[key])?.focus({preventScroll: true});
       }
     }
