@@ -4,7 +4,6 @@ import {
   timeLabel, valueOf, validDate,
 } from "./data.mjs";
 import {bindMovement, movementPanel} from "./movement.mjs";
-import {newsPanel} from "./news.mjs";
 import {propHistoryHTML} from "./prop-history.mjs";
 import {bindScoreMap, scoreMap} from "./score-map.mjs";
 
@@ -484,7 +483,7 @@ export function gameHub(game, route, now, hasProps) {
   const tabs = gameTabs(hasProps);
   const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "lines";
   const renderTab = {
-    lines: () => newsPanel(game) + linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
+    lines: () => linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
         visible.eligible ? game.projection : null),
     props: () => propsTab(markets.filter((market) => marketCategory(market) === "Player Props"), route.sport),
     visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),
