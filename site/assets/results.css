@@ -53,6 +53,46 @@
 }
 .prop-breakdown-header { display: grid; gap: 5px; }
 .prop-breakdown-note, .prop-breakdown-empty, .prop-breakdown-table-note { color: var(--muted); font-size: .83rem; line-height: 1.5; }
+.results-signal-panel { display: grid; min-width: 0; gap: 7px; padding-bottom: 12px; border-bottom: 1px solid var(--stroke); }
+.results-signal-heading { margin: 0; font-size: .85rem; }
+.results-signal-filters { display: flex; flex-wrap: wrap; gap: 6px; }
+.results-signal-filter {
+  min-height: 44px;
+  max-width: 100%;
+  padding: 7px 12px;
+  border: 1px solid var(--signal-border, var(--stroke));
+  border-radius: 7px;
+  background: var(--surface-raised);
+  color: var(--signal-color, var(--muted));
+  font-size: .8rem;
+  font-weight: 680;
+  line-height: 1.35;
+  overflow-wrap: anywhere;
+}
+.results-signal-filter:hover, .results-signal-filter[aria-pressed="true"] {
+  border-color: var(--signal-color, var(--purple));
+  color: var(--signal-color, #f1e2ff);
+}
+.results-signal-filter[aria-pressed="true"] { background: var(--signal-fill, #a855f72e); }
+.results-signal-filter:focus-visible { outline-offset: 2px; }
+.results-signal-filter[data-result-signal="caution"],
+.results-signal-badge[data-signal="caution"], .results-pick[data-signal="caution"] {
+  --signal-color: var(--amber);
+  --signal-border: #dc894368;
+  --signal-fill: #dc894321;
+}
+.results-signal-filter[data-result-signal="negative_edge_favorite"],
+.results-signal-badge[data-signal="negative_edge_favorite"], .results-pick[data-signal="negative_edge_favorite"] {
+  --signal-color: #f6aabd;
+  --signal-border: #e66a806b;
+  --signal-fill: #a52d4236;
+}
+.results-signal-filter[data-result-signal="positive_edge_underdog"],
+.results-signal-badge[data-signal="positive_edge_underdog"], .results-pick[data-signal="positive_edge_underdog"] {
+  --signal-color: #89e3d2;
+  --signal-border: #53baa96a;
+  --signal-fill: #277f7338;
+}
 .prop-breakdown-tiers { display: flex; flex-wrap: wrap; gap: 8px; }
 .prop-breakdown-tier {
   min-height: 44px;
@@ -110,7 +150,7 @@
 .prop-breakdown-outcomes > span:last-child { margin-inline-end: 0; }
 .prop-breakdown-outcomes b { color: var(--text); }
 .prop-breakdown-outcomes > .prop-breakdown-mobile-pending { display: none; }
-#prop-ledger-title { margin-bottom: 10px; scroll-margin-top: 12px; }
+#result-ledger-title { margin-bottom: 10px; scroll-margin-top: 12px; }
 .results-filters { margin-bottom: 18px; }
 .results-filters .field { min-width: 0; }
 .results-day + .results-day { margin-top: 18px; }
@@ -142,12 +182,29 @@
   border-top: 1px solid var(--stroke-subtle);
   font-size: .82rem;
 }
+.results-pick[data-signal] { box-shadow: inset 2px 0 var(--signal-color, transparent); }
 .results-pick-selection, .results-pick-result { display: grid; gap: 4px; min-width: 0; }
 .results-pick-selection { overflow-wrap: anywhere; }
 .results-pick-type, .results-selection-note { color: var(--muted); font-size: .69rem; line-height: 1.2; }
 .results-selection-note { color: var(--purple-bright); }
 .results-pick-result { justify-items: end; text-align: right; font-variant-numeric: tabular-nums; }
 .results-pick-badges { display: flex; flex-wrap: wrap; gap: 4px; justify-content: end; }
+.results-signal-badges { display: flex; flex-wrap: wrap; gap: 4px; }
+.results-signal-badge {
+  justify-self: start;
+  max-width: 100%;
+  padding: 3px 6px;
+  border: 1px solid var(--signal-border);
+  border-radius: 6px;
+  background: var(--signal-fill);
+  color: var(--signal-color);
+  font-size: .69rem;
+  font-weight: 700;
+  letter-spacing: 0;
+  line-height: 1.3;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
 .badge.results-skip { text-transform: none; letter-spacing: 0; }
 .badge.results-good-skip { color: var(--green); background: #12744424; border-color: #4ae69740; }
 .badge.results-would-have-hit { color: var(--amber); background: #dc89431c; border-color: #dc894346; }
@@ -167,6 +224,7 @@
   .results-record { padding: 8px; }
   .results-record strong { font-size: 1.06rem; }
   .prop-breakdown { gap: 11px; padding: 10px; }
+  .results-signal-filter { padding-inline: 9px; }
   .prop-breakdown-tier { padding-inline: 8px; }
   .prop-breakdown-overview .kpi { overflow-wrap: anywhere; }
   .prop-breakdown-table { font-size: .76rem; }

@@ -4,6 +4,7 @@ import {
 } from "./data.mjs";
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
 import {bindNewsPanel, readNewsState} from "./news.mjs";
+import {resultSignalRecords} from "./result-signals.mjs";
 import {resultsShell, updateResults} from "./results.mjs";
 
 const SLOT = 300_000;
@@ -16,7 +17,7 @@ const feedStatus = document.querySelector("#feed-status");
 const heading = document.querySelector("#page-title");
 const dateLine = document.querySelector("#date-line");
 const announcement = document.querySelector("#announcement");
-const defaultFilters = () => ({mode: "lines", category: "", scope: "tracked", search: "", grade: "", tier: "", page: 1});
+const defaultFilters = () => ({mode: "lines", category: "", scope: "tracked", search: "", grade: "", tier: "", signal: "", page: 1});
 
 let route = readRoute(location.hash);
 let slate = null;
@@ -44,10 +45,12 @@ const choices = () => slate?.games?.filter((game) => game.sport === route.sport)
 const selectedGame = () => route.view === "game" ? choices().find((game) => String(game.id) === route.id) : null;
 const manifests = (sport) => index?.archives?.[sport] ?? [];
 
-function filteredManifests(sport, {mode, category, tier}) {
+function filteredManifests(sport, {mode, category, tier, signal, scope}) {
   const files = manifests(sport);
-  if (mode !== "props" || (!category && !tier)) return files;
-  const records = index?.prop_records?.[sport];
+  if (!category && !tier && !signal) return files;
+  if (!signal && mode === "lines" && scope !== "tracked") return files;
+  const records = signal ? resultSignalRecords(index, sport, mode, signal)
+    : (mode === "props" ? index?.prop_records : index?.line_records)?.[sport];
   const group = category ? records?.stats?.find(({family}) => family === category) : records;
   const paths = tier ? group?.archive_paths_by_tier?.[tier] : group?.archive_paths;
   if (!Array.isArray(paths)) return files;
@@ -379,7 +382,7 @@ function changeFilter(event) {
     clearTimeout(searchTimer);
     const sport = route.sport;
     searchTimer = setTimeout(() => void loadResults(sport), 300);
-  } else if (data.filters.mode === "props" && ["category", "tier"].includes(event.target.name)) {
+  } else if (["category", "tier", "scope"].includes(event.target.name)) {
     void loadResults(route.sport);
   }
 }
@@ -402,22 +405,28 @@ view.addEventListener("click", (event) => {
   if ((mode === "lines" || mode === "props") && mode !== state.filters.mode) {
     if (mode === "props" && !chosenSport().props) return;
     Object.assign(state.filters, {mode, category: "", scope: "tracked", page: 1});
-    if (mode === "lines" && state.filters.tier === "UNRATED") state.filters.tier = "";
     renderResults(Date.now());
     view.querySelector(`[data-results-mode="${mode}"]`)?.focus({preventScroll: true});
     void loadResults(route.sport);
-  } else if (state.filters.mode === "props" && Object.hasOwn(button.dataset, "propTier")) {
+  } else if (Object.hasOwn(button.dataset, "resultSignal")) {
+    const signal = button.dataset.resultSignal;
+    Object.assign(state.filters, {signal, page: 1});
+    if (signal) state.filters.tier = "";
+    renderResults(Date.now());
+    view.querySelector(`[data-result-signal="${CSS.escape(signal)}"]`)?.focus({preventScroll: true});
+    void loadResults(route.sport);
+  } else if (Object.hasOwn(button.dataset, "propTier")) {
     const tier = button.dataset.propTier;
     Object.assign(state.filters, {tier, page: 1});
     renderResults(Date.now());
     view.querySelector(`[data-prop-tier="${CSS.escape(tier)}"]`)?.focus({preventScroll: true});
     void loadResults(route.sport);
-  } else if (state.filters.mode === "props" && button.dataset.propStat) {
+  } else if (button.dataset.propStat) {
     const family = button.dataset.propStat;
     const category = state.filters.category === family ? "" : family;
     Object.assign(state.filters, {category, page: 1});
     renderResults(Date.now());
-    view.querySelector("#prop-ledger-title")?.focus();
+    view.querySelector("#result-ledger-title")?.focus();
     void loadResults(route.sport);
   } else if (button.dataset.trackFamily) {
     const market = view.querySelector('#ledger-filters select[name="category"]');

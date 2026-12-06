@@ -5,6 +5,7 @@ import {
 import {bindCalibration, calibrationChart} from "./calibration.mjs";
 import {empty} from "./games.mjs";
 import {marketName, paperScorecard} from "./paper.mjs";
+import {RESULT_SIGNALS, matchesResultSignal, resultSignalRecords} from "./result-signals.mjs";
 
 const PAGE_SIZE = 30;
 const gameLineTracks = [["moneyline", "Moneyline"], ["spread", "Spread"], ["total", "Total"]];
@@ -12,7 +13,7 @@ const lineNames = {winner: "Moneyline", spread: "Spread", total: "Total"};
 const lineOrder = {winner: 0, spread: 1, total: 2};
 const propNames = {touchdowns_scored: "Anytime Touchdowns", first_td: "First Touchdown", team_first_td: "First Touchdown by Team",
   pass_attempts: "Passing Attempts", pass_completions: "Passing Completions", double_double: "Double-Double", triple_double: "Triple-Double"};
-const propTiers = [...TIERS, "UNRATED"];
+const recordTiers = [...TIERS, "UNRATED"];
 const gradeCounts = Object.fromEntries([["WIN", "wins"], ["LOSS", "losses"], ["PUSH", "pushes"],
   ["VOID", "voids"], ["SPLIT", "splits"], ["PENDING", "pending"]]);
 const skipOutcomes = new Map([
@@ -33,7 +34,7 @@ function tierOf(row) {
   return normalizedTier(row.tier);
 }
 
-function propTierOf(row) {
+function recordTierOf(row) {
   const tier = tierOf(row).trim();
   return TIERS.includes(tier) ? tier : "UNRATED";
 }
@@ -129,6 +130,24 @@ function propLabel(key) {
   return propNames[key] ?? marketName(key);
 }
 
+function lineFamily(row) {
+  const family = marketFamily(row);
+  return family === "winner" ? "moneyline" : family;
+}
+
+function lineLabel(key) {
+  return lineNames[key === "moneyline" ? "winner" : key] ?? marketName(key);
+}
+
+function isTrackedLine(row) {
+  return row.line_track || row.record_kind === "winner";
+}
+
+function matchesLedgerSignal(row, props, signal) {
+  const mainLine = row.main_line ?? gameLineTracks.some(([family]) => family === row.family);
+  return (props || mainLine) && matchesResultSignal(row, signal);
+}
+
 function preferredProps(rows) {
   const markets = new Map();
   for (const row of rows) {
@@ -147,14 +166,19 @@ function preferredProps(rows) {
   return [...markets.values()].filter(({tied}) => !tied).map(({row}) => row);
 }
 
-function propRecords(rows, selections) {
-  const families = new Set(rows.filter((row) => categoryOf(row) === "Player Props").map(propFamily));
-  const stats = new Map([...families].map((family) => [family, {family, total: {}, by_tier: {}}]));
+function loadedRecords(rows, props, signal) {
+  const familyOf = props ? propFamily : lineFamily;
+  const candidates = rows.filter((row) => categoryOf(row) === (props ? "Player Props" : "Game Lines"));
+  const families = props ? [...new Set(candidates.map(familyOf))] : gameLineTracks.map(([family]) => family);
+  const selections = signal ? candidates.filter((row) => matchesLedgerSignal(row, props, signal))
+    : props ? preferredProps(candidates) : candidates.filter(isTrackedLine);
+  const stats = new Map(families.map((family) => [family, {family, total: {}, by_tier: {}}]));
   const total = {};
   const byTier = {};
   for (const row of selections) {
-    const tier = propTierOf(row);
-    const stat = stats.get(propFamily(row));
+    const tier = recordTierOf(row);
+    const stat = stats.get(familyOf(row));
+    if (!stat) continue;
     const grade = gradeCounts[outcomeGrade(row.grade)];
     const skip = skipOutcomes.get(row.skip_outcome);
     for (const result of [total, (byTier[tier] ??= {}), stat.total, (stat.by_tier[tier] ??= {})]) {
@@ -162,10 +186,10 @@ function propRecords(rows, selections) {
       if (skip) result[skip.count] = counted(result[skip.count]) + 1;
     }
   }
-  return {tiers: propTiers, stats: [...stats.values()], total, by_tier: byTier};
+  return {tiers: recordTiers, stats: [...stats.values()], total, by_tier: byTier};
 }
 
-function propRecord(recordGroup, tier) {
+function tierRecord(recordGroup, tier) {
   return (tier ? recordGroup.by_tier?.[tier] : recordGroup.total) ?? {};
 }
 
@@ -173,43 +197,61 @@ function winsLosses(result) {
   return `${counted(result.wins).toLocaleString()}–${counted(result.losses).toLocaleString()}`;
 }
 
-function propOutcomes(result) {
+function otherOutcomes(result) {
   const counts = [[result.pushes, "Push"], [result.splits, "Split"], [result.voids, "Void"]];
   if (result.good_skips > 0) counts.push([result.good_skips, result.good_skips === 1 ? "Good skip" : "Good skips"]);
   if (result.would_have_hit > 0) counts.push([result.would_have_hit, "Would have hit"]);
   return counts.map(([value, label]) => `<span><b>${counted(value).toLocaleString()}</b> ${label}</span>`).join("");
 }
 
-function propBreakdown(records, stats, filters, archived, loading) {
-  const {tier, category} = filters;
-  const total = propRecord(records, tier);
-  const props = Object.values(gradeCounts).reduce((count, key) => count + counted(total[key]), 0);
+function signalFilters(current) {
+  const filters = [{id: "", label: "All forecasts"}, ...RESULT_SIGNALS];
+  return `<div class="results-signal-panel">
+    <p class="results-signal-heading" id="results-signal-heading">Highlights</p>
+    <div class="results-signal-filters" role="group" aria-labelledby="results-signal-heading">
+      ${filters.map(({id, label}) => `<button type="button" class="results-signal-filter" data-result-signal="${safe(id)}"
+        aria-pressed="${current === id}" aria-controls="ledger-entries">${safe(label)}</button>`).join("")}
+    </div>
+  </div>`;
+}
+
+function resultsBreakdown(records, stats, filters, archived, loading) {
+  const {tier, category, signal = "", mode} = filters;
+  const props = mode === "props";
+  const label = props ? propLabel : lineLabel;
+  const total = tierRecord(records, tier);
+  const entries = Object.values(gradeCounts).reduce((count, key) => count + counted(total[key]), 0);
+  const note = signal ? "Counts matching contract sides. A side can appear in more than one highlight."
+    : props ? "Counts the side with the higher pregame Model % for each prop."
+      : "Counts tracked main moneyline, spread, and total forecasts.";
   const metrics = recordKpis([
-    [winsLosses(total), "Win–Loss"], [pct(winRate(total)), "Win rate"], [props.toLocaleString(), "Archived props"],
+    [winsLosses(total), "Win–Loss"], [pct(winRate(total)), "Win rate"],
+    [entries.toLocaleString(), signal ? "Matching sides" : props ? "Archived props" : "Archived forecasts"],
   ]);
   const tiers = [["", "All tiers"], ...records.tiers.map((name) => [name, name])];
   const rows = stats.map(({family, ...counts}) => {
-    const result = propRecord(counts, tier);
+    const result = tierRecord(counts, tier);
     const pending = counted(result.pending).toLocaleString();
     return `<tr><th scope="row"><button type="button" class="prop-breakdown-stat" data-prop-stat="${safe(family)}"
-      aria-pressed="${category === family}" aria-controls="ledger-entries">${safe(propLabel(family))}</button></th>
+      aria-pressed="${category === family}" aria-controls="ledger-entries">${safe(label(family))}</button></th>
       <td>${winsLosses(result)}</td><td>${pct(winRate(result))}</td>
-      <td class="prop-breakdown-outcomes">${propOutcomes(result)}<span class="prop-breakdown-mobile-pending"><b>${pending}</b> Pending</span></td>
+      <td class="prop-breakdown-outcomes">${otherOutcomes(result)}<span class="prop-breakdown-mobile-pending"><b>${pending}</b> Pending</span></td>
       <td class="prop-breakdown-pending">${pending}</td></tr>`;
   }).join("");
-  return `<header class="prop-breakdown-header"><h3 id="prop-breakdown-title">Prop breakdown</h3>
-    <p class="inline-note prop-breakdown-note">${archived ? "All archived prop results" : "Loaded archive results only"}. Win rate uses wins and losses.</p>
+  return `<header class="prop-breakdown-header"><h3 id="prop-breakdown-title">${props ? "Prop breakdown" : "Game line breakdown"}</h3>
+    <p class="inline-note prop-breakdown-note">${archived ? "Full archive" : "Loaded archive results only"}. ${note} Win rate uses wins and losses.</p>
   </header>
-  <div class="prop-breakdown-tiers" role="group" aria-label="Prop record tier">
+  ${signalFilters(signal)}
+  <div class="prop-breakdown-tiers" role="group" aria-label="Result tier">
     ${tiers.map(([value, label]) => `<button type="button" class="prop-breakdown-tier" data-prop-tier="${safe(value)}"
       aria-pressed="${tier === value}">${safe(label)}</button>`).join("")}
   </div>
   <div class="prop-breakdown-overview">${metrics}</div>
   ${rows ? `<div class="prop-breakdown-table-wrap scroll-table"><table class="prop-breakdown-table" aria-labelledby="prop-breakdown-title">
-    <thead><tr><th scope="col">Stat</th><th scope="col">W–L</th><th scope="col">Win %</th>
+    <thead><tr><th scope="col">${props ? "Stat" : "Market"}</th><th scope="col">W–L</th><th scope="col">Win %</th>
       <th scope="col">Other outcomes</th><th scope="col" class="prop-breakdown-pending">Pending</th></tr></thead><tbody>${rows}</tbody></table></div>
-    <p class="inline-note prop-breakdown-table-note">Select a stat to view its individual props.</p>`
-    : `<p class="inline-note prop-breakdown-empty">${loading ? "Loading prop results…" : "No archived prop results yet."}</p>`}`;
+    <p class="inline-note prop-breakdown-table-note">${props ? "Select a stat to view its individual props." : "Select a market to view its individual game lines."}</p>`
+    : `<p class="inline-note prop-breakdown-empty">${loading ? "Loading results…" : "No archived results yet."}</p>`}`;
 }
 
 function summaryHtml(index, sport) {
@@ -272,21 +314,21 @@ function modelHealth(data) {
 function filterRows(rows, filters) {
   const props = filters.mode === "props";
   const needle = filters.search.trim().toLowerCase();
-  const selectedFamily = filters.category === "moneyline" && !props ? "winner" : filters.category;
   return rows.filter((row) => {
     const category = categoryOf(row);
-    const family = props ? propFamily(row) : marketFamily(row);
+    const family = props ? propFamily(row) : lineFamily(row);
     if (props !== (category === "Player Props")) return false;
-    if (selectedFamily && family !== selectedFamily) return false;
-    if (!props && filters.scope === "tracked" && category && !row.line_track && row.record_kind !== "winner"
-        && !(row.id && outcomeGrade(row.grade) === "PENDING" && lineNames[family] && row.model > .5)) return false;
-    const tier = props ? propTierOf(row) : tierOf(row);
+    if (filters.category && family !== filters.category) return false;
+    if (filters.signal && !matchesLedgerSignal(row, props, filters.signal)) return false;
+    if (!props && !filters.signal && filters.scope === "tracked" && category && !isTrackedLine(row)
+        && !(row.id && outcomeGrade(row.grade) === "PENDING" && lineNames[marketFamily(row)] && row.model > .5)) return false;
+    const tier = recordTierOf(row);
     if (filters.tier && tier !== filters.tier) return false;
     if (filters.grade && outcomeGrade(row.grade) !== filters.grade) return false;
     if (!needle) return true;
     return [row.date, dateStamp(row.date ?? row.start), row.away?.name ?? row.away, row.away?.abbr,
       row.home?.name ?? row.home, row.home?.abbr, row.matchup, row.contract, row.player?.name ?? row.player,
-      row.market, props ? propLabel(family) : lineNames[family], row.tier, props ? tier : null, row.grade, skipOutcomes.get(row.skip_outcome)?.label]
+      row.market, props ? propLabel(family) : lineLabel(family), row.tier, tier, row.grade, skipOutcomes.get(row.skip_outcome)?.label]
       .some((field) => String(field ?? "").toLowerCase().includes(needle));
   });
 }
@@ -314,17 +356,20 @@ function entryHtml(row, props) {
     : props && scoreResult ? DASH : actualValue(hasFinalTotal ? row.actual.total : row.actual);
   const actualLabel = hasFinalTotal ? "Final total" : !props && scoreResult ? "Final (away–home)" : "Actual";
   const hasProbabilities = [row.model, row.face, row.edge].some(finite);
-  const tierName = props ? propTierOf(row) : row.tier;
-  const tier = props && tierName === "UNRATED" ? '<span class="badge">UNRATED</span>' : badge(tierName, row.edge);
-  const officialSelection = row.line_track || row.record_kind === "winner" ? "Tracked forecast"
+  const tierName = recordTierOf(row);
+  const tier = hasProbabilities && tierName === "UNRATED" ? '<span class="badge">UNRATED</span>' : badge(tierName, row.edge);
+  const signals = RESULT_SIGNALS.filter(({id}) => matchesLedgerSignal(row, props, id));
+  const officialSelection = isTrackedLine(row) ? "Tracked forecast"
     : row.record_kind === "play" ? "Recorded pick" : "";
   const skip = skipOutcomes.get(row.skip_outcome);
   const detailKey = JSON.stringify([row.game_id, row.player?.name ?? row.player, row.family, row.market, row.contract]);
-  return `<li class="results-pick">
+  return `<li class="results-pick"${signals.length ? ` data-signal="${safe(signals[0].id)}"` : ""}>
     <div class="results-pick-selection">
       ${statType ? `<span class="results-pick-type">${safe(statType)}</span>` : ""}
       ${propPlayer ? `<strong>${safe(propPlayer)}</strong><span>${safe(selection)}</span>` : `<strong>${safe(selection)}</strong>`}
       ${!props && officialSelection ? `<span class="results-selection-note">${officialSelection}</span>` : ""}
+      ${signals.length ? `<div class="results-signal-badges">${signals.map(({id, label}) =>
+        `<span class="results-signal-badge" data-signal="${safe(id)}">${safe(label)}</span>`).join("")}</div>` : ""}
     </div>
     <div class="results-pick-result">
       <div class="results-pick-badges">${gradeBadge(grade)}${skip
@@ -336,7 +381,7 @@ function entryHtml(row, props) {
       <dl>
         <div><dt>Model</dt><dd>${pct(row.model)}</dd></div>
         <div><dt>Polymarket</dt><dd>${pct(row.face)}</dd></div>
-        ${family === "winner" ? "" : `<div><dt>Edge</dt><dd class="choice-edge ${edgeClass(row.edge)}">${edgeLabel(row.edge)}</dd></div>`}
+        ${family === "winner" && !signals.length ? "" : `<div><dt>Edge</dt><dd class="choice-edge ${edgeClass(row.edge)}">${edgeLabel(row.edge)}</dd></div>`}
         ${tier ? `<div><dt>Tier</dt><dd>${tier}</dd></div>` : ""}
       </dl>
     </details>` : ""}
@@ -393,7 +438,7 @@ function ledgerHtml(rows, filters, loading, remaining = 0, archiveError = false)
   </div>`;
   if (pageRows.length) return `${gameEntries(pageRows, props)}${foot}`;
   if (loading) return foot;
-  const narrowed = filters.search || filters.grade || filters.tier || filters.category;
+  const narrowed = filters.search || filters.grade || filters.tier || filters.category || filters.signal;
   const missing = narrowed ? empty("No matching entries", "Try a different search or filter.") : props
     ? empty("No player prop results yet", "Started games with saved player prop lines appear here.")
     : empty("No game line results yet", "Started games appear here while their grades are pending.");
@@ -507,15 +552,15 @@ export function resultsShell(index, sport, filters, hasProps) {
     <section class="panel results-section" aria-labelledby="market-ledger-title">
       <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">${props ? "Player prop results" : "Game line results"}</h2></div>
       <p class="inline-note results-skip-note">For Pass and Caution forecasts above 50%, a loss earns a Good skip and a win shows as Would have hit.</p>
-      ${props ? `<p class="inline-note result-record-note">Tracks the side with the higher pregame Model % for each prop.</p>
-        <section class="prop-breakdown" id="prop-record-entries" aria-labelledby="prop-breakdown-title"></section>
-        <h3 id="prop-ledger-title" tabindex="-1">Individual props</h3>`
-        : `<div class="results-records">${gameLineRecords(index, sport)}</div>`}
+      ${!props && !index?.line_records?.[sport] && (index?.game_line_tracks?.[sport] || index?.winner_records?.[sport])
+        ? `<div class="results-records">${gameLineRecords(index, sport)}</div>` : ""}
+      <section class="prop-breakdown" id="prop-record-entries" aria-labelledby="prop-breakdown-title"></section>
+      <h3 id="result-ledger-title" tabindex="-1">${props ? "Individual props" : "Individual game lines"}</h3>
       <form class="filters results-filters" id="ledger-filters" role="search">
         <label class="field search">Search<input type="search" name="search" value="${safe(filters.search)}" placeholder="${props ? "Player, team, or line" : "Team, date, or line"}"></label>
         ${filterSelect("category", props ? "Stat" : "Market", props ? "All stats" : "All game lines", props ? [] : gameLineTracks, filters.category)}
         ${props ? "" : filterSelect("scope", "Show", "All contract sides", [["tracked", "Tracked forecasts"]], filters.scope)}
-        ${filterSelect("tier", "Tier", "All tiers", props ? index?.prop_records?.[sport]?.tiers ?? propTiers : TIERS, filters.tier)}
+        ${filterSelect("tier", "Tier", "All tiers", recordTiers, filters.tier)}
         ${filterSelect("grade", "Grade", "All grades", GRADES, filters.grade)}
       </form>
       <div id="ledger-entries" aria-live="polite"></div>
@@ -534,30 +579,46 @@ export function resultsShell(index, sport, filters, hasProps) {
 
 export function updateResults(root, rows, index, sport, filters, archive) {
   bindCalibration(root, index?.health?.[sport], filters);
-  const resultRows = filters.mode === "props" ? preferredProps(rows) : rows;
+  const {mode, signal} = filters;
+  const props = mode === "props";
+  const archivedRows = archive.rows ?? rows;
+  const lineRecords = index?.line_records?.[sport];
+  let resultRows = rows;
+  if (signal) {
+    resultRows = archivedRows;
+  } else if (props) {
+    resultRows = preferredProps(rows);
+  } else if (lineRecords && filters.scope === "tracked") {
+    const archivedGames = new Set(archivedRows.map((row) => row.game_id));
+    resultRows = rows.filter((row) => row.line_track || !archivedGames.has(row.game_id) || !categoryOf(row));
+  }
   const records = root.querySelector("#prop-record-entries");
   if (records) {
-    const archived = index?.prop_records?.[sport];
-    const breakdown = archived ?? propRecords(archive.rows ?? rows, archive.rows ? preferredProps(archive.rows) : resultRows);
-    const stats = [...breakdown.stats].sort((a, b) => propLabel(a.family).localeCompare(propLabel(b.family)));
-    const rendered = propBreakdown(breakdown, stats, filters, Boolean(archived), archive.loading);
+    const archived = signal ? resultSignalRecords(index, sport, mode, signal) : props ? index?.prop_records?.[sport] : lineRecords;
+    const breakdown = archived ?? loadedRecords(archivedRows, props, signal);
+    const stats = props ? [...breakdown.stats].sort((a, b) => propLabel(a.family).localeCompare(propLabel(b.family))) : breakdown.stats;
+    const rendered = resultsBreakdown(breakdown, stats, filters, Boolean(archived), archive.loading);
     if (records.dataset.signature !== rendered) {
       const focus = records.contains(document.activeElement) ? document.activeElement?.dataset : null;
       records.innerHTML = rendered;
       records.dataset.signature = rendered;
       if (focus) {
-        const key = focus.propTier !== undefined ? "propTier" : "propStat";
-        [...records.querySelectorAll("button")].find((button) => button.dataset[key] === focus[key])?.focus({preventScroll: true});
+        const key = ["resultSignal", "propTier", "propStat"].find((name) => Object.hasOwn(focus, name));
+        if (key) [...records.querySelectorAll("button")].find((button) => button.dataset[key] === focus[key])?.focus({preventScroll: true});
       }
     }
     const statFilter = root.querySelector('#ledger-filters select[name="category"]');
-    const options = `<option value="">All stats</option>${stats.map(({family}) => `<option value="${safe(family)}">${safe(propLabel(family))}</option>`).join("")}`;
+    const label = props ? propLabel : lineLabel;
+    const options = `<option value="">${props ? "All stats" : "All game lines"}</option>${stats.map(({family}) =>
+      `<option value="${safe(family)}">${safe(label(family))}</option>`).join("")}`;
     if (statFilter.dataset.signature !== options) {
       statFilter.innerHTML = options;
       statFilter.dataset.signature = options;
     }
     statFilter.value = filters.category;
     root.querySelector('#ledger-filters select[name="tier"]').value = filters.tier;
+    const scope = root.querySelector('#ledger-filters select[name="scope"]');
+    if (scope) scope.closest("label").hidden = Boolean(signal);
   }
   const table = root.querySelector("#ledger-entries");
   if (table) {
