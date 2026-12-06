@@ -148,23 +148,6 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
 .contract-market-link:hover { text-decoration: underline; }
 .contract-rules { margin-top: 8px; color: var(--muted); font-size: .79rem; line-height: 1.5; }
 .contract-rules summary { cursor: pointer; color: var(--purple-bright); width: fit-content; }
-.news-panel > summary { cursor: pointer; color: var(--purple-bright); font-weight: 700; }
-.news-panel[open] > summary { margin-bottom: 12px; }
-.news-control { max-width: 360px; margin-bottom: 12px; }
-.news-control select { width: 100%; }
-.news-comparison { display: grid; gap: 7px; max-width: 600px; }
-.news-report a { display: inline-block; margin-left: 4px; }
-.news-table { table-layout: fixed; }
-.news-table caption { padding-top: 4px; color: var(--text); font-size: .85rem; font-weight: 650; text-align: left; overflow-wrap: anywhere; }
-.news-table th, .news-table td { padding: 7px 4px; vertical-align: top; font-size: .78rem; }
-.news-table th[scope="row"] { color: var(--text); }
-.news-table th:not(:first-child), .news-table td { text-align: center; }
-.news-table th.news-provider { width: 28%; }
-.news-table th.news-change { width: 18%; }
-.news-table td { font-variant-numeric: tabular-nums; }
-.news-table time, .news-missing { display: block; margin-top: 3px; color: var(--muted); font-size: .69rem; }
-.news-table time span { display: block; }
-.news-table abbr { text-decoration: none; }
 .filters { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin: 0 0 15px; }
 .result-record-note { margin-bottom: 12px; }
 .field { display: grid; gap: 4px; color: var(--muted); font-weight: 600; font-size: .77rem; }
