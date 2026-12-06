@@ -342,6 +342,11 @@ class SportsSources:
 
         return fetch_confirmed_starters(self.client, game, cutoff)
 
+    def nfl_role_evidence(self, game, cutoff):
+        from .nfl_starters import fetch_nfl_role_evidence
+
+        return fetch_nfl_role_evidence(self.client, game, cutoff)
+
     def details(self, game):
         sport, event_id = game["sport"], game["id"]
         key = sport, event_id

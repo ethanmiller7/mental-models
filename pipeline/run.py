@@ -7,7 +7,7 @@ from pathlib import Path
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("stage", choices=("morning", "refresh", "grade", "audit", "publish", "validate"))
+    parser.add_argument("stage", choices=("morning", "refresh", "pregame_guard", "grade", "audit", "publish", "validate"))
     parser.add_argument("--state", type=Path, default=Path("state"))
     parser.add_argument("--site", type=Path, default=Path("dist"))
     parser.add_argument("--active-only", action="store_true", help="Refresh only games near their start time")

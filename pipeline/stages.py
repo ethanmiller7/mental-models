@@ -6,6 +6,7 @@ from datetime import timedelta
 from http.client import HTTPException
 import logging
 import os
+from time import sleep
 
 from pipeline.common import SPORTS, Http, day, instant, now, read_json, stamp, write_json
 from pipeline.ledger.journal import FREEZE_LEAD, MAX_CANDIDATE_AGE, Journal, game_key, ledger_rows
@@ -14,6 +15,7 @@ from pipeline.ledger.observations import book_observation, event_observation, ne
 from pipeline.ledger.paper import depth_evidence, depth_targets, qualify_after_cost
 from pipeline.ledger.settlement import grade_market
 from pipeline.models.joint_score import InsufficientHistory, forecast_game, prepare_ratings
+from pipeline.models.nfl_active_shadow import forecast_nfl_active_shadow
 from pipeline.models.nfl_starter_shadow import forecast_nfl_starter_shadow
 from pipeline.models.prop_shadow import forecast_prop_shadow
 from pipeline.models.props import project_props
@@ -26,6 +28,7 @@ from pipeline.sources.polymarket import Polymarket
 LOG = logging.getLogger(__name__)
 PREGAME_WINDOW = timedelta(minutes=65)
 BROAD_REFRESH_MAX_AGE = timedelta(minutes=20)
+PREGAME_GUARD_WAIT = timedelta(minutes=8)
 GRADE_BATCH = 40
 GRADE_RETRY = timedelta(minutes=20)
 PAPER_DEPTH_WORKERS = 8
@@ -34,7 +37,7 @@ PAPER_DEPTH_TIMEOUT = 1.0
 RESEARCH_BOOK_LIMIT = 5
 LATE_PICK_BOOK_LIMIT = 3
 LATE_AVAILABILITY_LIMIT = 12
-NFL_STARTER_REFRESH_MAX_AGE = timedelta(minutes=10)
+NFL_ROLE_REFRESH_MAX_AGE = timedelta(minutes=10)
 
 
 def _source(label, operation, *args, **kwargs):
@@ -119,7 +122,7 @@ def _market_view(market, game_values, prop_values, calibration):
     }} if prop else {})}
 
 
-def _forecast_view(game, markets, conditions, history, calibration, captured, ratings):
+def _forecast_view(game, markets, conditions, history, calibration, captured, ratings, *, nfl_roles=None):
     forecast = forecast_game(game, history, markets, conditions, captured, calibration,
                              ratings=ratings) if ratings is not None else None
     displayed = {**game, "captured_at": stamp(captured), "injuries": _injuries(conditions, {}),
@@ -160,6 +163,11 @@ def _forecast_view(game, markets, conditions, history, calibration, captured, ra
         else:
             if prop_challenger:
                 displayed["prop_shadow"] = prop_challenger
+        if game["sport"] == "NFL" and nfl_roles and nfl_roles.get("nfl_actives"):
+            trial = _source(f"{game_key(game)} confirmed-active shadow", forecast_nfl_active_shadow,
+                            game, {**conditions, **nfl_roles}, captured, displayed["markets"], props)
+            if trial:
+                displayed["nfl_active_shadow"] = trial
     return displayed
 
 
@@ -235,14 +243,16 @@ class Pipeline:
                 quote_jobs[key] = (game, event_lists[game["sport"]], before_freeze, late_news)
         return event_lists, _parallel(quote_jobs, lambda job: self._quote(*job))
 
-    def _nfl_starter_evidence(self, game):
+    def _nfl_role_evidence(self, game):
         if game["sport"] != "NFL":
-            return []
+            return {}
         saved = read_json(self.journal.working("nfl_starter_evidence", game), {})
-        return saved.get("reports", []) if saved.get("scheduled_start") == game["start"] else []
+        if saved.get("scheduled_start") != game["start"]:
+            return {}
+        return {"nfl_starters": saved.get("reports") or [], "nfl_actives": saved.get("active_reports") or []}
 
-    def _capture_nfl_starter_evidence(self, entries, quotes):
-        fetch = getattr(self.sports, "confirmed_nfl_starters", None)
+    def _capture_nfl_role_evidence(self, entries, quotes):
+        fetch = getattr(self.sports, "nfl_role_evidence", None)
         if not callable(fetch):
             return
         checked = self.clock()
@@ -255,13 +265,12 @@ class Pipeline:
             if not start - PREGAME_WINDOW <= checked < cutoff:
                 continue
             offered = quotes.get(key, (None,))[0] or ()
-            if not any(market.get("category") == "player_props" and market.get("family") == "pass_attempts"
-                       for market in offered):
+            if not any(market.get("category") == "player_props" for market in offered):
                 continue
             path = self.journal.working("nfl_starter_evidence", game)
             saved = read_json(path, {})
             if (saved.get("scheduled_start") == game["start"] and saved.get("checked_at")
-                    and checked - instant(saved["checked_at"]) < NFL_STARTER_REFRESH_MAX_AGE):
+                    and "active_reports" in saved and checked - instant(saved["checked_at"]) < NFL_ROLE_REFRESH_MAX_AGE):
                 continue
             jobs[key] = game, cutoff, path
 
@@ -269,11 +278,11 @@ class Pipeline:
             game, cutoff, path = job
             if self.clock() >= cutoff:
                 return
-            reports = _source(f"{game_key(game)} confirmed starters", fetch, game, cutoff)
+            reports = _source(f"{game_key(game)} NFL role evidence", fetch, game, cutoff) or {}
             observed = self.clock()
             if observed <= cutoff:
                 write_json(path, {"scheduled_start": game["start"], "checked_at": stamp(observed),
-                                  "reports": reports or []})
+                                  "reports": reports.get("starters") or [], "active_reports": reports.get("actives") or []})
 
         _parallel(jobs, read, workers=4)
 
@@ -288,22 +297,60 @@ class Pipeline:
     def morning(self):
         self.refresh(warm_history=True)
 
-    def refresh(self, *, active_only=False, warm_history=False, forecast_upcoming=True):
+    def _pregame_windows(self, checked, until):
+        slate = read_json(self.slate_path, {})
+        if slate.get("date") != str(day(checked)):
+            return []
+        windows = []
+        for game in slate.get("games", ()):
+            if game["status"] != "upcoming" or day(game["start"]) != day(checked):
+                continue
+            cutoff = pregame_start(game) - FREEZE_LEAD
+            opens = cutoff - MAX_CANDIDATE_AGE
+            if checked >= cutoff or opens > until or self.journal.at("frozen", game):
+                continue
+            candidate = read_json(self.journal.working("candidates", game), {})
+            captured = candidate.get("captured_at")
+            if candidate.get("scheduled_start") == game["start"] and captured and opens <= instant(captured) <= cutoff:
+                continue
+            windows.append((opens, game_key(game), game["start"]))
+        return windows
+
+    def pregame_guard(self, *, wait=sleep):
+        """Use one bounded follow-up pass when a forecast window opens shortly."""
+        checked = self.clock()
+        windows = self._pregame_windows(checked, checked + PREGAME_GUARD_WAIT)
+        if not windows:
+            return
+        delay = (min(opens for opens, _, _ in windows) - checked).total_seconds()
+        if delay > 0:
+            LOG.info("Waiting %.0f seconds for the next pregame forecast window", delay)
+            wait(delay)
+        checked = self.clock()
+        targets = {key: start for _, key, start in self._pregame_windows(checked, checked)}
+        if targets:
+            LOG.info("Refreshing %d games that still need an eligible pregame forecast", len(targets))
+            self.refresh(pregame_targets=targets)
+
+    def refresh(self, *, active_only=False, warm_history=False, forecast_upcoming=True, pregame_targets=None):
         started = self.clock()
         date = day(started)
         previous = read_json(self.slate_path, {})
         games = {game_key(game): game for game in previous.get("games", ())}
         sources = {sport: dict(status) for sport, status in previous.get("sources", {}).items()}
         fresh = previous.get("date") == str(date)
-        if active_only and forecast_upcoming:
+        if pregame_targets is not None:
+            active_only = True
+        if active_only and forecast_upcoming and pregame_targets is None:
             last_broad = read_json(self.broad_refresh_path, {}).get("started_at")
             if not fresh or not last_broad or started - instant(last_broad) >= BROAD_REFRESH_MAX_AGE:
                 LOG.info("Whole-slate refresh is due during a pregame check")
                 active_only = False
         selected = SPORTS
         if active_only and fresh:
-            selected = sorted({game["sport"] for game in games.values()
-                               if self._near_game(game, started)})
+            selected = sorted({game["sport"] for key, game in games.items()
+                               if self._near_game(game, started)
+                               and (pregame_targets is None or pregame_targets.get(key) == game["start"])})
             if not selected:
                 LOG.info("No games near the pregame or closing window")
                 return
@@ -332,6 +379,9 @@ class Pipeline:
                 continue
             start = instant(game["start"])
             ready = day(start) == date and (not active_only or self._near_game(game, started))
+            if pregame_targets is not None:
+                cutoff = pregame_start(game) - FREEZE_LEAD
+                ready = ready and pregame_targets.get(key) == game["start"] and cutoff - MAX_CANDIDATE_AGE <= started < cutoff
             pre_cutoff = started <= start - FREEZE_LEAD
             if started >= start - FREEZE_LEAD:
                 self._mark_boundaries(game, started)
@@ -392,20 +442,23 @@ class Pipeline:
             sport = game["sport"]
             observed = {name: value for name, value in game.items()
                         if name not in {"projection", "independent_projection", "visuals", "markets", "training", "shadow",
-                                        "prop_shadow", "nfl_starter_shadow", "rotation_preview", "after_cost",
+                                        "prop_shadow", "nfl_starter_shadow", "nfl_active_shadow", "rotation_preview", "after_cost",
                                         "injuries", "weather", "injury_coverage", "nuggets",
                                         "freeze", "captured_at"}}
+            nfl_roles = (_source(f"{game_key(game)} saved role evidence", self._nfl_role_evidence, game)
+                         if sport == "NFL" else None)
             view = _forecast_view(observed, offered, conditions, histories[sport][0],
-                                  calibration.get(sport, {}), captured, ratings[sport])
+                                  calibration.get(sport, {}), captured, ratings[sport], nfl_roles=nfl_roles)
             ready_at = self.clock()
             cutoff = pregame_start(game) - FREEZE_LEAD
+            if pregame_targets is not None and ready_at > cutoff:
+                continue
             if view["projection"]:
                 forecasts[key] = (captured, ready_at, view)
                 if ready_at <= cutoff:
                     view["after_cost"] = qualify_after_cost(view["markets"], captured, cutoff)
                     if sport == "NFL":
-                        reports = _source(f"{game_key(game)} saved starter evidence", self._nfl_starter_evidence, game)
-                        shadow_conditions = {**conditions, "nfl_starters": reports or []}
+                        shadow_conditions = {**conditions, **(nfl_roles or {})}
                         trial = _source(f"{game_key(game)} starter shadow", forecast_nfl_starter_shadow,
                                         observed, shadow_conditions, histories[sport][0], captured, view["markets"])
                         if trial and self.clock() <= cutoff:
@@ -413,6 +466,7 @@ class Pipeline:
                 else:
                     view.pop("shadow", None)
                     view.pop("prop_shadow", None)
+                    view.pop("nfl_active_shadow", None)
             games[key] = view
             self.journal.save_candidate(game, view, captured)
             updated_count += bool(view["projection"])
@@ -443,7 +497,7 @@ class Pipeline:
         if candidate_inputs or research:
             _source("Polymarket US paper depth supplement", self._capture_paper_depth,
                     [games[key] for key in candidate_inputs], research=research)
-        _source("NFL starter shadow evidence", self._capture_nfl_starter_evidence, entries, quotes)
+        _source("NFL role shadow evidence", self._capture_nfl_role_evidence, entries, quotes)
 
     def _capture_paper_depth(self, games, *, research=()):
         fetch = getattr(self.markets, "fetch_bbo", None)
