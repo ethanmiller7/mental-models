@@ -229,7 +229,10 @@ function propSelection(market, side, threshold) {
   return selection ? `${label} · ${selection}` : label;
 }
 
-function propPassReason(side) {
+function propPassReason(market, side) {
+  if (market.prop_status === "calibration_pending") return "Calibration pending";
+  if (market.prop_status === "large_edge_unverified") return "Large edge needs validation";
+  if (market.prop_status === "quote_unavailable") return "Two-sided quote unavailable";
   if (!finite(side.model)) return "Model % unavailable";
   if (!finite(side.face)) return "Polymarket % unavailable";
   if (!finite(side.edge)) return "Edge unavailable";
@@ -245,7 +248,7 @@ function propChoiceTable(lines) {
       const id = `prop-history-${safe(encodeURIComponent(market.id ?? `${player}-${market.family}`))}`;
       return `<tr class="prop-data-row"><th scope="row" class="prop-player">
         <button class="prop-row-toggle" type="button" aria-expanded="false" aria-controls="${id}">${title}</button>
-        ${playable ? badge(side.tier, side.edge) : `<span class="prop-pass">${propPassReason(side)}</span>`}
+        ${playable ? badge(side.tier, side.edge) : `<span class="prop-pass">${propPassReason(market, side)}</span>`}
       </th>${quoteCells(side)}</tr>
       <tr class="prop-expansion" id="${id}" hidden><td colspan="4">
         ${propHistoryHTML(market, side)}
@@ -286,7 +289,9 @@ function propsTab(markets, sport) {
       ${propChoiceTable(lines)}
     </section>`;
   }).join("");
-  return sections || empty("Player props unavailable", "Polymarket US has no verified player props for this matchup yet.");
+  if (!sections) return empty("Player props unavailable", "Polymarket US has no verified player props for this matchup yet.");
+  const testing = markets.some((market) => market.prop_status === "calibration_pending");
+  return `${testing ? '<p class="inline-note">Calibration pending props show Polymarket prices while model estimates are tested on settled games.</p>' : ""}${sections}`;
 }
 
 function sourceLink(source, label = "Source") {

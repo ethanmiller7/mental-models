@@ -29,7 +29,7 @@ GAME_FIELDS = (
 TEAM_FIELDS = ("id", "name", "abbr", "abbreviation", "logo", "logo_url")
 MARKET_FIELDS = (
     "id", "slug", "url", "label", "family", "category", "player", "player_name", "main",
-    "line", "home_line", "threshold", "rules", "settlement_rules", "description",
+    "line", "home_line", "threshold", "rules", "settlement_rules", "description", "prop_status",
 )
 SIDE_FIELDS = ("id", "key", "label", "team_id", "line", "model", "face", "edge", "tier")
 ROW_FIELDS = ("market_id", "market", "family", "category", "contract", "player", "model", "face", "edge", "tier", "actual", "grade",
@@ -47,18 +47,26 @@ def _team(team):
     return _fields(team, TEAM_FIELDS) if isinstance(team, dict) else team
 
 
-def _market(market, captured, cutoff, depth, selections):
+def _market(market, captured, cutoff, depth, selections, *, pregame=False):
     sides = []
     market_id = str(market["id"])
     selected = selections.get(market_id, {})
+    legacy_prop = pregame and market.get("category") == "player_props" and not market.get("prop_status")
     for side in market["sides"]:
         published = _fields(side, SIDE_FIELDS)
-        if captured and (execution := after_cost_details(market, side, captured, cutoff, depth.get(market_id))):
+        if legacy_prop:
+            for field in ("model", "edge", "tier"):
+                published.pop(field, None)
+        elif (captured and market.get("prop_status") in (None, "calibrated")
+              and (execution := after_cost_details(market, side, captured, cutoff, depth.get(market_id)))):
             execution["paper_selected"] = (selected.get("side") == side["key"]
                                            and execution["status"] != "insufficient")
             published["execution"] = execution
         sides.append(published)
-    return dict(_fields(market, MARKET_FIELDS), sides=sides)
+    published_market = dict(_fields(market, MARKET_FIELDS), sides=sides)
+    if legacy_prop:
+        published_market["prop_status"] = "calibration_pending"
+    return published_market
 
 
 def _game(game, frozen):
@@ -81,14 +89,17 @@ def _game(game, frozen):
         prepared = game
     markets = [market for market in prepared.get("markets", []) if market.get("main") is not False]
     selections = (prepared.get("after_cost") or {}).get("entries", {})
+    pregame = prepared.get("status") == "upcoming"
     published = dict(_fields(prepared, GAME_FIELDS), away=_team(prepared["away"]), home=_team(prepared["home"]),
-                     markets=[_market(market, captured, cutoff, depth, selections) for market in markets])
+                     markets=[_market(market, captured, cutoff, depth, selections, pregame=pregame) for market in markets])
     details = {}
     if (visuals := published.get("visuals")) and visuals.get("score_map"):
         details["score_map"] = visuals["score_map"]
         published["visuals"] = {key: value for key, value in visuals.items() if key != "score_map"}
-    props = {str(market["id"]): data for market in markets
-             if (data := _fields(market.get("prop_projection") or {}, ("expected", "history")))}
+    props = {str(original["id"]): data for original, shown in zip(markets, published["markets"], strict=True)
+             if (data := _fields(original.get("prop_projection") or {},
+                                 ("expected", "history") if shown.get("prop_status") in (None, "calibrated")
+                                 else ("history",)))}
     if props:
         details["props"] = props
     rotation_preview = prepared.get("rotation_preview")

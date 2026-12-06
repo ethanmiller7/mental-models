@@ -22,10 +22,24 @@ NBA_COMPONENTS = {
     "triple_double": NBA_CATEGORIES,
 }
 NFL_ORDER = {"first_td", "team_first_td", "most_passing_yards"}
+NFL_PASSING_FAMILIES = {
+    "pass_attempts", "pass_completions", "passing_yards", "passing_tds",
+    "interceptions_thrown", "most_passing_yards",
+}
 NFL_COMPONENTS = {
     "scrimmage_yards": ("rushing_yards", "receiving_yards"),
     "touchdowns_scored": ("rushing_tds", "receiving_tds", "return_tds", "other_tds"),
 }
+NFL_TD_RATES = {
+    "rushing_tds": ("rushing_attempts", 0.018),
+    "receiving_tds": ("receptions", 0.045),
+    "passing_tds": ("pass_completions", 0.064),
+}
+# Forward-week scoring tests favored pooling roughly 64 opportunities. The
+# prior rate itself is estimated from earlier opportunities in the current
+# position group, with a league fallback when the group is sparse.
+NFL_TD_PRIOR_OPPORTUNITIES = 64
+NFL_RECENT_ROLE_GAMES = 4
 PPR_POINTS = {
     "passing_yards": 0.04, "passing_tds": 4, "interceptions_thrown": -2,
     "rushing_yards": 0.1, "receiving_yards": 0.1, "receptions": 1,
@@ -463,8 +477,17 @@ def _yards(rng, attempts, per_attempt, variation):
     return round(rng.gauss(attempts * per_attempt, sqrt(attempts) * variation))
 
 
-def _nfl_stats(rng, template, means, pace, score_scale, margin, participation, usage):
-    if means["snaps"]:
+def _nfl_stats(rng, template, model, pace, score_scale, margin, participation):
+    means = model["means"]
+    usage = model["usage"]
+    role = model["nfl_role"]
+    offense = role.get("offensive_snaps")
+    if offense:
+        projected_snaps = min(100, offense["recent"] * pace * participation)
+        snap_floor = int(projected_snaps)
+        expected_snaps = snap_floor + (rng.random() < projected_snaps - snap_floor)
+        exposure = expected_snaps / offense["baseline"] if offense["baseline"] else 0
+    elif means["snaps"]:
         base_snaps = .40 * means["snaps"] + .60 * _value(template, "snaps", means["snaps"])
         expected_snaps = _clamp(rng.gauss(base_snaps * pace * participation, 2.5), 0, 100)
         exposure = expected_snaps / max(1, base_snaps)
@@ -477,6 +500,8 @@ def _nfl_stats(rng, template, means, pace, score_scale, margin, participation, u
     pass_factor = environment * _clamp(1 - margin * 0.006, 0.78, 1.24)
     rush_factor = environment * _clamp(1 + margin * 0.008, 0.72, 1.30)
     attempts = _expected_count(rng, template, means, "pass_attempts", pass_factor)
+    if offense:
+        attempts = min(attempts, expected_snaps)
     catches = 0
     completions = _binomial(rng, attempts, _ratio(template, means, "pass_completions", "pass_attempts", 0.62))
     interceptions = min(
@@ -484,18 +509,29 @@ def _nfl_stats(rng, template, means, pace, score_scale, margin, participation, u
         _binomial(rng, attempts, _ratio(template, means, "interceptions_thrown", "pass_attempts", 0.025)),
     )
     carries = _expected_count(rng, template, means, "rushing_attempts", rush_factor)
+    if offense:
+        carries = min(carries, expected_snaps - attempts)
     if means["targets"] is not None:
         targets = _expected_count(rng, template, means, "targets", pass_factor)
+        if offense:
+            targets = min(targets, expected_snaps - attempts - carries)
         catches = _binomial(rng, targets, _ratio(template, means, "receptions", "targets", 0.65))
     elif means["receptions"] is not None:
         catches = _expected_count(rng, template, means, "receptions", pass_factor)
+        if offense:
+            catches = min(catches, expected_snaps - attempts - carries)
 
-    rush_rate = _ratio(template, means, "rushing_tds", "rushing_attempts", 0.018) * score_scale
-    receive_rate = _ratio(template, means, "receiving_tds", "receptions", 0.045) * score_scale
-    passing_rate = _ratio(template, means, "passing_tds", "pass_completions", 0.064) * score_scale
+    rates = model["nfl_td_rates"]
+    rush_rate = rates["rushing_tds"] * score_scale
+    receive_rate = rates["receiving_tds"] * score_scale
+    passing_rate = rates["passing_tds"] * score_scale
     rushing_tds = _binomial(rng, carries, rush_rate)
     receiving_tds = _binomial(rng, catches, receive_rate)
     receiving_yards = _yards(rng, catches, _ratio(template, means, "receiving_yards", "receptions", 10, 55), 9)
+    special_teams = role.get("special_teams_snaps")
+    return_exposure = pace * participation
+    if special_teams:
+        return_exposure *= special_teams["recent"] / special_teams["baseline"] if special_teams["baseline"] else 0
     result = {
         "pass_attempts": attempts,
         "pass_completions": completions,
@@ -508,8 +544,8 @@ def _nfl_stats(rng, template, means, pace, score_scale, margin, participation, u
         "receptions": catches,
         "receiving_yards": receiving_yards,
         "receiving_tds": receiving_tds,
-        "return_tds": _expected_count(rng, template, means, "return_tds", environment),
-        "other_tds": _expected_count(rng, template, means, "other_tds", environment),
+        "return_tds": _poisson(rng, rates["return_tds"] * return_exposure),
+        "other_tds": _poisson(rng, rates["other_tds"] * pace * participation),
         "fumbles_lost": _expected_count(rng, template, means, "fumbles_lost", environment),
         "two_point_conversions": _expected_count(rng, template, means, "two_point_conversions", environment * score_scale),
     }
@@ -534,6 +570,101 @@ NFL_KEYS = (
     "return_tds", "other_tds", "fumbles_lost", "two_point_conversions",
     "snaps",
 )
+
+
+def _nfl_td_evidence(rows):
+    totals = defaultdict(lambda: [0.0, 0.0])
+    for _, weight, player in rows:
+        position = str(player.get("position") or "").upper()
+        stats = _stats(player)
+        for field, (opportunity, _) in NFL_TD_RATES.items():
+            count = box_value(stats, field)
+            exposure = box_value(stats, opportunity)
+            if count is None or not exposure or not 0 <= count <= exposure:
+                continue
+            for group in {position, ""}:
+                total = totals[group, field]
+                total[0] += weight * count
+                total[1] += weight * exposure
+    return totals
+
+
+def _nfl_td_population(history):
+    population = defaultdict(lambda: [0.0, 0.0])
+    players = {}
+    for key, rows in history.items():
+        evidence = _nfl_td_evidence(rows)
+        if not evidence:
+            continue
+        players[key] = evidence
+        for group, (count, exposure) in evidence.items():
+            total = population[group]
+            total[0] += count
+            total[1] += exposure
+    return population, players
+
+
+def _nfl_td_conversion(rows, latest, baselines):
+    population, players = baselines
+    key = identity(latest.get("name")) or str(latest.get("id"))
+    position = str(latest.get("position") or "").upper()
+    own = players.get(key, {})
+    historical = _nfl_td_evidence(rows)
+    rates = {}
+    for field, (_, default) in NFL_TD_RATES.items():
+        league_tds, league_exposure = population.get(("", field), (0.0, 0.0))
+        own_tds, own_exposure = own.get(("", field), (0.0, 0.0))
+        league = ((league_tds - own_tds) / (league_exposure - own_exposure)
+                  if league_exposure > own_exposure else default)
+        role_tds, role_exposure = population.get((position, field), (0.0, 0.0))
+        own_role_tds, own_role_exposure = own.get((position, field), (0.0, 0.0))
+        prior = ((role_tds - own_role_tds + NFL_TD_PRIOR_OPPORTUNITIES * league)
+                 / (role_exposure - own_role_exposure + NFL_TD_PRIOR_OPPORTUNITIES))
+        tds, opportunities = historical.get(("", field), (0.0, 0.0))
+        rates[field] = (tds + NFL_TD_PRIOR_OPPORTUNITIES * prior) / (opportunities + NFL_TD_PRIOR_OPPORTUNITIES)
+
+    # Rare touchdowns outside the standard rush/catch process have no reliable
+    # touch denominator. Regularize known scorers' per-game rate and keep
+    # unlabeled return or recovery roles at zero.
+    for field in ("return_tds", "other_tds"):
+        observations = [(value, weight) for _, weight, player in rows
+                        if (value := box_value(_stats(player), field)) is not None and value >= 0]
+        tds = fsum(value * weight for value, weight in observations)
+        exposure = fsum(weight for _, weight in observations)
+        rates[field] = (tds + 16 * 0.0005) / (exposure + 16) if tds else 0.0
+    return rates
+
+
+def _nfl_snap_roles(rows, current):
+    roles = {}
+    window = current[:NFL_RECENT_ROLE_GAMES]
+    for field in ("offensive_snaps", "special_teams_snaps"):
+        recent = [(value, weight) for _, weight, player in window
+                  if (value := box_value(_stats(player), field)) is not None and 0 <= value <= 150]
+        if len(recent) < 2:
+            continue
+        historical = [(value, weight) for _, weight, player in rows
+                      if (value := box_value(_stats(player), field)) is not None and 0 <= value <= 150]
+        roles[field] = {"recent": _weighted(recent), "baseline": _weighted(historical), "games": len(recent)}
+    return roles
+
+
+def _nfl_passing_workload(current, game_start):
+    # Use recent full-game roles. Relief appearances do not teach the model
+    # what to expect when a different quarterback makes a start.
+    def full_workload(player):
+        stats = _stats(player)
+        played_share = number(stats.get("offensive_snap_share"))
+        if (box_value(stats, "pass_attempts") or 0) <= 0:
+            return False
+        if played_share is not None:
+            return 0.5 <= played_share <= 1
+        return player.get("starter") is True
+
+    recent = current[:2]
+    return (len(recent) == 2 and game_start is not None
+            and all(game_start - played <= timedelta(days=50) and full_workload(player)
+                    for played, _, player in recent))
 
 
 def _nba_role(player):
@@ -569,7 +700,7 @@ def _nba_role_rates(history, teams):
     return {key: totals[key] / minutes for key, minutes in exposure.items() if minutes >= 150}
 
 
-def _player_model(game, market, rows, teams, conditions, sport, nba_priors):
+def _player_model(game, market, rows, teams, conditions, sport, nba_priors, *, nfl_baselines=None):
     rows = _historical_player(rows, market, teams)
     if len(rows) < 2:
         return None
@@ -616,12 +747,17 @@ def _player_model(game, market, rows, teams, conditions, sport, nba_priors):
         for key in (NFL_KEYS if sport == "NFL" else (*NBA_STATS, "minutes"))
         if box_value(_stats(player), key) is not None
     }
-    return {
+    model = {
         "rows": rows, "cdf": cdf, "rng": rng, "means": means, "latest": latest,
         "side": side, "play": play, "limited": limited,
         "usage": _teammate_usage(latest, conditions, sport), "half_probability": half_probability,
         "available_stats": available_stats, "template_share": .48 * mass / (mass + 2.5),
     }
+    if nfl_baselines is not None:
+        model["nfl_role"] = _nfl_snap_roles(rows, current)
+        model["nfl_td_rates"] = _nfl_td_conversion(rows, latest, nfl_baselines)
+        model["nfl_passing_workload"] = _nfl_passing_workload(current, timestamp(game.get("start")))
+    return model
 
 
 def _field_supported(model, family):
@@ -639,9 +775,10 @@ def _field_supported(model, family):
     return family in have
 
 
-def _data_candidates(game, markets, history, teams, conditions, sport):
+def _data_candidates(game, markets, history, teams, conditions, sport, *, nfl_simulator=False):
     models, market_players = {}, {}
     nba_priors = _nba_role_rates(history, teams) if sport == "NBA" else {}
+    nfl_baselines = _nfl_td_population(history) if sport == "NFL" and nfl_simulator else None
     for market in markets:
         name = identity(market.get("player_name"))
         player_id = str(market.get("player_id") or "")
@@ -651,7 +788,8 @@ def _data_candidates(game, markets, history, teams, conditions, sport):
         key = name or player_id
         market_players[str(market.get("id"))] = key
         if key and key not in models:
-            models[key] = _player_model(game, market, rows, teams, conditions, sport, nba_priors)
+            models[key] = _player_model(game, market, rows, teams, conditions, sport, nba_priors,
+                                        nfl_baselines=nfl_baselines)
     order_families = {market.get("family") for market in markets}
     if sport == "NBA" or (sport == "NFL" and order_families & NFL_ORDER):
         game_time = timestamp(game.get("start"))
@@ -672,7 +810,7 @@ def _data_candidates(game, markets, history, teams, conditions, sport):
                 scoring_eligible and bool(order_families & {"first_td", "team_first_td"})
             ):
                 models[key] = _player_model(game, {"player_name": most_recent[2].get("name")},
-                                            rows, teams, conditions, sport, nba_priors)
+                                            rows, teams, conditions, sport, nba_priors, nfl_baselines=nfl_baselines)
     return {key: model for key, model in models.items() if model}, market_players
 
 
@@ -713,12 +851,17 @@ def _result(payout_sum, win_sum, play_sum, expected, weight, independent, model,
             sides[key] = _clamp(settled if is_yes(side) else 1 - settled, 0, 1)
             if independent is not None:
                 independent_sides[key] = _clamp(independent if is_yes(side) else 1 - independent, 0, 1)
-    return {
+    result = {
         "sides": sides, "independent_sides": independent_sides, "expected": round(expected / play_sum, 3),
         "play_probability": round(play_sum / weight, 5),
         "yes_probability_given_play": round(cover_given_play, 6),
         "training_games": len(model["rows"]),
     }
+    offense = model.get("nfl_role", {}).get("offensive_snaps")
+    if offense:
+        result["offensive_role_games"] = offense["games"]
+        result["expected_offensive_snaps"] = round(offense["recent"], 2)
+    return result
 
 
 def _td_order(rng, samples, models, scores, touchdown_budget):
@@ -814,14 +957,17 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
         for result in projected.values():
             result.update(sides={}, reason="shared_score_simulation_unavailable")
         return projected
-    models, market_players = _data_candidates(game, markets, history_by_name, teams, conditions, sport)
+    models, market_players = _data_candidates(game, markets, history_by_name, teams, conditions, sport, nfl_simulator=True)
     usable = []
     for market in markets:
         market_id = str(market.get("id"))
         key = market_players[market_id]
         family = market.get("family")
         model = models.get(key)
-        if model and _field_supported(model, family) and (family in NFL_ORDER or clears(0, market) is not None):
+        if sport == "NFL" and model and family in NFL_PASSING_FAMILIES and not model["nfl_passing_workload"]:
+            projected[market_id].update(sides={}, reason="nfl_passing_role_unverified",
+                                        training_games=len(model["rows"]))
+        elif model and _field_supported(model, family) and (family in NFL_ORDER or clears(0, market) is not None):
             usable.append((market_id, market, key, family))
         else:
             projected[market_id].update(sides={}, reason="verified_player_history_unavailable",
@@ -844,16 +990,19 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
         side = next((side for side in market.get("sides") or () if is_yes(side)), {})
         market_details.append((market_id, market, key, family, number(side.get("face")),
                                _settles_fair(market), _protected(market)))
+    eligible_passers = set()
     if "most_passing_yards" in order_families:
-        eligible_sides = {
-            model["side"] for model in active_models.values()
-            if (model["means"].get("pass_attempts") or 0) >= 3
-        }
-        if eligible_sides != {"away", "home"}:
+        passers_by_side = defaultdict(set)
+        for key, model in active_models.items():
+            if model["nfl_passing_workload"] and model["play"] > 0:
+                passers_by_side[model["side"]].add(key)
+        if len(passers_by_side["away"]) != 1 or len(passers_by_side["home"]) != 1:
             for market_id, _, _, family, *_ in market_details:
                 if family == "most_passing_yards":
                     projected[market_id].update(sides={}, reason="opposing_passer_history_unavailable")
             market_details = [row for row in market_details if row[3] != "most_passing_yards"]
+        else:
+            eligible_passers = passers_by_side["away"] | passers_by_side["home"]
 
     supplied_weights = draws.get("weights")
     weights = supplied_weights if supplied_weights is not None and len(supplied_weights) == len(away) else [1 / len(away)] * len(away)
@@ -893,7 +1042,7 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
                 rotation[key] = minutes, template, score_scale
             else:
                 margin = (a_score - h_score) if side == "away" else (h_score - a_score)
-                stats = _nfl_stats(r, template, model["means"], pace, score_scale, margin, participation, model["usage"])
+                stats = _nfl_stats(r, template, model, pace, score_scale, margin, participation)
                 samples[key] = (stats, True, first_half_only)
         if sport == "NBA":
             minutes = _rotation_minutes({key: values[0] for key, values in rotation.items()}, team_sides, complete_rotation, length)
@@ -909,8 +1058,9 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
         if order_families & {"first_td", "team_first_td"}:
             first_td, team_first = _td_order(rng, samples, active_models, scores, touchdowns)
         leaders = set()
-        if "most_passing_yards" in order_families:
-            passers = {key: stats["passing_yards"] for key, (stats, _, _) in samples.items() if stats.get("pass_attempts", 0) > 0}
+        if eligible_passers:
+            passers = {key: stats["passing_yards"] for key, (stats, _, _) in samples.items()
+                       if key in eligible_passers and stats.get("pass_attempts", 0) > 0}
             if passers:
                 top = max(passers.values())
                 leaders = {key for key, yards in passers.items() if yards == top}
