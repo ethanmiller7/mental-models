@@ -407,6 +407,34 @@ class Historical:
 
         return _json_cache(self.cache_dir / f"{sport}-{year}-players.json", refresh, refreshed) or []
 
+    def _label_nfl_qb_starts(self, rows):
+        participants = defaultdict(set)
+        for row in rows:
+            if row.get("position") == "QB" and row.get("team_id"):
+                participants[row["game_id"], row["start"], row["team_id"]].add(row["id"])
+        if not participants:
+            return rows
+
+        starters = defaultdict(set)
+        for game in self._nfl_schedule().values():
+            if game["status"] != "final":
+                continue
+            for side in ("away", "home"):
+                team = game[side]
+                key = game["id"], game["start"], team["id"]
+                if key in participants and team.get("qb_id"):
+                    starters[key].add(team["qb_id"])
+
+        verified = {key: next(iter(ids)) for key, ids in starters.items()
+                    if len(ids) == 1 and ids.issubset(participants[key])}
+        # Join on read so an existing player-stat cache also receives verified labels.
+        return [
+            {**row, "starter": row["id"] == starter}
+            if row.get("position") == "QB"
+            and (starter := verified.get((row["game_id"], row["start"], row.get("team_id")))) else row
+            for row in rows
+        ]
+
     def player_history(self, sport: str, before: date):
         from .sports import CENTRAL
 
@@ -417,4 +445,6 @@ class Historical:
             max_age = self.refresh if index == 0 else 45 * 86400
             rows.extend(self._player_stats(sport, year, max_age))
         filtered = [row for row in rows if datetime.fromisoformat(row["start"]).astimezone(CENTRAL).date() < before]
+        if sport == "NFL":
+            filtered = self._label_nfl_qb_starts(filtered)
         return sorted(filtered, key=lambda row: (row["start"], row["id"]))

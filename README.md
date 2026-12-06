@@ -38,6 +38,7 @@ The slate shows games for the current Central Time date. Results includes the fr
 - Coverage varies by sport, game, and market. Incomplete official settlement evidence can leave a grade pending until the source appears.
 - Broadcast Nuggets queries historical evidence separately from the modeling inputs.
 - Forecast input tests log independent and conservatively market-adjusted trials for pace, availability, and sport-specific inputs. They compare the same pregame contract with the live model and the Polymarket midpoint. The original 50-game scorecard remains available as an early evaluation cohort.
+- The NFL confirmed starter workload trial compares pass-attempt forecasts for quarterbacks with limited starting history. Matched official team announcements and past starter workloads feed the pregame experiment. Results lists it under Player prop experiments when eligible forecasts freeze.
 - Pregame coverage shows the quote and availability observations collected near 60, 30, 15, and 5 minutes before start. Each observation has its actual recorded time. Late observations supplement the 15-minute freeze.
 - After-cost paper results track one side per qualifying exact contract, including moneylines when available. The paper rule compares expected settlement payout with the buy price and standard app/web fee, with a one-cent buffer. Quote-only estimates and entries with verified order size have separate returns. Earlier paper selections remain in their historical report.
 

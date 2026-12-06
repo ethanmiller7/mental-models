@@ -14,6 +14,7 @@ from pipeline.ledger.observations import book_observation, event_observation, ne
 from pipeline.ledger.paper import depth_evidence, depth_targets, qualify_after_cost
 from pipeline.ledger.settlement import grade_market
 from pipeline.models.joint_score import InsufficientHistory, forecast_game, prepare_ratings
+from pipeline.models.nfl_starter_shadow import forecast_nfl_starter_shadow
 from pipeline.models.prop_shadow import forecast_prop_shadow
 from pipeline.models.props import project_props
 from pipeline.models.ratings import identity
@@ -33,6 +34,7 @@ PAPER_DEPTH_TIMEOUT = 1.0
 RESEARCH_BOOK_LIMIT = 5
 LATE_PICK_BOOK_LIMIT = 3
 LATE_AVAILABILITY_LIMIT = 12
+NFL_STARTER_REFRESH_MAX_AGE = timedelta(minutes=10)
 
 
 def _source(label, operation, *args, **kwargs):
@@ -233,6 +235,48 @@ class Pipeline:
                 quote_jobs[key] = (game, event_lists[game["sport"]], before_freeze, late_news)
         return event_lists, _parallel(quote_jobs, lambda job: self._quote(*job))
 
+    def _nfl_starter_evidence(self, game):
+        if game["sport"] != "NFL":
+            return []
+        saved = read_json(self.journal.working("nfl_starter_evidence", game), {})
+        return saved.get("reports", []) if saved.get("scheduled_start") == game["start"] else []
+
+    def _capture_nfl_starter_evidence(self, entries, quotes):
+        fetch = getattr(self.sports, "confirmed_nfl_starters", None)
+        if not callable(fetch):
+            return
+        checked = self.clock()
+        jobs = {}
+        for key, (game, before_freeze) in entries.items():
+            if not before_freeze or game["sport"] != "NFL":
+                continue
+            start = pregame_start(game)
+            cutoff = start - FREEZE_LEAD
+            if not start - PREGAME_WINDOW <= checked < cutoff:
+                continue
+            offered = quotes.get(key, (None,))[0] or ()
+            if not any(market.get("category") == "player_props" and market.get("family") == "pass_attempts"
+                       for market in offered):
+                continue
+            path = self.journal.working("nfl_starter_evidence", game)
+            saved = read_json(path, {})
+            if (saved.get("scheduled_start") == game["start"] and saved.get("checked_at")
+                    and checked - instant(saved["checked_at"]) < NFL_STARTER_REFRESH_MAX_AGE):
+                continue
+            jobs[key] = game, cutoff, path
+
+        def read(job):
+            game, cutoff, path = job
+            if self.clock() >= cutoff:
+                return
+            reports = _source(f"{game_key(game)} confirmed starters", fetch, game, cutoff)
+            observed = self.clock()
+            if observed <= cutoff:
+                write_json(path, {"scheduled_start": game["start"], "checked_at": stamp(observed),
+                                  "reports": reports or []})
+
+        _parallel(jobs, read, workers=4)
+
     def _save_slate(self, previous, games, date, sources):
         keep_from = date - timedelta(days=3)
         retained = sorted((game for game in games.values() if day(game["start"]) >= keep_from),
@@ -348,7 +392,8 @@ class Pipeline:
             sport = game["sport"]
             observed = {name: value for name, value in game.items()
                         if name not in {"projection", "independent_projection", "visuals", "markets", "training", "shadow",
-                                        "prop_shadow", "rotation_preview", "after_cost", "injuries", "weather", "injury_coverage", "nuggets",
+                                        "prop_shadow", "nfl_starter_shadow", "rotation_preview", "after_cost",
+                                        "injuries", "weather", "injury_coverage", "nuggets",
                                         "freeze", "captured_at"}}
             view = _forecast_view(observed, offered, conditions, histories[sport][0],
                                   calibration.get(sport, {}), captured, ratings[sport])
@@ -358,6 +403,13 @@ class Pipeline:
                 forecasts[key] = (captured, ready_at, view)
                 if ready_at <= cutoff:
                     view["after_cost"] = qualify_after_cost(view["markets"], captured, cutoff)
+                    if sport == "NFL":
+                        reports = _source(f"{game_key(game)} saved starter evidence", self._nfl_starter_evidence, game)
+                        shadow_conditions = {**conditions, "nfl_starters": reports or []}
+                        trial = _source(f"{game_key(game)} starter shadow", forecast_nfl_starter_shadow,
+                                        observed, shadow_conditions, histories[sport][0], captured, view["markets"])
+                        if trial and self.clock() <= cutoff:
+                            view["nfl_starter_shadow"] = trial
                 else:
                     view.pop("shadow", None)
                     view.pop("prop_shadow", None)
@@ -391,6 +443,7 @@ class Pipeline:
         if candidate_inputs or research:
             _source("Polymarket US paper depth supplement", self._capture_paper_depth,
                     [games[key] for key in candidate_inputs], research=research)
+        _source("NFL starter shadow evidence", self._capture_nfl_starter_evidence, entries, quotes)
 
     def _capture_paper_depth(self, games, *, research=()):
         fetch = getattr(self.markets, "fetch_bbo", None)
