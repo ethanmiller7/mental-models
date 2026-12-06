@@ -365,7 +365,8 @@ def _loss(p, outcome):
     return -log(p if outcome else 1 - p)
 
 
-def prop_shadow_scorecard(entries, *, field="prop_shadow", version=VERSION, families=None, binary_only=False):
+def prop_shadow_scorecard(entries, *, field="prop_shadow", version=VERSION, families=None, binary_only=False,
+                          baselines=BASELINES, live_forecast=None):
     """Aggregate paired outcomes by matchup so many props cannot inflate evidence."""
     cohorts, coverage = defaultdict(lambda: defaultdict(dict)), defaultdict(lambda: defaultdict(set))
     for frozen, rows in entries:
@@ -389,9 +390,13 @@ def prop_shadow_scorecard(entries, *, field="prop_shadow", version=VERSION, fami
             prediction = shadow["markets"].get(mid)
             if not prediction or not row.get("primary") or not row.get("settled_at"):
                 continue
+            recorded = row.get("forecasts") or {}
+            live = row.get("model") if live_forecast is None else recorded.get(live_forecast)
+            if live_forecast is not None and recorded.get("prop_version") != prediction.get("live_version"):
+                continue
             if (instant(row["settled_at"]) <= instant(frozen["captured_at"])
                     or row["id"] != f"{game_id}:{mid}:{prediction['side']}"
-                    or row.get("family") != prediction["family"] or row.get("model") != prediction["live"]
+                    or row.get("family") != prediction["family"] or live != prediction["live"]
                     or row.get("face") != prediction["polymarket"] or not _probability(row.get("payout"))):
                 continue
             if binary_only and (row.get("grade") not in {"WIN", "LOSS"} or row["payout"] != int(row["grade"] == "WIN")):
@@ -401,7 +406,7 @@ def prop_shadow_scorecard(entries, *, field="prop_shadow", version=VERSION, fami
     for (sport, family), counts in sorted(coverage.items()):
         grouped = cohorts[sport, family]
         comparison = {}
-        for baseline in BASELINES:
+        for baseline in baselines:
             values, cash = [], []
             for markets in grouped.values():
                 available = [(row, payout, grade) for row, payout, grade in markets.values() if _probability(row[baseline])]

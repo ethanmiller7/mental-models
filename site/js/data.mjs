@@ -62,7 +62,7 @@ export function readRoute(hash) {
     const tab = segments[3] || "lines";
     return {sport, view: "game", id: segments[2], tab};
   }
-  return {sport, view: segments[1] === "results" ? "results" : "today"};
+  return {sport, view: ["results", "stats"].includes(segments[1]) ? segments[1] : "today"};
 }
 
 export function routeLink(sport, view, id = "", tab = "lines") {

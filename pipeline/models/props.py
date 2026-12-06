@@ -424,9 +424,9 @@ def _nba_stats(rng, template, means, pace, score_scale, minutes, usage, template
     return result
 
 
-def _nba_minutes(rng, template, baseline, participation, length):
+def _nba_minutes(rng, template, baseline, participation, length, *, shift=0):
     historical = _value(template, "minutes", baseline)
-    minutes = (0.35 * baseline + 0.65 * historical) * length / 48
+    minutes = (0.35 * baseline + 0.65 * historical + shift) * length / 48
     return _clamp(rng.gauss(minutes, 2.1) * participation, 0, length)
 
 
@@ -923,7 +923,7 @@ def _cap_scoring(rng, samples, team_sides, scores, touchdowns, sport):
                 values["points"] += 3 * values.get("threes", 0)
 
 
-def project_props(game, markets, history, conditions, score_draws=None, *, as_of=None):
+def project_props(game, markets, history, conditions, score_draws=None, *, as_of=None, nba_minutes_shift=None):
     """Return contract probabilities, exact side keys, and evidence for all props.
 
     Missing historical inputs or unrecognized wording leave the row inspectable
@@ -980,6 +980,11 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
     active_models = models if sport == "NBA" or order_families else {
         key: model for key, model in models.items() if key in tracked_players
     }
+    minutes_shifts = {}
+    if sport == "NBA" and nba_minutes_shift is not None:
+        minutes_shifts = nba_minutes_shift(history_by_name, active_models, teams, limit)
+        if not minutes_shifts:
+            return projected
     team_sides = {key: model["side"] for key, model in active_models.items()}
     complete_rotation = {side: sum(model["means"].get("minutes") or 0 for model in active_models.values()
                                   if model["side"] == side) >= 205 for side in ("away", "home")}
@@ -1038,7 +1043,8 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
             if first_half_only:
                 participation *= 0.47
             if sport == "NBA":
-                minutes = _nba_minutes(r, template, model["means"]["minutes"], participation, length)
+                minutes = _nba_minutes(r, template, model["means"]["minutes"], participation, length,
+                                       shift=minutes_shifts.get(key, 0))
                 rotation[key] = minutes, template, score_scale
             else:
                 margin = (a_score - h_score) if side == "away" else (h_score - a_score)
