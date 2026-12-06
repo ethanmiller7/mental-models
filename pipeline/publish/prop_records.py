@@ -1,22 +1,41 @@
-"""Count the preferred frozen contract for every archived player prop market."""
+"""Summarize frozen result records by market, tier, and forecast signal."""
 
 from json import dumps
+from math import inf
 
+from pipeline.common import SPORTS
 from pipeline.ledger.metrics import GRADE_KEYS, TIERS
 from pipeline.sources.polymarket import PROP_TYPES
 
 
-PROP_TIERS = (*TIERS, "UNRATED")
+RESULT_TIERS = (*TIERS, "UNRATED")
 SKIP_KEYS = {"good_skip": "good_skips", "would_have_hit": "would_have_hit"}
 COUNT_KEYS = (*GRADE_KEYS.values(), "pending", *SKIP_KEYS.values())
+SIGNALS = ("caution", "negative_edge_favorite", "positive_edge_underdog")
 
 
 def _record():
     return {
         "total": dict.fromkeys(COUNT_KEYS, 0),
-        "by_tier": {tier: dict.fromkeys(COUNT_KEYS, 0) for tier in PROP_TIERS},
-        "archive_paths_by_tier": {tier: set() for tier in PROP_TIERS},
+        "by_tier": {tier: dict.fromkeys(COUNT_KEYS, 0) for tier in RESULT_TIERS},
+        "archive_paths_by_tier": {tier: set() for tier in RESULT_TIERS},
     }
+
+
+def _group(families):
+    return {**_record(), "stats": {family: _record() for family in families}}
+
+
+def _tier(row):
+    tier = str(row.get("tier")).upper().replace("_", " ").strip()
+    return tier if tier in TIERS else "UNRATED"
+
+
+def _prop_family(row):
+    category = str(row.get("category") or "").lower()
+    if row["sport"] in PROP_TYPES and ("prop" in category or "player" in category or row.get("player")):
+        return str(row.get("family") or "other").lower()
+    return None
 
 
 def _count(record, tier, row, archive_path):
@@ -31,26 +50,40 @@ def _count(record, tier, row, archive_path):
     record["archive_paths_by_tier"][tier].add(archive_path)
 
 
+def _count_group(group, family, tier, row, archive_path):
+    _count(group, tier, row, archive_path)
+    _count(group["stats"][family], tier, row, archive_path)
+
+
 def _publish_paths(record):
     paths = record["archive_paths_by_tier"]
     record["archive_paths"] = sorted(set().union(*paths.values()), reverse=True)
-    record["archive_paths_by_tier"] = {tier: sorted(paths[tier], reverse=True) for tier in PROP_TIERS}
+    record["archive_paths_by_tier"] = {tier: sorted(paths[tier], reverse=True) for tier in RESULT_TIERS}
+
+
+def _publish_group(group):
+    _publish_paths(group)
+    group["tiers"] = list(RESULT_TIERS)
+    stats = []
+    for family, stat in sorted(group["stats"].items()):
+        _publish_paths(stat)
+        stats.append({"family": family, **stat})
+    group["stats"] = stats
+    return group
 
 
 def prop_records(archived_rows):
-    records = {sport: _record() for sport in PROP_TYPES}
-    stats = {sport: {family: _record() for family in sorted(set(types.values()))}
-             for sport, types in PROP_TYPES.items()}
+    records = {sport: _group(set(types.values())) for sport, types in PROP_TYPES.items()}
     markets = {}
     for archive_path, rows in archived_rows:
         for row in rows:
             sport = row["sport"]
-            category = str(row.get("category") or "").lower()
-            if sport not in records or not ("prop" in category or "player" in category or row.get("player")):
+            family = _prop_family(row)
+            if family is None:
                 continue
-            family = str(row.get("family") or "other").lower()
-            if family not in stats[sport]:
-                stats[sport][family] = _record()
+            stats = records[sport]["stats"]
+            if family not in stats:
+                stats[family] = _record()
             model = row.get("model")
             if type(model) not in (int, float) or not 0 <= model <= 1:
                 continue
@@ -72,18 +105,54 @@ def prop_records(archived_rows):
     for row, family, archive_path, tied in markets.values():
         if tied:
             continue
-        sport = row["sport"]
-        tier = str(row.get("tier")).upper().replace("_", " ").strip()
-        if tier not in TIERS:
-            tier = "UNRATED"
-        _count(records[sport], tier, row, archive_path)
-        _count(stats[sport][family], tier, row, archive_path)
+        _count_group(records[row["sport"]], family, _tier(row), row, archive_path)
 
-    for sport, record in records.items():
-        _publish_paths(record)
-        record["tiers"] = list(PROP_TIERS)
-        record["stats"] = []
-        for family, stat in sorted(stats[sport].items()):
-            _publish_paths(stat)
-            record["stats"].append({"family": family, **stat})
-    return records
+    return {sport: _publish_group(record) for sport, record in records.items()}
+
+
+def _signals(row, tier):
+    model = row.get("model")
+    if type(model) not in (float, int) or not 0 <= model <= 1:
+        return
+    if tier == "CAUTION":
+        yield "caution"
+    edge = row.get("edge")
+    if type(edge) not in (float, int) or not -inf < edge < inf:
+        return
+    if model > .5 and edge < 0:
+        yield "negative_edge_favorite"
+    elif model < .5 and edge > 0:
+        yield "positive_edge_underdog"
+
+
+def game_line_and_signal_records(archived_rows, line_families):
+    lines = {sport: _group(line_families) for sport in SPORTS}
+    signals = {sport: {"lines": {signal: _group(line_families) for signal in SIGNALS}} for sport in SPORTS}
+    for sport, types in PROP_TYPES.items():
+        signals[sport]["props"] = {signal: _group(set(types.values())) for signal in SIGNALS}
+
+    for archive_path, rows in archived_rows:
+        for row in rows:
+            sport = row["sport"]
+            family = _prop_family(row)
+            if family is not None:
+                groups = signals[sport]["props"]
+                for group in groups.values():
+                    if family not in group["stats"]:
+                        group["stats"][family] = _record()
+            elif row.get("main_line"):
+                family = row["family"]
+                groups = signals[sport]["lines"]
+            else:
+                continue
+            tier = _tier(row)
+            if row.get("main_line") and row.get("line_track"):
+                _count_group(lines[sport], family, tier, row, archive_path)
+            for signal in _signals(row, tier):
+                _count_group(groups[signal], family, tier, row, archive_path)
+
+    return {sport: _publish_group(record) for sport, record in lines.items()}, {
+        sport: {mode: {signal: _publish_group(record) for signal, record in groups.items()}
+                for mode, groups in modes.items()}
+        for sport, modes in signals.items()
+    }

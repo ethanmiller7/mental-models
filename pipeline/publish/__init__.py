@@ -18,7 +18,7 @@ from pipeline.models.nfl_starter_shadow import VERSION as NFL_STARTER_SHADOW_VER
 from pipeline.models.postgame_rarity import postgame_rarity
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
-from pipeline.publish.prop_records import prop_records
+from pipeline.publish.prop_records import game_line_and_signal_records, prop_records
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
 SCHEMA = 1
@@ -33,7 +33,7 @@ MARKET_FIELDS = (
 )
 SIDE_FIELDS = ("id", "key", "label", "team_id", "line", "model", "face", "edge", "tier")
 ROW_FIELDS = ("market_id", "market", "family", "category", "contract", "player", "model", "face", "edge", "tier", "actual", "grade",
-              "record_kind", "line_track", "skip_outcome")
+              "record_kind", "main_line", "line_track", "skip_outcome")
 FREEZE_FIELDS = ("status", "cutoff", "captured_at")
 LINE_FAMILIES = {"moneyline": {"home", "away"}, "spread": {"home", "away"}, "total": {"over", "under"}}
 SKIP_OUTCOMES = {"LOSS": "good_skip", "WIN": "would_have_hit"}
@@ -153,10 +153,19 @@ def _track_game_lines(frozen, rows, tracks):
         return
     game = frozen["game"]
     by_family = defaultdict(list)
+    main_by_id = {}
     for market in game.get("markets", []):
-        if market.get("main") is not False and market.get("family") in LINE_FAMILIES:
-            by_family[market["family"]].append(market)
-    by_id = {row["id"]: row for row in rows}
+        if market.get("family") in LINE_FAMILIES:
+            main = market.get("main") is not False
+            main_by_id[str(market["id"])] = main
+            if main:
+                by_family[market["family"]].append(market)
+    by_id = {}
+    for row in rows:
+        by_id[row["id"]] = row
+        market_id = row.get("market_id")
+        if market_id in main_by_id:
+            row["main_line"] = main_by_id[market_id]
     for family, markets in by_family.items():
         if len(markets) != 1:
             continue
@@ -274,8 +283,9 @@ def _archive(journal, frozen_records, observations, actual_starts):
         active_trials, field="nfl_active_shadow", version=NFL_ACTIVE_SHADOW_VERSION, families=NFL_ACTIVE_FAMILIES,
         binary_only=True,
     )
+    line_records, result_signals = game_line_and_signal_records(frozen_rows, LINE_FAMILIES)
     return archives, {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics,
-                      "prop_records": prop_records(frozen_rows),
+                      "prop_records": prop_records(frozen_rows), "line_records": line_records, "result_signals": result_signals,
                       "game_line_tracks": line_tracks, "disagreements": disagreement_scorecard(disagreement_rows),
                       "shadow": shadow_scorecard(shadow_entries), "shadow_experiments": shadow_experiments(shadow_entries),
                       "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
