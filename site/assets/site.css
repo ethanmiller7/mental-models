@@ -147,22 +147,6 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
 .contract-market-link:hover { text-decoration: underline; }
 .contract-rules { margin-top: 8px; color: var(--muted); font-size: .79rem; line-height: 1.5; }
 .contract-rules summary { cursor: pointer; color: var(--purple-bright); width: fit-content; }
-.rotation-panel > summary { cursor: pointer; color: var(--purple-bright); font-weight: 700; }
-.rotation-panel[open] > summary { margin-bottom: 12px; }
-.rotation-controls { display: flex; flex-wrap: wrap; gap: 10px; align-items: end; margin-bottom: 13px; }
-.rotation-controls .field { min-width: 0; max-width: 100%; }
-.rotation-toggle { display: inline-flex; gap: 3px; width: fit-content; padding: 3px; border: 1px solid var(--stroke); border-radius: 8px; }
-.rotation-toggle button { padding: 6px 13px; border: 1px solid transparent; border-radius: 5px; background: none; color: var(--muted); font-size: .81rem; }
-.rotation-toggle button[aria-pressed="true"] { border-color: #a855f766; background: #a855f725; color: var(--text); }
-.rotation-comparison { display: grid; gap: 6px; max-width: 650px; }
-.rotation-source { font-size: .75rem; }
-.rotation-table th, .rotation-table td { padding-top: 7px; padding-bottom: 7px; }
-.rotation-table th { white-space: normal; }
-.rotation-table th[scope="row"] { color: var(--text); overflow-wrap: anywhere; }
-.rotation-table th:not(:first-child), .rotation-table td { width: 25%; text-align: right; }
-.rotation-focal th[scope="row"] { color: var(--muted); }
-.rotation-change { display: inline-block; margin-left: 6px; color: var(--muted); }
-.rotation-gain { color: var(--purple-bright); }
 .news-panel > summary { cursor: pointer; color: var(--purple-bright); font-weight: 700; }
 .news-panel[open] > summary { margin-bottom: 12px; }
 .news-control { max-width: 360px; margin-bottom: 12px; }

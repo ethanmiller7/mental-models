@@ -5,7 +5,6 @@ import {
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
 import {bindNewsPanel, readNewsState} from "./news.mjs";
 import {resultsShell, updateResults} from "./results.mjs";
-import {bindRotationPanel, readRotationState} from "./rotation.mjs";
 
 const SLOT = 300_000;
 const STALE_AFTER = 35 * 60_000;
@@ -17,7 +16,7 @@ const feedStatus = document.querySelector("#feed-status");
 const heading = document.querySelector("#page-title");
 const dateLine = document.querySelector("#date-line");
 const announcement = document.querySelector("#announcement");
-const defaultFilters = () => ({search: "", category: "", tier: "", grade: "", page: 1});
+const defaultFilters = () => ({mode: "lines", category: "", scope: "tracked", search: "", grade: "", tier: "", page: 1});
 
 let route = readRoute(location.hash);
 let slate = null;
@@ -102,11 +101,7 @@ function renderMatchup(game, now) {
   if (matchupNewsState?.key !== key) matchupNewsState = {key, controls: null};
   else if (hub.tab === "lines") matchupNewsState.controls = readNewsState(view, game.id) ?? matchupNewsState.controls;
   if (hub.tab !== "visuals") {
-    const lines = hub.tab === "lines";
-    const rotation = lines && game.sport === "NBA";
-    const rotationState = rotation ? readRotationState(view, game.id) : null;
-    if (replaceView(hub.html) && lines) {
-      if (rotation) bindRotationPanel(view, game, rotationState);
+    if (replaceView(hub.html) && hub.tab === "lines") {
       bindNewsPanel(view, game, matchupNewsState.controls);
     }
     return;
@@ -143,13 +138,14 @@ function renderMatchup(game, now) {
 
 function renderResults(now) {
   const state = perSport.get(route.sport);
-  if (!renderedResults || renderedResults.sport !== route.sport || renderedResults.index !== index) {
+  if (!renderedResults || renderedResults.sport !== route.sport || renderedResults.index !== index
+      || renderedResults.mode !== state.filters.mode) {
     const focus = view.contains(document.activeElement) ? document.activeElement : null;
     const selected = focus?.type === "search" ? [focus.selectionStart, focus.selectionEnd] : null;
     const openDrawers = new Set([...view.querySelectorAll("details[data-results-drawer][open]")].map((drawer) => drawer.dataset.resultsDrawer));
     view.innerHTML = resultsShell(index, route.sport, state.filters, chosenSport().props);
     renderedHtml = "";
-    renderedResults = {sport: route.sport, index};
+    renderedResults = {sport: route.sport, index, mode: state.filters.mode};
     for (const drawer of view.querySelectorAll("details[data-results-drawer]")) {
       drawer.open = openDrawers.has(drawer.dataset.resultsDrawer);
     }
@@ -227,8 +223,8 @@ function render() {
 
 function withMatchupDetail(game) {
   if (!matchupDetail || game.details?.version !== matchupDetail.version) return game;
-  const {score_map, props, movement, final_score, rotation_preview, news_movement, postgame_rarity} = matchupDetail;
-  return {...game, movement, final_score, rotation_preview, news_movement, postgame_rarity,
+  const {score_map, props, movement, final_score, news_movement} = matchupDetail;
+  return {...game, movement, final_score, news_movement,
     visuals: score_map ? {...game.visuals, score_map} : game.visuals,
     markets: props && route.tab === "props" ? game.markets.map((market) => Object.hasOwn(props, market.id)
       ? {...market, prop_projection: props[market.id]} : market) : game.markets};
@@ -237,7 +233,7 @@ function withMatchupDetail(game) {
 async function fetchMatchupDetail() {
   const game = selectedGame();
   const descriptor = game?.details;
-  const lineDetails = route.tab === "lines" && (descriptor?.rotation || descriptor?.news);
+  const lineDetails = route.tab === "lines" && descriptor?.news;
   if (!lineDetails && !["props", "visuals"].includes(route.tab)) return;
   if (!descriptor || descriptor.version === matchupDetail?.version || descriptor.version === matchupRequest?.version) return;
   matchupRequest = descriptor;
@@ -386,10 +382,18 @@ view.addEventListener("click", (event) => {
   if (button.dataset.action === "retry-slate") void fetchSlate();
   if (route.view !== "results") return;
   const state = perSport.get(route.sport);
-  if (button.dataset.trackFamily) {
+  const mode = button.dataset.resultsMode;
+  if ((mode === "lines" || mode === "props") && mode !== state.filters.mode) {
+    if (mode === "props" && !chosenSport().props) return;
+    Object.assign(state.filters, {mode, category: "", scope: mode === "props" ? "all" : "tracked", page: 1});
+    renderResults(Date.now());
+    view.querySelector(`[data-results-mode="${mode}"]`)?.focus({preventScroll: true});
+  } else if (button.dataset.trackFamily) {
     const market = view.querySelector('#ledger-filters select[name="category"]');
-    market.value = button.dataset.trackFamily;
-    market.dispatchEvent(new Event("change", {bubbles: true}));
+    if (market) {
+      market.value = button.dataset.trackFamily;
+      market.dispatchEvent(new Event("change", {bubbles: true}));
+    }
     view.querySelector("#market-ledger-title")?.focus();
   } else if (button.dataset.page) {
     state.filters.page = Number(button.dataset.page);

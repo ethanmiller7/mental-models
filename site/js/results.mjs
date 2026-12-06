@@ -1,25 +1,26 @@
 import {
-  DASH, GRADES, TIERS, badge, dateStamp, decimal, edgeClass, edgeLabel, finite, marketCategory,
+  DASH, GRADES, TIERS, badge, dateKey, dateStamp, decimal, edgeClass, edgeLabel, finite, marketCategory,
   marketFamily, normalizedTier, outcomeGrade, pct, routeLink, safe, stat, teamLabel,
 } from "./data.mjs";
 import {bindCalibration, calibrationChart} from "./calibration.mjs";
 import {empty} from "./games.mjs";
 import {marketName, paperScorecard} from "./paper.mjs";
-import {postgameRarityPanel} from "./postgame-rarity.mjs";
 
-const PAGE_SIZE = 50;
+const PAGE_SIZE = 30;
 const gameLineTracks = [["moneyline", "Moneyline"], ["spread", "Spread"], ["total", "Total"]];
-const disagreementPercent = new Intl.NumberFormat("en-US", {style: "percent", maximumFractionDigits: 2});
-const disagreementOutcomes = {
-  model_wins: "Model was right", polymarket_wins: "Polymarket was right", pending: "Pending", voids: "Void", splits: "Split",
-};
+const lineNames = {winner: "Moneyline", spread: "Spread", total: "Total"};
+const lineOrder = {winner: 0, spread: 1, total: 2};
+const propNames = {touchdowns_scored: "Anytime Touchdowns", first_td: "First Touchdown", team_first_td: "First Touchdown by Team",
+  pass_attempts: "Passing Attempts", pass_completions: "Passing Completions", double_double: "Double-Double", triple_double: "Triple-Double"};
+const gradeCounts = Object.fromEntries([["WIN", "wins"], ["LOSS", "losses"], ["PUSH", "pushes"],
+  ["VOID", "voids"], ["SPLIT", "splits"], ["PENDING", "pending"]]);
 const forecasts = [
   ["raw", "Raw Polymarket midpoint"], ["recalibrated", "Recalibrated midpoint"],
   ["independent", "Independent sports model"], ["blend", "Market-anchored blend"],
 ];
 
 function categoryOf(row) {
-  if (!row.category && !row.player && row.market === "Game") return "";
+  if (!row.player && !row.family && row.market === "Game") return "";
   return marketCategory(row);
 }
 
@@ -28,13 +29,13 @@ function tierOf(row) {
 }
 
 function matchup(row, showVisuals) {
-  const teams = !row.away && !row.home ? safe(row.matchup ?? DASH) : teamLabel(row.away) + teamLabel(row.home);
-  if (!showVisuals && !row.away && !row.home) return teams;
+  const teams = !row.away && !row.home ? safe(row.matchup ?? DASH)
+    : `${teamLabel(row.away)}<span class="results-versus" aria-label="at">@</span>${teamLabel(row.home)}`;
   const label = row.matchup || [row.away, row.home].map((team) =>
     team?.name ?? team?.abbr ?? (typeof team === "string" ? team : "")).filter(Boolean).join(" vs. ");
   const link = showVisuals ? `<a class="source-link" href="${safe(routeLink(row.sport, "game", row.game_id, "visuals"))}"
     ${label ? `aria-label="Visuals for ${safe(label)}"` : ""}>Visuals</a>` : "";
-  return `<div class="ledger-matchup">${teams}${link}</div>`;
+  return `<div class="results-matchup">${teams}</div>${link}`;
 }
 
 function actualValue(actual) {
@@ -89,66 +90,45 @@ function recordKpis(metrics) {
 
 function gameLineRecords(index, sport) {
   const tracks = index?.game_line_tracks?.[sport] ?? {};
-  return `<section class="panel"><div class="section-title"><h2>Game line results</h2></div>
-    <p class="inline-note result-record-note">Tracks the frozen model favorite on the moneyline and the side above 50% on each main spread and total. Grades use verified results.</p>
-    <div class="results-kpis line-tracks">${gameLineTracks.map(([key, label]) => {
-      const result = tracks[key] ?? (key === "moneyline" ? index?.winner_records?.[sport] : null) ?? {};
-      const settled = result.settled ?? ["wins", "losses", "pushes", "voids", "splits"].reduce((n, field) => n + counted(result[field]), 0);
-      const pending = counted(result.pending);
-      const rate = winRate(result);
-      const settlement = [settled ? `${settled.toLocaleString()} settled` : "No settled forecasts", `${pending.toLocaleString()} pending`,
-        ...(result.voids ? [`${counted(result.voids)} void`] : []), ...(result.splits ? [`${counted(result.splits)} split`] : [])];
-      return `<section class="kpi"><h3>${label}</h3><strong>${record(result)}</strong><span>Win–Loss–Push</span>
-        <p class="inline-note">${settlement.join(" · ")}${finite(rate) ? ` · ${pct(rate)} win rate` : ""}</p>
-        <button class="control" type="button" data-track-family="${key}">View ${label.toLowerCase()} ledger</button></section>`;
-    }).join("")}</div>
-  </section>`;
+  const records = gameLineTracks.map(([key, label]) => {
+    const result = tracks[key] ?? (key === "moneyline" ? index?.winner_records?.[sport] : null) ?? {};
+    return recordCard(key, label, result);
+  });
+  return `<div class="results-record-grid">${records.join("")}</div>`;
 }
 
-function disagreementSide(side) {
-  const chance = disagreementPercent.format(side.chance);
-  return `<strong>${safe(side.label)}</strong> <span class="inline-note">${chance === "50%" ? "&gt;50%" : chance}</span>`;
+function recordCard(key, label, result) {
+  const rate = winRate(result);
+  const notes = [[result.pending, "pending"], [result.voids, "void"], [result.splits, "split"]]
+    .filter(([count]) => count > 0).map(([count, note]) => `${count.toLocaleString()} ${note}`);
+  return `<button class="results-record" type="button" data-track-family="${safe(key)}">
+    <span class="result-record-name">${safe(label)}</span>
+    <strong>${record(result)}</strong><span class="result-record-label">Win–Loss–Push</span>
+    <span class="result-record-meta">${finite(rate) ? `${pct(rate)} win rate` : "No win/loss decisions"}${notes.length ? ` · ${notes.join(" · ")}` : ""}</span>
+  </button>`;
 }
 
-function disagreements(tracks) {
-  const active = gameLineTracks.filter(([family]) => tracks?.[family]?.games);
-  const recent = active.flatMap(([family, label]) => (tracks[family].sample ?? []).map((game) => ({game, label})))
-    .sort((a, b) => b.game.start.localeCompare(a.game.start)).slice(0, 8);
-  return `<details class="panel health-drawer" data-results-drawer="disagreements"><summary>Where We Disagreed</summary>
-    <p class="inline-note result-record-note">Each comparison uses the same main line at the pregame freeze. The model and Polymarket each favored an opposite side above 50%.</p>
-    ${active.length ? `<div class="scroll-table"><table>
-      <thead><tr><th scope="col">Market</th><th scope="col">Disagreements</th><th scope="col">Model right</th>
-        <th scope="col">Polymarket right</th><th scope="col">Ties or pushes</th><th scope="col">Pending</th><th scope="col">Void or split</th></tr></thead>
-      <tbody>${gameLineTracks.map(([family, label]) => {
-        const line = tracks[family] ?? {};
-        return `<tr><th scope="row">${label}</th><td>${counted(line.games)}</td><td>${counted(line.model_wins)}</td>
-          <td>${counted(line.polymarket_wins)}</td><td>${counted(line.pushes)}</td><td>${counted(line.pending)}</td>
-          <td>${counted(line.voids) + counted(line.splits)}</td></tr>`;
-      }).join("")}</tbody></table></div>` : '<p class="inline-note">No opposite favorites recorded yet for this sport.</p>'}
-    ${recent.length ? `<h3>Recent disagreements</h3><div class="scroll-table"><table><thead><tr>
-      <th scope="col">Matchup</th><th scope="col">Market</th><th scope="col">Model favored</th>
-      <th scope="col">Polymarket favored</th><th scope="col">Result</th>
-      </tr></thead><tbody>${recent.map(({game, label}) => {
-        const result = game.result === "pushes" ? (game.family === "moneyline" ? "Tie" : "Push") : disagreementOutcomes[game.result];
-        const actual = game.actual == null ? "" : `<div class="inline-note">${actualValue(game.actual)}</div>`;
-        return `<tr><td>${matchup(game, false)}<div class="inline-note">${dateStamp(game.start)}</div></td><td>${label}</td>
-          <td>${disagreementSide(game.model)}</td><td>${disagreementSide(game.polymarket)}</td><td>${result}${actual}</td></tr>`;
-      }).join("")}</tbody></table></div>` : ""}
-  </details>`;
+function propFamily(row) {
+  return String(row.family || "other").toLowerCase();
 }
 
-function recentPostgameRarity(rows, loading) {
-  const games = new Map();
+function propLabel(key) {
+  return propNames[key] ?? marketName(key);
+}
+
+function propRecords(rows) {
+  const stats = new Map();
   for (const row of rows) {
-    if (row.postgame_rarity && !games.has(row.game_id)) games.set(row.game_id, row);
-    if (games.size === 6) break;
+    if (categoryOf(row) !== "Player Props") continue;
+    const key = propFamily(row);
+    if (!stats.has(key)) stats.set(key, {});
+    if (row.record_kind !== "play") continue;
+    const grade = gradeCounts[outcomeGrade(row.grade)];
+    if (!grade) continue;
+    const result = stats.get(key);
+    result[grade] = counted(result[grade]) + 1;
   }
-  if (!games.size) return `<p class="inline-note">${loading ? "Loading recent results…"
-    : "Waiting for a verified final with a saved score forecast."}</p>`;
-  return `<div class="scroll-table"><table><thead><tr><th scope="col">Matchup</th><th scope="col">Final score rarity</th></tr></thead>
-    <tbody>${[...games.values()].map((row) => `<tr><td>${matchup(row, row.visuals_link)}
-      <div class="inline-note">${dateStamp(row.date ?? row.start)}</div></td>
-      <td>${postgameRarityPanel(row.postgame_rarity, {compact: true})}</td></tr>`).join("")}</tbody></table></div>`;
+  return [...stats].sort(([a], [b]) => propLabel(a).localeCompare(propLabel(b)));
 }
 
 function summaryHtml(index, sport) {
@@ -209,30 +189,116 @@ function modelHealth(data) {
 }
 
 function filterRows(rows, filters) {
+  const props = filters.mode === "props";
   const needle = filters.search.trim().toLowerCase();
-  const family = filters.category === "moneyline" ? "winner" : filters.category;
-  const byLine = ["winner", "spread", "total"].includes(family);
+  const selectedFamily = filters.category === "moneyline" && !props ? "winner" : filters.category;
   return rows.filter((row) => {
     const category = categoryOf(row);
-    if (byLine && (category !== "Game Lines" || marketFamily(row) !== family)) return false;
-    if (!byLine && filters.category && category !== filters.category) return false;
+    const family = props ? propFamily(row) : marketFamily(row);
+    if (props !== (category === "Player Props")) return false;
+    if (selectedFamily && family !== selectedFamily) return false;
+    if (filters.scope === "tracked") {
+      if (props && row.record_kind !== "play") return false;
+      if (!props && category && !row.line_track && row.record_kind !== "winner"
+          && !(row.id && outcomeGrade(row.grade) === "PENDING" && lineNames[family] && row.model > .5)) return false;
+    }
     if (filters.tier && tierOf(row) !== filters.tier) return false;
     if (filters.grade && outcomeGrade(row.grade) !== filters.grade) return false;
     if (!needle) return true;
-    return [row.date, row.away?.name ?? row.away, row.home?.name ?? row.home, row.matchup,
-      row.contract, row.player?.name ?? row.player, row.market, row.tier, row.grade]
+    return [row.date, dateStamp(row.date ?? row.start), row.away?.name ?? row.away, row.away?.abbr,
+      row.home?.name ?? row.home, row.home?.abbr, row.matchup, row.contract, row.player?.name ?? row.player,
+      row.market, props ? propLabel(family) : lineNames[family], row.tier, row.grade]
       .some((field) => String(field ?? "").toLowerCase().includes(needle));
   });
 }
 
-function tableHtml(rows, filters, loading, remaining = 0, archiveError = false) {
+function propSelection(row) {
+  const line = row.market || propLabel(propFamily(row));
+  const side = row.contract;
+  const threshold = line.match(/^(\d+(?:\.\d+)?)\+\s+(.+)$/);
+  if (!side || side === line) return line;
+  if (threshold && side === "Yes") return line;
+  if (threshold && side === "No") return `Under ${threshold[1]} ${threshold[2]}`;
+  return `${side} · ${line}`;
+}
+
+function entryHtml(row, props) {
+  const family = props ? propFamily(row) : marketFamily(row);
+  const statType = props ? propLabel(family) : lineNames[family];
+  const propPlayer = row.player?.name ?? row.player;
+  const selection = props ? propSelection(row) : row.contract || row.market || DASH;
+  const grade = outcomeGrade(row.grade);
+  const scoreResult = row.actual && typeof row.actual === "object" && finite(row.actual.home) && finite(row.actual.away);
+  const hasFinalTotal = !props && family === "total" && finite(row.actual?.total);
+  const binaryProp = props && ["double_double", "triple_double"].includes(family) && [0, 1].includes(row.actual);
+  const actual = binaryProp ? (row.actual === 1 ? "Yes" : "No")
+    : props && scoreResult ? DASH : actualValue(hasFinalTotal ? row.actual.total : row.actual);
+  const actualLabel = hasFinalTotal ? "Final total" : !props && scoreResult ? "Final (away–home)" : "Actual";
+  const hasProbabilities = [row.model, row.face, row.edge].some(finite);
+  const tier = badge(row.tier, row.edge);
+  const officialSelection = row.line_track || row.record_kind === "winner" ? "Tracked forecast"
+    : row.record_kind === "play" ? "Recorded pick" : "";
+  const detailKey = JSON.stringify([row.game_id, row.player?.name ?? row.player, row.family, row.market, row.contract]);
+  return `<li class="results-pick">
+    <div class="results-pick-selection">
+      ${statType ? `<span class="results-pick-type">${safe(statType)}</span>` : ""}
+      ${propPlayer ? `<strong>${safe(propPlayer)}</strong><span>${safe(selection)}</span>` : `<strong>${safe(selection)}</strong>`}
+      ${officialSelection ? `<span class="results-selection-note">${officialSelection}</span>` : ""}
+    </div>
+    <div class="results-pick-result">
+      ${gradeBadge(grade)}
+      ${actual !== DASH ? `<span>${actualLabel} <strong>${actual}</strong></span>` : ""}
+    </div>
+    ${hasProbabilities || tier ? `<details class="results-pick-details" data-result-detail="${safe(detailKey)}">
+      <summary>Pregame details</summary>
+      <dl>
+        <div><dt>Model</dt><dd>${pct(row.model)}</dd></div>
+        <div><dt>Polymarket</dt><dd>${pct(row.face)}</dd></div>
+        ${family === "winner" ? "" : `<div><dt>Edge</dt><dd class="choice-edge ${edgeClass(row.edge)}">${edgeLabel(row.edge)}</dd></div>`}
+        ${tier ? `<div><dt>Tier</dt><dd>${tier}</dd></div>` : ""}
+      </dl>
+    </details>` : ""}
+  </li>`;
+}
+
+function pickOrder(left, right, props) {
+  if (!props) return (lineOrder[marketFamily(left)] ?? 3) - (lineOrder[marketFamily(right)] ?? 3);
+  const player = (row) => String(row.player?.name ?? row.player ?? "");
+  return propLabel(propFamily(left)).localeCompare(propLabel(propFamily(right))) || player(left).localeCompare(player(right));
+}
+
+function gameEntries(rows, props) {
+  const days = new Map();
+  for (const row of rows) {
+    const day = row.date || dateKey(row.start);
+    if (!days.has(day)) days.set(day, new Map());
+    const games = days.get(day);
+    if (!games.has(row.game_id)) games.set(row.game_id, []);
+    games.get(row.game_id).push(row);
+  }
+  return [...days].map(([day, games]) => `<section class="results-day">
+    <h3>${dateStamp(day)}</h3>
+    ${[...games.values()].map((picks) => {
+      const first = picks[0];
+      picks.sort((left, right) => pickOrder(left, right, props));
+      const showVisuals = Boolean(first.sport && first.game_id != null && first.visuals_link === true);
+      return `<article class="results-game">
+        <header class="results-game-header">${matchup(first, showVisuals)}</header>
+        <ul class="results-picks">${picks.map((row) => entryHtml(row, props)).join("")}</ul>
+      </article>`;
+    }).join("")}
+  </section>`).join("");
+}
+
+function ledgerHtml(rows, filters, loading, remaining = 0, archiveError = false) {
+  const props = filters.mode === "props";
   const shown = filterRows(rows, filters);
   const pages = Math.max(1, Math.ceil(shown.length / PAGE_SIZE));
   const page = Math.min(pages, Math.max(1, filters.page));
   const start = (page - 1) * PAGE_SIZE;
   const end = Math.min(start + PAGE_SIZE, shown.length);
   const pageRows = shown.slice(start, end);
-  const status = `${shown.length.toLocaleString()} ${shown.length === 1 ? "entry" : "entries"}${remaining ? " loaded" : ""}`;
+  const status = shown.length ? `${(start + 1).toLocaleString()}–${end.toLocaleString()} of ${shown.length.toLocaleString()}${remaining ? " loaded" : ""}` : "";
   const older = archiveError
     ? '<button class="control" type="button" data-action="older">Retry archive</button>'
     : remaining
@@ -243,42 +309,20 @@ function tableHtml(rows, filters, loading, remaining = 0, archiveError = false) 
     ${pages > 1 ? `<button class="control" type="button" data-page="${page - 1}"${page <= 1 ? " disabled" : ""} aria-label="Previous results page">←</button>
       <span>${page} / ${pages}</span><button class="control" type="button" data-page="${page + 1}"${page >= pages ? " disabled" : ""} aria-label="Next results page">→</button>` : ""}
   </div>`;
-  if (!pageRows.length) return (loading ? '<p class="inline-note">Loading results…</p>'
-    : (filters.search || filters.grade || filters.tier || filters.category)
-      ? empty("No matching entries", "Try a different search or filter.")
-      : empty("No results yet", "Started games appear here while their grades are pending.")) + foot;
-  const matchups = new Set();
-  const body = pageRows.map((row) => {
-    const key = `${row.sport}/${row.game_id}`;
-    const showVisuals = Boolean(row.sport && row.game_id != null && row.visuals_link === true && !matchups.has(key));
-    matchups.add(key);
-    const tracked = row.line_track ? "Tracked forecast" : row.record_kind === "winner" ? "Model winner" :
-      row.record_kind === "play" ? "Pregame tier pick" : "";
-    const edge = marketFamily(row) === "winner" ? `<td>${DASH}</td>`
-      : `<td class="choice-edge ${edgeClass(row.edge)}">${edgeLabel(row.edge)}</td>`;
-    return `<tr>
-      <td class="ledger-date">${dateStamp(row.date ?? row.start)}</td><td>${safe(row.sport ?? DASH)}</td><td>${matchup(row, showVisuals)}</td>
-      <td><span class="contract">${safe(row.contract ?? row.market ?? DASH)}</span>
-        ${row.player ? `<br><span class="inline-note">${safe(row.player?.name ?? row.player)}</span>` : ""}
-        ${row.market && row.contract !== row.market ? `<br><span class="inline-note">${safe(row.market)}</span>` : ""}
-        ${tracked ? `<br><span class="inline-note">${tracked}</span>` : ""}</td>
-      <td>${pct(row.model)}</td><td>${pct(row.face)}</td>${edge}
-      <td>${badge(row.tier, row.edge) || DASH}</td><td>${actualValue(row.actual)}</td><td>${gradeBadge(row.grade)}</td>
-    </tr>`;
-  }).join("");
-  return `<div class="scroll-table"><table>
-    <thead><tr><th scope="col">Date</th><th scope="col">Sport</th><th scope="col">Matchup</th><th scope="col">Exact contract</th>
-      <th scope="col">Frozen Model %</th><th scope="col">Frozen Polymarket %</th><th scope="col" title="Model % minus Polymarket %">Edge</th>
-      <th scope="col">Tier</th><th scope="col">Final score or stat</th><th scope="col">Grade</th></tr></thead>
-    <tbody>${body}</tbody>
-  </table></div>${foot}`;
+  if (pageRows.length) return `${gameEntries(pageRows, props)}${foot}`;
+  if (loading) return foot;
+  const narrowed = filters.search || filters.grade || filters.tier || filters.category || (props && filters.scope === "tracked");
+  const missing = narrowed ? empty("No matching entries", "Try a different search or filter.") : props
+    ? empty("No player prop results yet", "Started games with saved player prop lines appear here.")
+    : empty("No game line results yet", "Started games appear here while their grades are pending.");
+  return `${missing}${foot}`;
 }
 
 function filterSelect(name, title, defaultLabel, options, current) {
   return `<label class="field">${title}<select name="${name}"><option value="">${defaultLabel}</option>
     ${options.map((option) => {
       const [key, label] = Array.isArray(option) ? option : [option, option];
-      return `<option value="${key}"${current === key ? " selected" : ""}>${label}</option>`;
+      return `<option value="${safe(key)}"${current === key ? " selected" : ""}>${safe(label)}</option>`;
     }).join("")}
   </select></label>`;
 }
@@ -367,26 +411,30 @@ function propExperiments(rows, sport) {
 
 export function resultsShell(index, sport, filters, hasProps) {
   const health = index?.health?.[sport];
-  return `<div class="section-stack">
-    ${gameLineRecords(index, sport)}
-    ${disagreements(index?.disagreements?.[sport])}
-    <details class="panel health-drawer" data-results-drawer="postgame-rarity"><summary>Was That Weird?</summary>
-      <p class="inline-note result-record-note">Recent final scores compared with the frozen pregame simulations.</p>
-      <div id="postgame-rarity-entries" aria-live="polite"></div>
-    </details>
-    ${paperScorecard(index?.after_cost?.[sport], index?.paper_execution?.[sport],
-      index?.summary?.some((row) => row.sport === sport) ? summaryHtml(index, sport) : "")}
-    <section class="panel" aria-labelledby="market-ledger-title">
-      <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">Market ledger</h2></div>
-      <p class="inline-note result-record-note">The ledger includes both sides of each archived market.</p>
-      <form class="filters" id="ledger-filters" role="search">
-        <label class="field search">Search ledger<input type="search" name="search" value="${safe(filters.search)}" placeholder="Team, player, or contract"></label>
-        ${filterSelect("category", "Market", "All markets", ["Game Lines", ...gameLineTracks, ...(hasProps ? ["Player Props"] : [])], filters.category)}
+  const props = filters.mode === "props" && hasProps;
+  const modes = [["lines", "Game Lines"], ["props", "Player Props"]];
+  return `<div class="section-stack results-layout">
+    ${hasProps ? `<div class="results-mode" role="group" aria-label="Result type">
+      ${modes.map(([key, label]) => `<button type="button" data-results-mode="${key}" aria-pressed="${key === (props ? "props" : "lines")}">${label}</button>`).join("")}
+    </div>` : ""}
+    <section class="panel results-section" aria-labelledby="market-ledger-title">
+      <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">${props ? "Player prop results" : "Game line results"}</h2></div>
+      ${props ? `<details class="results-prop-records" data-results-drawer="prop-records"><summary>Recorded picks by stat</summary>
+        <p class="inline-note">Win rates use the recorded picks in the loaded archive.</p><div id="prop-record-entries"></div></details>`
+        : `<div class="results-records">${gameLineRecords(index, sport)}</div>`}
+      <form class="filters results-filters" id="ledger-filters" role="search">
+        <label class="field search">Search<input type="search" name="search" value="${safe(filters.search)}" placeholder="${props ? "Player, team, or line" : "Team, date, or line"}"></label>
+        ${filterSelect("category", props ? "Stat" : "Market", props ? "All stats" : "All game lines", props ? [] : gameLineTracks, filters.category)}
+        ${filterSelect("scope", "Show", "All contract sides", [["tracked", props ? "Recorded picks" : "Tracked forecasts"]], filters.scope)}
         ${filterSelect("tier", "Tier", "All tiers", TIERS, filters.tier)}
         ${filterSelect("grade", "Grade", "All grades", GRADES, filters.grade)}
       </form>
       <div id="ledger-entries" aria-live="polite"></div>
     </section>
+    <details class="panel health-drawer results-paper" data-results-drawer="paper"><summary>Paper results</summary>
+      ${paperScorecard(index?.after_cost?.[sport], index?.paper_execution?.[sport],
+        index?.summary?.some((row) => row.sport === sport) ? summaryHtml(index, sport) : "")}
+    </details>
     <details class="panel health-drawer" data-results-drawer="health"><summary>Model Health</summary>${calibrationChart(health, filters, hasProps)}${modelHealth(health)}</details>
     ${shadowExperiments(index?.shadow_experiments, sport)}
     ${hasProps ? propExperiments(index?.prop_shadow, sport) : ""}
@@ -397,21 +445,32 @@ export function resultsShell(index, sport, filters, hasProps) {
 
 export function updateResults(root, rows, index, sport, filters, archive) {
   bindCalibration(root, index?.health?.[sport], filters);
-  const rarity = root.querySelector("#postgame-rarity-entries");
-  if (rarity) {
-    const rendered = recentPostgameRarity(rows, archive.loading);
-    if (rarity.dataset.signature !== rendered) {
-      rarity.innerHTML = rendered;
-      rarity.dataset.signature = rendered;
+  const records = root.querySelector("#prop-record-entries");
+  if (records) {
+    const stats = propRecords(rows);
+    const rendered = stats.length ? `<div class="results-record-grid">${stats.map(([key, result]) => recordCard(key, propLabel(key), result)).join("")}</div>`
+      : `<p class="inline-note">${archive.loading ? "Loading prop results…" : "No saved prop results yet."}</p>`;
+    if (records.dataset.signature !== rendered) {
+      records.innerHTML = rendered;
+      records.dataset.signature = rendered;
+    }
+    const statFilter = root.querySelector('#ledger-filters select[name="category"]');
+    const options = `<option value="">All stats</option>${stats.map(([key]) => `<option value="${safe(key)}">${safe(propLabel(key))}</option>`).join("")}`;
+    if (statFilter.dataset.signature !== options) {
+      statFilter.innerHTML = options;
+      statFilter.dataset.signature = options;
+      statFilter.value = stats.some(([key]) => key === filters.category) ? filters.category : "";
     }
   }
   const table = root.querySelector("#ledger-entries");
   if (table) {
-    const updated = tableHtml(rows, filters, archive.loading, archive.remaining, archive.error);
+    const updated = ledgerHtml(rows, filters, archive.loading, archive.remaining, archive.error);
     if (table.dataset.signature !== updated) {
       const activePage = table.contains(document.activeElement) ? document.activeElement?.dataset : null;
+      const expanded = new Set([...table.querySelectorAll("[data-result-detail][open]")].map((detail) => detail.dataset.resultDetail));
       table.innerHTML = updated;
       table.dataset.signature = updated;
+      for (const detail of table.querySelectorAll("[data-result-detail]")) detail.open = expanded.has(detail.dataset.resultDetail);
       if (activePage?.page) {
         table.querySelector(`[data-page="${Number(activePage.page)}"]:not(:disabled)`)?.focus();
       }

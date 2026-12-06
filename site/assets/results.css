@@ -1,0 +1,100 @@
+.results-mode {
+  display: flex;
+  gap: 4px;
+  justify-self: start;
+  padding: 4px;
+  border: 1px solid var(--stroke);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.results-mode button {
+  min-height: 42px;
+  padding: 7px 18px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted);
+  font-size: .88rem;
+  font-weight: 680;
+}
+.results-mode button:hover { color: var(--text); }
+.results-mode button[aria-pressed="true"] {
+  border-color: #a855f75e;
+  background: #a855f725;
+  color: #f1e2ff;
+}
+.results-records, .results-prop-records { margin-bottom: 18px; }
+.results-record-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.results-record {
+  display: grid;
+  justify-items: start;
+  min-width: 0;
+  gap: 3px;
+  padding: 10px 12px;
+  text-align: left;
+  background: var(--surface-raised);
+  border: 1px solid var(--stroke);
+  border-radius: 8px;
+}
+.results-record:hover { border-color: var(--purple); }
+.result-record-name { font-size: .82rem; font-weight: 700; overflow-wrap: anywhere; }
+.results-record strong { font-size: 1.28rem; font-variant-numeric: tabular-nums; }
+.result-record-label, .result-record-meta { color: var(--muted); font-size: .72rem; line-height: 1.3; }
+.results-prop-records > summary { cursor: pointer; font-weight: 650; padding-block: 8px; }
+.results-prop-records .inline-note { margin-bottom: 8px; }
+.results-filters { margin-bottom: 18px; }
+.results-filters .field { min-width: 0; }
+.results-day + .results-day { margin-top: 18px; }
+.results-day h3 { margin: 0 0 8px; color: var(--muted); font-size: .82rem; }
+.results-game { overflow: clip; border: 1px solid var(--stroke); border-radius: 9px; }
+.results-game + .results-game { margin-top: 10px; }
+.results-game-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding: 9px 12px;
+  background: var(--surface-raised);
+  font-size: .76rem;
+}
+.results-matchup { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.results-matchup .team { gap: 5px; }
+.results-matchup .team-logo, .results-matchup .team-fallback { width: 20px; height: 20px; font-size: .45rem; }
+.results-matchup .team-name { font-size: .8rem; }
+.results-versus { color: var(--dim); }
+.results-picks { padding: 0; margin: 0; list-style: none; }
+.results-pick {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(78px, auto);
+  align-items: start;
+  gap: 5px 12px;
+  padding: 9px 12px;
+  border-top: 1px solid var(--stroke-subtle);
+  font-size: .82rem;
+}
+.results-pick-selection, .results-pick-result { display: grid; gap: 4px; min-width: 0; }
+.results-pick-selection { overflow-wrap: anywhere; }
+.results-pick-type, .results-selection-note { color: var(--muted); font-size: .69rem; line-height: 1.2; }
+.results-selection-note { color: var(--purple-bright); }
+.results-pick-result { justify-items: end; text-align: right; font-variant-numeric: tabular-nums; }
+.results-pick-result > span:not(.badge) { color: var(--muted); font-size: .73rem; }
+.results-pick-result > span strong { color: var(--text); }
+.results-pick-details { grid-column: 1/-1; min-width: 0; }
+.results-pick-details > summary { width: fit-content; cursor: pointer; color: var(--muted); font-size: .73rem; }
+.results-pick-details dl { display: flex; flex-wrap: wrap; gap: 10px 22px; margin: 9px 0 2px; }
+.results-pick-details dt { color: var(--muted); font-size: .7rem; margin-bottom: 3px; }
+.results-pick-details dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 650; }
+.results-layout .paging { flex-wrap: wrap; }
+.results-paper > .panel { padding: 0; border: 0; background: transparent; }
+
+@media (max-width: 560px) {
+  .results-mode { justify-self: stretch; }
+  .results-mode button { flex: 1; padding-inline: 7px; }
+  .results-record { padding: 8px; }
+  .results-record strong { font-size: 1.06rem; }
+  .results-prop-records .results-record-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .results-filters .search { flex-basis: 100%; }
+  .results-filters .field:not(.search) { flex: 1 1 calc(50% - 10px); }
+  .results-game-header, .results-pick { padding-inline: 9px; }
+}
