@@ -14,12 +14,14 @@ from pipeline.ledger.news_movement import news_movement
 from pipeline.ledger.observations import observation_summary
 from pipeline.ledger.paper import after_cost_details, after_cost_paper_rows, paper_rows, paper_summary
 from pipeline.ledger.prop_calibration import PROP_VERSIONS
+from pipeline.models.nba_minutes_shadow import nba_minutes_scorecard
 from pipeline.models.nfl_active_shadow import FAMILIES as NFL_ACTIVE_FAMILIES, VERSION as NFL_ACTIVE_SHADOW_VERSION
 from pipeline.models.nfl_starter_shadow import VERSION as NFL_STARTER_SHADOW_VERSION
 from pipeline.models.postgame_rarity import postgame_rarity
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
 from pipeline.publish.prop_records import game_line_and_signal_records, prop_records
+from pipeline.stats import stats_path, valid_stats
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
 SCHEMA = 1
@@ -239,6 +241,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
     disagreement_rows = []
     shadow_entries = []
     prop_trials = []
+    minutes_trials = []
     starter_trials = []
     active_trials = []
     forecasts = defaultdict(list)
@@ -275,6 +278,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
             shadow_entries.append((frozen, game_rows))
         if game.get("prop_shadow"):
             prop_trials.append((frozen, game_rows))
+        if game.get("nba_minutes_shadow"):
+            minutes_trials.append((frozen, game_rows))
         if game.get("nfl_starter_shadow"):
             starter_trials.append((frozen, game_rows))
         if game.get("nfl_active_shadow"):
@@ -298,7 +303,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
         if sport in metrics:
             metrics[sport]["forecasts"]["independent"].update(
                 {field: audit[field] for field in ("margin_mae", "total_mae", "score_sample")})
-    prop_tests = prop_shadow_scorecard(prop_trials) + prop_shadow_scorecard(
+    prop_tests = prop_shadow_scorecard(prop_trials) + nba_minutes_scorecard(minutes_trials) + prop_shadow_scorecard(
         starter_trials, field="nfl_starter_shadow", version=NFL_STARTER_SHADOW_VERSION, families={"pass_attempts"},
         binary_only=True,
     ) + prop_shadow_scorecard(
@@ -369,6 +374,10 @@ def _feed_files(state):
             index["archives"][sport].append({"path": path, "version": digest(bundle),
                                               "entries": sum(len(game["rows"]) for game in archive_games)})
     yield "data/results.json", index
+    for sport in SPORTS:
+        stats = read_json(stats_path(state, sport))
+        if valid_stats(stats, sport):
+            yield f"data/stats/{sport.lower()}.json", stats
 
 
 def _site_files():

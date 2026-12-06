@@ -1,0 +1,105 @@
+name: Mental Models Pregame Capture
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/workflows/pregame-capture.yml'
+      - 'pipeline/pregame_backup.py'
+  schedule:
+    # Stagger this dedicated runner from the broad-refresh cron.
+    - cron: '4,19,34,49 * * * *'
+  workflow_dispatch:
+
+concurrency:
+  group: mental-models-pregame-candidates
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TZ: America/Chicago
+  OPENBLAS_NUM_THREADS: '1'
+  OMP_NUM_THREADS: '1'
+
+jobs:
+  capture:
+    if: >-
+      github.event.repository.private == false &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check for approaching pregame windows
+        id: window
+        run: |
+          bundle="$RUNNER_TEMP/mental-models-pregame"
+          .github/workflows/ledger.sh restore "$bundle"
+          capture="$(python3 -m pipeline.pregame_backup check --state "$bundle/state")"
+          printf 'BUNDLE=%s\n' "$bundle" >> "$GITHUB_ENV"
+          printf 'capture=%s\n' "$capture" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v6
+        if: steps.window.outputs.capture == 'true'
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: requirements.lock
+      - uses: actions/cache/restore@v5
+        if: steps.window.outputs.capture == 'true'
+        continue-on-error: true
+        with:
+          path: ${{ env.BUNDLE }}/state/cache
+          key: mental-models-history-v1-${{ runner.os }}-pregame
+          restore-keys: |
+            mental-models-history-v1-${{ runner.os }}-
+      - name: Capture upcoming forecasts
+        if: steps.window.outputs.capture == 'true'
+        env:
+          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+        run: |
+          python -m pip install --only-binary=:all: --requirement requirements.lock
+          if ! command -v pdftotext >/dev/null; then
+            sudo apt-get update -qq
+            sudo apt-get install --yes --no-install-recommends poppler-utils
+          fi
+          branch=refs/heads/pregame-candidates
+          backup="$BUNDLE/backup"
+          mkdir -p "$backup/candidates"
+          previous=
+          if git ls-remote --exit-code --heads origin "$branch" >/dev/null; then
+            git fetch --no-tags --depth=1 origin "$branch"
+            previous="$(git rev-parse FETCH_HEAD)"
+            if git cat-file -e "$previous:candidates"; then
+              git archive "$previous" -- candidates | tar -x -C "$backup"
+            fi
+          else
+            status=$?
+            if [[ "$status" -ne 2 ]]; then
+              exit "$status"
+            fi
+          fi
+          python -m pipeline.pregame_backup capture --state "$BUNDLE/state" --output "$backup/candidates"
+          index_dir="$(mktemp -d)"
+          trap 'rm -rf -- "$index_dir"' EXIT
+          export GIT_INDEX_FILE="$index_dir/index"
+          git read-tree --empty
+          repo="$(git rev-parse --show-toplevel)"
+          git --git-dir="$repo/.git" --work-tree="$backup" add --all --force -- candidates
+          tree="$(git write-tree)"
+          parent=()
+          if [[ -n "$previous" ]]; then
+            if [[ "$tree" == "$(git rev-parse "$previous^{tree}")" ]]; then
+              exit 0
+            fi
+            parent=(-p "$previous")
+          elif [[ -z "$(git ls-files)" ]]; then
+            exit 0
+          fi
+          commit="$(git -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit-tree "$tree" "${parent[@]}" -m 'Capture eligible pregame forecasts')"
+          git push origin "$commit:$branch"

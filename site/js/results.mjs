@@ -522,11 +522,13 @@ function quoteObservations(data) {
 function propExperiments(rows, sport) {
   const tests = (rows ?? []).filter((item) => item.sport === sport);
   const trialNames = {
+    "nba-recent-minutes-v1": "Recent team minutes",
     "nfl-starter-attempts-v1": "Confirmed starter workload",
     "nfl-confirmed-active-v1": "Confirmed active status",
   };
   const benchmarks = [["live", "Current model"], ["polymarket", "Polymarket midpoint"],
     ["calibrated_midpoint", "Calibrated midpoint"]];
+  if (tests.some((item) => item.version === "nba-recent-minutes-v1")) benchmarks.unshift(["paired_control", "Same-draw control"]);
   return `<details class="panel health-drawer" data-results-drawer="prop-tests"><summary>Player prop experiments</summary>
     <p class="inline-note result-record-note">Tests compare the new player forecast with each baseline on the same contracts. Positive changes in Brier error and log loss favor the test. Props from the same game share one comparison.</p>
     ${tests.length ? `<div class="scroll-table"><table><thead><tr><th scope="col">Prop</th>

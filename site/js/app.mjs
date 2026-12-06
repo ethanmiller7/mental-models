@@ -6,10 +6,12 @@ import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
 import {bindNewsPanel, readNewsState} from "./news.mjs";
 import {resultSignalRecords} from "./result-signals.mjs";
 import {resultsShell, updateResults} from "./results.mjs";
+import {createStatsView} from "./stats.mjs";
 
 const SLOT = 300_000;
 const STALE_AFTER = 35 * 60_000;
 const view = document.querySelector("#view");
+const statsView = createStatsView(view);
 const sports = document.querySelector("#sports");
 const views = document.querySelector("#views");
 const statusDot = document.querySelector("#status-dot");
@@ -78,10 +80,11 @@ function setStatus(now) {
 
 function renderNav() {
   for (const link of sports.querySelectorAll("[data-sport]")) {
+    link.href = routeLink(link.dataset.sport, route.view === "stats" ? "stats" : "today");
     if (link.dataset.sport === route.sport) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
-  views.innerHTML = [["today", "Today’s Games"], ["results", "Results"]].map(([id, label]) =>
+  views.innerHTML = [["today", "Today’s Games"], ["results", "Results"], ["stats", "Stats"]].map(([id, label]) =>
     `<a class="view-link" href="${routeLink(route.sport, id)}"${route.view === id ? ' aria-current="page"' : ""}>${label}</a>`).join("");
 }
 
@@ -204,14 +207,18 @@ function render() {
   const now = Date.now();
   setStatus(now);
   const game = selectedGame();
-  const title = route.view === "results" ? "Results" : route.view === "game" ? "Matchup" : "Today’s Games";
+  const title = {results: "Results", game: "Matchup", stats: "Stats"}[route.view] ?? "Today’s Games";
   heading.textContent = title;
   dateLine.textContent = route.view === "today" ? `${sportName(route.sport)} · ${dateLabel(now)}` : sportName(route.sport);
   document.title = `${route.sport} ${title} | Mental Models`;
-  view.setAttribute("aria-busy", String(!slate && !slateFailed && route.view !== "results"));
+  if (route.view !== "stats") view.setAttribute("aria-busy", String(!slate && !slateFailed && route.view !== "results"));
 
   if (route.view === "results") {
     renderResults(now);
+  } else if (route.view === "stats") {
+    renderedResults = null;
+    renderedHtml = "";
+    statsView.show(route.sport);
   } else if (!slate && !slateFailed) {
     replaceView(empty("Loading today’s data"));
   } else if (!slate) {
@@ -447,6 +454,7 @@ view.addEventListener("click", (event) => {
 function poll() {
   if (document.hidden) return;
   render();
+  if (route.view === "stats") void statsView.refresh(route.sport);
   if (Date.now() - lastFetch < SLOT) return;
   void fetchSlate();
   if (route.view === "results") void loadResults(route.sport, {refresh: true});

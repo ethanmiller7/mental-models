@@ -34,9 +34,30 @@ def _movement_slot(at):
     return int(instant(at).timestamp()) // MOVEMENT_INTERVAL_SECONDS
 
 
+def validated_pregame_backup(game, envelope):
+    """Accept only a complete backup for this exact scheduled pregame window."""
+    if not isinstance(envelope, dict) or envelope.get("schema") != 1:
+        return None
+    candidate = envelope.get("candidate")
+    if not isinstance(candidate, dict) or candidate.get("scheduled_start") != game["start"]:
+        return None
+    forecast = candidate.get("game")
+    if (not isinstance(forecast, dict) or forecast.get("sport") != game["sport"]
+            or str(forecast.get("id")) != str(game["id"]) or forecast.get("start") != game["start"]
+            or forecast.get("status") != "upcoming" or not forecast.get("projection")):
+        return None
+    cutoff = instant(game["start"]) - FREEZE_LEAD
+    try:
+        captured, ready = instant(candidate.get("captured_at")), instant(candidate.get("ready_at"))
+    except (TypeError, ValueError):
+        return None
+    return candidate if cutoff - MAX_CANDIDATE_AGE <= captured <= ready <= cutoff else None
+
+
 class Journal:
-    def __init__(self, root):
+    def __init__(self, root, *, pregame_backup=None):
         self.root = root
+        self.pregame_backup = pregame_backup
 
     def path(self, kind, game):
         return self.root / "ledger" / kind / f"{game_key(game)}.json"
@@ -186,11 +207,14 @@ class Journal:
                        and market.get("main") is not False and not market.get("regulation_only")), None)
         self._save_movement(game, "polymarket", summary.get(str(winner["id"]), {}) if winner else {}, captured)
 
-    def save_candidate(self, game, displayed, captured):
+    def save_candidate(self, game, displayed, captured, *, ready_at=None):
         cutoff = instant(game["start"]) - FREEZE_LEAD
-        if captured > cutoff or game["status"] != "upcoming" or not displayed.get("projection"):
+        if (captured > cutoff or (ready_at is not None and not captured <= ready_at <= cutoff)
+                or game["status"] != "upcoming" or not displayed.get("projection")):
             return
         value = {"captured_at": stamp(captured), "scheduled_start": game["start"], "game": displayed}
+        if ready_at is not None:
+            value["ready_at"] = stamp(ready_at)
         path = self.working("candidates", game)
         prior = read_json(path, {})
         if prior.get("scheduled_start") != game["start"] or value["captured_at"] >= prior["captured_at"]:
@@ -222,6 +246,11 @@ class Journal:
         candidate = read_json(self.working("candidates", game))
         valid = (candidate and candidate["scheduled_start"] == game["start"]
                  and cutoff - MAX_CANDIDATE_AGE <= instant(candidate["captured_at"]) <= cutoff)
+        backup = None
+        if not valid and self.pregame_backup is not None:
+            envelope = self.pregame_backup(game_key(game), observed)
+            if captured := validated_pregame_backup(game, envelope):
+                candidate, backup, valid = captured, envelope, True
         payload = {"game_id": game["id"], "sport": game["sport"], "date": str(day(start)),
                    "scheduled_start": game["start"], "cutoff": stamp(cutoff),
                    "recorded_at": stamp(observed), "status": "FROZEN" if valid else "MISSED",
@@ -230,6 +259,11 @@ class Journal:
                    "game": candidate["game"] if valid else {**game, "markets": []}}
         if valid and (supplement := self.candidate_paper_depth(game, candidate)):
             payload["paper_depth"] = supplement
+        if backup is not None:
+            payload["capture_source"] = "pregame_backup"
+            supplement = backup.get("paper_depth")
+            if isinstance(supplement, dict) and supplement.get("candidate_sha256") == digest(candidate):
+                payload["paper_depth"] = supplement
         return self.record("frozen", game, payload)["payload"]
 
     def close(self, game, observed):

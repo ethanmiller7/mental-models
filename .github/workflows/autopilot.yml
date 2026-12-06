@@ -3,6 +3,10 @@ name: Mental Models Autopilot
 on:
   push:
     branches: [main]
+  workflow_run:
+    workflows: [Mental Models Statistics]
+    types: [completed]
+    branches: [main]
   schedule:
     # The 11 and 12 UTC slots route morning and audit work in Central Time.
     - cron: '2,17,32,47 0-10,13-23 * * *'
@@ -35,7 +39,10 @@ jobs:
   generate:
     if: >-
       github.event.repository.private == false &&
-      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+      (github.event_name != 'workflow_run' ||
+       (github.event.workflow_run.conclusion == 'success' &&
+        github.event.workflow_run.head_repository.full_name == github.repository))
     runs-on: ubuntu-24.04
     timeout-minutes: 28
     permissions:
@@ -61,9 +68,11 @@ jobs:
           trigger="${REQUESTED_STAGE:-$SCHEDULE}"
           if [[ "$EVENT_NAME" == push ]]; then
             trigger=full
+          elif [[ "$EVENT_NAME" == workflow_run ]]; then
+            trigger=publish
           fi
           case "$trigger" in
-            full|morning|refresh|grade|audit) stage="$trigger" ;;
+            full|morning|refresh|grade|audit|publish) stage="$trigger" ;;
             '2,17,32,47 0-10,13-23 * * *'|'2,32 11,12 * * *') stage=refresh ;;
             '17 11 * * *'|'47 11 * * *') stage=refresh; central_offset=-0500 ;;
             '17 12 * * *'|'47 12 * * *') stage=refresh; central_offset=-0600 ;;
@@ -81,8 +90,12 @@ jobs:
           printf 'BUNDLE=%s/mental-models\n' "$RUNNER_TEMP" >> "$GITHUB_ENV"
       - name: Restore the public forecast ledger
         run: .github/workflows/ledger.sh restore "$BUNDLE"
+      - name: Restore the latest verified statistics
+        continue-on-error: true
+        run: bash .github/workflows/stats-branch.sh restore "$BUNDLE"
       - uses: actions/cache/restore@v5
         id: source-cache
+        if: steps.stage.outputs.name != 'publish'
         continue-on-error: true
         with:
           path: ${{ env.BUNDLE }}/state/cache
@@ -108,6 +121,7 @@ jobs:
       - name: Update forecasts and results
         env:
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+          MM_PREGAME_BACKUP: '1'
           STAGE: ${{ steps.stage.outputs.name }}
         run: |
           pipeline() {
@@ -124,6 +138,7 @@ jobs:
             refresh) pipeline refresh; pregame_guard; pipeline grade ;;
             active) pipeline refresh --active-only; pregame_guard ;;
             audit) pipeline refresh; pregame_guard; pipeline grade; pipeline audit ;;
+            publish) true ;;
             *) pipeline "$STAGE" ;;
           esac
       - name: Independently verify calibration scores in R
