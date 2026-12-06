@@ -365,20 +365,21 @@ def _loss(p, outcome):
     return -log(p if outcome else 1 - p)
 
 
-def prop_shadow_scorecard(entries):
+def prop_shadow_scorecard(entries, *, field="prop_shadow", version=VERSION, families=None, binary_only=False):
     """Aggregate paired outcomes by matchup so many props cannot inflate evidence."""
     cohorts, coverage = defaultdict(lambda: defaultdict(dict)), defaultdict(lambda: defaultdict(set))
     for frozen, rows in entries:
         game = frozen.get("game") or {}
-        shadow = game.get("prop_shadow") or {}
-        if (frozen.get("status") != "FROZEN" or shadow.get("version") != VERSION
+        shadow = game.get(field) or {}
+        if (frozen.get("status") != "FROZEN" or shadow.get("version") != version
                 or not frozen.get("captured_at") or shadow.get("captured_at") != frozen["captured_at"]):
             continue
         game_id = str(game["id"])
         sport = game["sport"]
         for market in game.get("markets") or ():
             family = market.get("family")
-            allowed = (set(NBA_STATS) | NBA_COMPONENTS.keys()) if sport == "NBA" else NFL_FAMILIES
+            allowed = families if families is not None else (set(NBA_STATS) | NBA_COMPONENTS.keys()
+                                                            if sport == "NBA" else NFL_FAMILIES)
             if market.get("category") == "player_props" and family in allowed:
                 coverage[sport, family]["eligible"].add(game_id)
         for mid, prediction in shadow["markets"].items():
@@ -392,6 +393,8 @@ def prop_shadow_scorecard(entries):
                     or row["id"] != f"{game_id}:{mid}:{prediction['side']}"
                     or row.get("family") != prediction["family"] or row.get("model") != prediction["live"]
                     or row.get("face") != prediction["polymarket"] or not _probability(row.get("payout"))):
+                continue
+            if binary_only and (row.get("grade") not in {"WIN", "LOSS"} or row["payout"] != int(row["grade"] == "WIN")):
                 continue
             cohorts[sport, prediction["family"]][game_id][mid] = (prediction, row["payout"], row["grade"])
     results = []
@@ -414,7 +417,7 @@ def prop_shadow_scorecard(entries):
                                     "lower_bound": mean(brier) - 1.677 * stdev(brier) / sqrt(len(brier)) if len(brier) >= 50 else None,
                                     "log_loss_improvement": mean(item[1] for item in values) if values else None,
                                     "cash_payout_mse_improvement": mean(cash) if cash else None}
-        results.append({"sport": sport, "family": family, "version": VERSION, "games": len(grouped),
+        results.append({"sport": sport, "family": family, "version": version, "games": len(grouped),
                         "eligible_games": len(counts["eligible"]), "forecast_games": len(counts["forecast"]),
                         "settled_markets": sum(len(markets) for markets in grouped.values()), "versus": comparison})
     return results

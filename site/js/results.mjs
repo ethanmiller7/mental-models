@@ -424,7 +424,8 @@ function propExperiments(rows, sport) {
     ${tests.length ? `<div class="scroll-table"><table><thead><tr><th scope="col">Prop</th>
       <th scope="col">Games tested</th><th scope="col">Settled sample</th>
       ${benchmarks.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead>
-      <tbody>${tests.map((test) => `<tr><th scope="row">${safe(marketName(test.family))}</th>
+      <tbody>${tests.map((test) => `<tr><th scope="row">${safe(marketName(test.family))}${test.version === "nfl-starter-attempts-v1"
+        ? ' <span class="inline-note">· Confirmed starter workload</span>' : ""}</th>
         <td>${counted(test.forecast_games)} of ${counted(test.eligible_games)}</td>
         <td>${counted(test.games)} games · ${counted(test.settled_markets)} props</td>
         ${benchmarks.map(([key]) => `<td>${kpiMetric(test.versus?.[key]?.brier_improvement, 4)} / ${kpiMetric(test.versus?.[key]?.log_loss_improvement, 4)}</td>`).join("")}

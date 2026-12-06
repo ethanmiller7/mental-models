@@ -13,6 +13,7 @@ from pipeline.ledger.metrics import GRADE_KEYS, health, model_winner_side, summa
 from pipeline.ledger.news_movement import news_movement
 from pipeline.ledger.observations import observation_summary
 from pipeline.ledger.paper import after_cost_details, after_cost_paper_rows, paper_rows, paper_summary
+from pipeline.models.nfl_starter_shadow import VERSION as NFL_STARTER_SHADOW_VERSION
 from pipeline.models.postgame_rarity import postgame_rarity
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
@@ -200,6 +201,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
     disagreement_rows = []
     shadow_entries = []
     prop_trials = []
+    starter_trials = []
     forecasts = defaultdict(list)
     independent = defaultdict(list)
     archives = defaultdict(lambda: defaultdict(list))
@@ -234,6 +236,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
             shadow_entries.append((frozen, game_rows))
         if game.get("prop_shadow"):
             prop_trials.append((frozen, game_rows))
+        if game.get("nfl_starter_shadow"):
+            starter_trials.append((frozen, game_rows))
         for by_sport, key in ((forecasts, "projection"), (independent, "independent_projection")):
             projection = _score_projection(game.get(key), grades.get("actual"))
             if projection is not None:
@@ -250,10 +254,14 @@ def _archive(journal, frozen_records, observations, actual_starts):
         if sport in metrics:
             metrics[sport]["forecasts"]["independent"].update(
                 {field: audit[field] for field in ("margin_mae", "total_mae", "score_sample")})
+    prop_tests = prop_shadow_scorecard(prop_trials) + prop_shadow_scorecard(
+        starter_trials, field="nfl_starter_shadow", version=NFL_STARTER_SHADOW_VERSION, families={"pass_attempts"},
+        binary_only=True,
+    )
     return archives, {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics,
                       "game_line_tracks": line_tracks, "disagreements": disagreement_scorecard(disagreement_rows),
                       "shadow": shadow_scorecard(shadow_entries), "shadow_experiments": shadow_experiments(shadow_entries),
-                      "prop_shadow": prop_shadow_scorecard(prop_trials), "paper_execution": paper_summary(execution_rows),
+                      "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
                       "after_cost": paper_summary(after_cost_rows, stress=True)}
 
 

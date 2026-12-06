@@ -256,7 +256,7 @@ class Journal:
 
     def trim_working(self, seen_at):
         oldest = day(seen_at) - timedelta(days=3)
-        for kind in ("candidates", "close_quotes", "movement", "paper_depth"):
+        for kind in ("candidates", "close_quotes", "movement", "paper_depth", "nfl_starter_evidence"):
             for path in (self.root / "working" / kind).glob("*/*.json"):
                 value = read_json(path, {})
                 starts = value.get("scheduled_start")
