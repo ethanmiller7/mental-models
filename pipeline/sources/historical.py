@@ -18,6 +18,7 @@ LOG = logging.getLogger(__name__)
 SDV = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download"
 NFLVERSE = "https://github.com/nflverse/nflverse-data/releases/download"
 NFL_GAMES = "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv"
+NFL_PLAYERS = f"{NFLVERSE}/players/players.csv"
 BASKETBALL_RELEASES = {
     "NBA": ("nba", "nba"),
     "CBB": ("mens_college_basketball", "mbb"),
@@ -50,6 +51,15 @@ NFL_PLAYER_KEYS = {
     "receptions": "receptions", "targets": "targets", "receiving_tds": "receiving_tds",
     "special_teams_tds": "return_tds", "def_tds": "defensive_tds",
     "fumbles_lost_total": "fumbles_lost", "fantasy_points_ppr": "fantasy_points_ppr",
+}
+NFL_SNAP_KEYS = {
+    "offense_snaps": "offensive_snaps",
+    "defense_snaps": "defensive_snaps",
+    "st_snaps": "special_teams_snaps",
+}
+NFL_ZERO_EVENT_STATS = {
+    **dict.fromkeys((field for field in NFL_PLAYER_KEYS.values() if field != "passing_epa"), 0),
+    "longest_reception": 0, "other_tds": 0, "first_td": 0, "team_first_td": 0,
 }
 TEAM_BASKETBALL_KEYS = {
     "field_goals_made": "field_goals_made", "field_goals_attempted": "field_goals_attempted",
@@ -435,7 +445,90 @@ class Historical:
             for row in rows
         ]
 
-    def player_history(self, sport: str, before: date):
+    @lru_cache(maxsize=4)
+    def _nfl_player_identities(self):
+        def refreshed():
+            rows = csv.DictReader(io.StringIO(self.client.get_text(NFL_PLAYERS)))
+            if not {"pfr_id", "gsis_id"}.issubset(rows.fieldnames or ()):
+                raise ValueError("NFL player crosswalk has no PFR and GSIS identifiers")
+            identifiers = defaultdict(set)
+            for row in rows:
+                if row.get("pfr_id") and row.get("gsis_id"):
+                    identifiers[row["pfr_id"]].add(row["gsis_id"])
+            if not identifiers:
+                raise ValueError("NFL player crosswalk is empty")
+            return {pfr_id: next(iter(ids)) for pfr_id, ids in identifiers.items() if len(ids) == 1}
+
+        return _json_cache(self.cache_dir / "nfl-player-ids.json", self.refresh, refreshed) or {}
+
+    @lru_cache(maxsize=8)
+    def _nfl_snap_counts(self, year, refresh):
+        from .sports import number
+
+        def refreshed():
+            url = f"{NFLVERSE}/snap_counts/snap_counts_{year}.csv"
+            rows = csv.DictReader(io.StringIO(self.client.get_text(url)))
+            fields = ("game_id", "pfr_player_id", "team", "player", "position")
+            if not {*fields, *NFL_SNAP_KEYS}.issubset(rows.fieldnames or ()):
+                raise ValueError("NFL snap counts have missing columns")
+            observations = []
+            for row in rows:
+                stats = _numbers(row, NFL_SNAP_KEYS)
+                if (len(stats) != len(NFL_SNAP_KEYS) or not all(isinstance(value, int) and value >= 0
+                                                               for value in stats.values())
+                        or not sum(stats.values())):
+                    continue
+                share = number(row.get("offense_pct"))
+                if share is not None and 0 <= share <= 1:
+                    stats["offensive_snap_share"] = float(share)
+                observations.append({**{field: row[field] for field in fields}, "stats": stats})
+            if not observations:
+                raise ValueError("NFL snap counts have no verified appearances")
+            return observations
+
+        return _json_cache(self.cache_dir / f"NFL-{year}-snap-counts.json", refresh, refreshed) or []
+
+    def _with_nfl_participation(self, rows, year, refresh):
+        if not rows:
+            return rows
+        snaps = self._nfl_snap_counts(year, refresh)
+        if not snaps:
+            return rows
+        identities = self._nfl_player_identities()
+        if not identities:
+            return rows
+        games = self._nfl_schedule()
+        covered_teams = {(row["game_id"], row.get("team_id")) for row in rows}
+        by_player_game = {(row["game_id"], row.get("team_id"), row["id"]): row for row in rows}
+        enriched = {}
+        inferred = {}
+        for snap in snaps:
+            player_id = identities.get(snap["pfr_player_id"])
+            game = games.get(snap["game_id"])
+            team_id = NFL_TEAM_IDS.get(snap["team"])
+            if not player_id or not team_id or not game or game["status"] != "final":
+                continue
+            game_id = game["id"]
+            if ((game_id, team_id) not in covered_teams
+                    or team_id not in (game.get("home", {}).get("id"), game.get("away", {}).get("id"))):
+                continue
+            key = (game_id, team_id, player_id)
+            prior = by_player_game.get(key)
+            if prior is not None:
+                stats = dict(prior.get("stats", {}))
+                if stats.get("receptions") == 0:
+                    stats.setdefault("longest_reception", 0)
+                enriched[key] = {**prior, "stats": {**stats, **snap["stats"]}}
+            elif snap["player"]:
+                # Count verified appearances with no event in a covered team box.
+                inferred[key] = {
+                    "id": player_id, "team_id": team_id, "name": snap["player"], "position": snap["position"],
+                    "stats": {**NFL_ZERO_EVENT_STATS, **snap["stats"]},
+                    "game_id": game_id, "start": game["start"], "participated": True,
+                }
+        return [enriched.get((row["game_id"], row.get("team_id"), row["id"]), row) for row in rows] + list(inferred.values())
+
+    def player_history(self, sport: str, before: date, *, with_participation=False):
         from .sports import CENTRAL
 
         if sport not in {"NBA", "NFL"}:
@@ -443,7 +536,10 @@ class Historical:
         rows = []
         for index, year in enumerate(self._years(sport, before, min(self.seasons, 2))):
             max_age = self.refresh if index == 0 else 45 * 86400
-            rows.extend(self._player_stats(sport, year, max_age))
+            season_rows = self._player_stats(sport, year, max_age)
+            if sport == "NFL" and with_participation:
+                season_rows = self._with_nfl_participation(season_rows, year, max_age)
+            rows.extend(season_rows)
         filtered = [row for row in rows if datetime.fromisoformat(row["start"]).astimezone(CENTRAL).date() < before]
         if sport == "NFL":
             filtered = self._label_nfl_qb_starts(filtered)

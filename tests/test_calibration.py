@@ -3,7 +3,7 @@ import unittest
 
 from pipeline.common import stamp
 from pipeline.ledger.metrics import HOLDOUT_GAMES, TRAINING_GAMES, fit_parameters
-from pipeline.stages import _prop_forecasts
+from pipeline.ledger.prop_calibration import PROP_VERSIONS, fit_prop_calibration, price_prop, prop_parameters
 
 
 class CalibrationTest(unittest.TestCase):
@@ -54,19 +54,59 @@ class CalibrationTest(unittest.TestCase):
         rows.extend({**rows[2], "market_id": f"extra-{index}"} for index in range(100))
         self.assertEqual(fit_parameters(rows, observed=self.observed), ({}, {}))
 
-    def test_market_only_recalibration_preserves_prop_model_and_handles_missing_price(self):
-        yes = {"key": "yes", "long": True, "face": 0.0}
-        no = {"key": "no", "face": 1.0}
-        market = {"family": "points", "sides": [yes, no]}
-        forecast = {"sides": {"no": .7}, "independent_sides": {"no": .6}}
-        parameters = {"points": {"market_intercept": 0, "market_slope": 1, "n": TRAINING_GAMES}}
+    def test_props_withhold_model_price_until_validated(self):
+        market = {"family": "touchdowns_scored", "sides": [
+            {"key": "yes", "long": True, "face": .015}, {"key": "no", "face": .985},
+        ]}
+        forecast = {"sides": {"yes": .37, "no": .63}, "independent_sides": {"yes": .394, "no": .606}}
+        values, status = price_prop(market, forecast, {}, "NFL")
+        self.assertEqual(status, "calibration_pending")
+        self.assertEqual(values["yes"], {"raw": .015, "recalibrated": .015, "independent": .394, "prop_estimate": .37,
+                                         "prop_version": PROP_VERSIONS["NFL"]})
+        self.assertEqual(values["no"]["raw"], .985)
+        market["sides"][0].pop("face")
+        values, status = price_prop(market, forecast, {}, "NFL")
+        self.assertEqual(status, "quote_unavailable")
+        self.assertNotIn("blend", values["no"])
 
-        priced = _prop_forecasts(market, no, forecast, parameters)
-        self.assertAlmostEqual(priced["recalibrated"], .999)
-        self.assertEqual(priced["blend"], .7)
-        yes.pop("face")
-        unpriced = _prop_forecasts(market, no, forecast, parameters)
-        self.assertEqual(unpriced, {"raw": 1.0, "independent": .6, "blend": .7})
+    def test_large_edge_requires_separate_holdout_evidence(self):
+        market = {"family": "rebounds", "sides": [
+            {"key": "yes", "long": True, "face": .5}, {"key": "no", "face": .5},
+        ]}
+        forecast = {"sides": {"yes": .85, "no": .15}}
+        parameters = {"rebounds": {"alpha": 0, "beta": 1}}
+        values, status = price_prop(market, forecast, parameters, "NBA")
+        self.assertEqual(status, "large_edge_unverified")
+        self.assertTrue(all("blend" not in side for side in values.values()))
+
+        parameters["rebounds"]["beta"] = .5
+        values, status = price_prop(market, forecast, parameters, "NBA")
+        self.assertEqual(status, "calibrated")
+        self.assertGreater(values["yes"]["blend"], .5)
+        self.assertLess(values["yes"]["blend"], .8)
+
+        parameters["rebounds"].update(beta=1, large_edge_validated=True)
+        values, status = price_prop(market, forecast, parameters, "NBA")
+        self.assertEqual(status, "calibrated")
+        self.assertAlmostEqual(values["yes"]["blend"], .85)
+        self.assertAlmostEqual(values["no"]["blend"], .15)
+
+    def test_prop_fit_uses_only_versioned_estimates_and_counts_matches(self):
+        rows = self.rows()
+        for row in rows:
+            row.update(category="player_props", family="pass_attempts")
+            forecasts = row["forecasts"]
+            row["forecasts"] = {"raw": forecasts["raw"], "prop_estimate": forecasts["independent"],
+                                "prop_version": PROP_VERSIONS["NFL"]}
+        stale = {"versions": {"NFL": "earlier"}, "parameters": {"NFL": {"pass_attempts": {"alpha": 0, "beta": 1}}}}
+        self.assertEqual(prop_parameters(stale, "NFL"), {})
+        rows[0]["forecasts"]["prop_version"] = "earlier"
+        self.assertEqual(fit_prop_calibration(rows, observed=self.observed, previous=stale)["parameters"], {})
+        rows[0]["forecasts"]["prop_version"] = PROP_VERSIONS["NFL"]
+        fitted = fit_prop_calibration(rows, observed=self.observed, previous=stale)
+        parameters = prop_parameters(fitted, "NFL")["pass_attempts"]
+        self.assertGreater(parameters["beta"], 0)
+        self.assertFalse(parameters["large_edge_validated"])
 
 
 if __name__ == "__main__":

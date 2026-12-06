@@ -10,9 +10,10 @@ from time import sleep
 
 from pipeline.common import SPORTS, Http, day, instant, now, read_json, stamp, write_json
 from pipeline.ledger.journal import FREEZE_LEAD, MAX_CANDIDATE_AGE, Journal, game_key, ledger_rows
-from pipeline.ledger.metrics import calibration_logit, fit_parameters, logistic, tier
+from pipeline.ledger.metrics import fit_parameters, tier
 from pipeline.ledger.observations import book_observation, event_observation, news_observation, observation_window, pregame_start
 from pipeline.ledger.paper import depth_evidence, depth_targets, qualify_after_cost
+from pipeline.ledger.prop_calibration import fit_prop_calibration, price_prop, prop_parameters
 from pipeline.ledger.settlement import grade_market
 from pipeline.models.joint_score import InsufficientHistory, forecast_game, prepare_ratings
 from pipeline.models.nfl_active_shadow import forecast_nfl_active_shadow
@@ -82,53 +83,36 @@ def _injuries(conditions, tags):
     return output
 
 
-def _prop_forecasts(market, side, forecast, calibration):
-    model = forecast.get("sides", {}).get(side["key"])
-    independent = forecast.get("independent_sides", {}).get(side["key"])
-    raw = side.get("face")
-    if model is None:
-        return {"raw": raw}
-    result = {"raw": raw, "independent": independent, "blend": model}
-    primary = next((value for value in market["sides"] if value.get("long")), market["sides"][0])
-    primary_raw = primary.get("face")
-    if raw is None or primary_raw is None:
-        return result
-    parameters = calibration.get(market["family"], {})
-    market_logit = calibration_logit(primary_raw)
-    same_side = side["key"] == primary["key"]
-    recalibrated = logistic(parameters.get("market_intercept", 0) + parameters.get("market_slope", 1) * market_logit)
-    result["recalibrated"] = recalibrated if same_side else 1 - recalibrated
-    if {"alpha", "beta"} <= parameters.keys() and independent is not None:
-        source = calibration_logit(independent if same_side else 1 - independent)
-        blended = logistic(market_logit + parameters["alpha"] + parameters["beta"] * (source - market_logit))
-        result["blend"] = blended if same_side else 1 - blended
-    return result
-
-
-def _market_view(market, game_values, prop_values, calibration):
+def _market_view(market, game_values, prop_values, parameters, sport):
     key = str(market["id"])
     prop = market["category"] == "player_props"
     props = prop_values.get(key, {}) if prop else {}
+    if prop:
+        forecasts, status = price_prop(market, props, parameters, sport)
+    else:
+        forecasts = game_values.get(key, {})
     results = []
     for side in sorted(market["sides"], key=lambda value: not bool(value.get("long"))):
-        values = (_prop_forecasts(market, side, props, calibration) if prop
-                  else game_values.get(key, {}).get(side["key"], {"raw": side.get("face")}))
+        values = forecasts.get(side["key"], {"raw": side.get("face")})
         model = values.get("blend")
         face = side.get("face")
         results.append({**side, "model": model, "edge": model - face if model is not None and face is not None else None,
                         "tier": tier(model, face), "forecasts": values})
-    return {**market, "main": True, "sides": results, **({"prop_projection": {
-        name: props.get(name) for name in ("expected", "play_probability", "training_games", "reason", "history")
+    return {**market, "main": True, "sides": results, **({"prop_status": status, "prop_projection": {
+        name: props.get(name) for name in ("expected", "play_probability", "training_games", "reason", "history",
+                                          "offensive_role_games", "expected_offensive_snaps")
     }} if prop else {})}
 
 
-def _forecast_view(game, markets, conditions, history, calibration, captured, ratings, *, nfl_roles=None):
+def _forecast_view(game, markets, conditions, history, calibration, captured, ratings, *, nfl_roles=None,
+                   prop_history=None, prop_calibration=None):
     forecast = forecast_game(game, history, markets, conditions, captured, calibration,
                              ratings=ratings) if ratings is not None else None
     displayed = {**game, "captured_at": stamp(captured), "injuries": _injuries(conditions, {}),
                  "injury_coverage": conditions.get("injury_coverage"), "weather": conditions.get("weather"),
                  "nuggets": build_nuggets(game, history, conditions, captured), "projection": None, "visuals": {}}
-    props = project_props(game, markets, history, conditions, forecast["simulation"] if forecast else None, as_of=captured)
+    props = project_props(game, markets, history if prop_history is None else prop_history,
+                         conditions, forecast["simulation"] if forecast else None, as_of=captured)
     lines = {}
     if forecast:
         lines = forecast["markets"]
@@ -138,7 +122,7 @@ def _forecast_view(game, markets, conditions, history, calibration, captured, ra
             "training": {**{key: value for key, value in forecast["training"].items() if key != "injury_tags"},
                          "as_of": stamp(ratings.context_as_of)},
             "injuries": _injuries(conditions, forecast["training"].get("injury_tags", {}))})
-    displayed["markets"] = [_market_view(market, lines, props, calibration) for market in markets]
+    displayed["markets"] = [_market_view(market, lines, props, prop_calibration or {}, game["sport"]) for market in markets]
     if game["sport"] == "NBA":
         try:
             rotation_preview = forecast_rotation_preview(game, conditions, history, captured)
@@ -187,6 +171,7 @@ class Pipeline:
         self.retries_path = state / "working" / "settlement_retries.json"
         self.calibration_path = state / "working" / "calibration.json"
         self.calibration_audit_path = state / "working" / "calibration_audit.json"
+        self.prop_calibration_path = state / "working" / "prop_calibration.json"
         client = Http()
         if sports is None:
             from pipeline.sources.sports import SportsSources
@@ -207,7 +192,11 @@ class Pipeline:
                    if sport in {"NBA", "NFL"} else [])
         recent = [record for game in tracked if game["sport"] == sport
                   and (record := self.journal.at("verified_finals", game)) is not None]
-        return _enriched_history(team_games, players, recent), self.clock()
+        history = _enriched_history(team_games, players, recent)
+        prop_source = getattr(self.sports, "prop_player_history", None) if sport == "NFL" else None
+        prop_players = _source("NFL prop participation history", prop_source, sport, date) if prop_source else None
+        prop_history = _enriched_history(team_games, prop_players, recent) if prop_players else None
+        return history, self.clock(), prop_history
 
     def _quote(self, game, events, pre_cutoff, late_news=False):
         frozen = self.journal.at("frozen", game) if not pre_cutoff else None
@@ -402,7 +391,7 @@ class Pipeline:
             histories = history_task.result()
         for sport, event_list in event_lists.items():
             sources.setdefault(sport, {})["polymarket_us"] = "available" if event_list is not None else "unavailable"
-        for sport, (history, _) in histories.items():
+        for sport, (history, _, _) in histories.items():
             sources.setdefault(sport, {})["historical_games"] = len(history)
 
         candidate_inputs = {}
@@ -414,7 +403,7 @@ class Pipeline:
                 self.journal.save_quote(game, offered, quote_at)
             if game["sport"] not in histories or (offered is None and game.get("markets")):
                 continue
-            history, history_at = histories[game["sport"]]
+            _, history_at, _ = histories[game["sport"]]
             captured = max(conditions_at, history_at)
             if captured <= start - FREEZE_LEAD:
                 candidate_inputs[key] = (offered or [], conditions or {}, captured)
@@ -432,6 +421,7 @@ class Pipeline:
         ratings = _parallel({sport: sport for sport in rating_groups}, fit, workers=3)
 
         calibration = read_json(self.calibration_path, {})
+        prop_calibration = read_json(self.prop_calibration_path, {})
         updated_count = 0
         forecasts = {}
         # Record games with the nearest cutoff first. Each candidate carries the
@@ -448,7 +438,8 @@ class Pipeline:
             nfl_roles = (_source(f"{game_key(game)} saved role evidence", self._nfl_role_evidence, game)
                          if sport == "NFL" else None)
             view = _forecast_view(observed, offered, conditions, histories[sport][0],
-                                  calibration.get(sport, {}), captured, ratings[sport], nfl_roles=nfl_roles)
+                                  calibration.get(sport, {}), captured, ratings[sport], nfl_roles=nfl_roles,
+                                  prop_history=histories[sport][2], prop_calibration=prop_parameters(prop_calibration, sport))
             ready_at = self.clock()
             cutoff = pregame_start(game) - FREEZE_LEAD
             if pregame_targets is not None and ready_at > cutoff:
@@ -686,9 +677,13 @@ class Pipeline:
             rows.extend(ledger_rows(frozen, self.journal.grades(game), self.journal.at("closing", game)))
         old = read_json(self.calibration_path, {})
         prior_audits = read_json(self.calibration_audit_path, {})
-        fitted, audits = fit_parameters(rows, observed=self.clock(), previous=old, previous_audits=prior_audits)
+        observed = self.clock()
+        fitted, audits = fit_parameters([row for row in rows if row.get("category") != "player_props"],
+                                        observed=observed, previous=old, previous_audits=prior_audits)
+        props = fit_prop_calibration(rows, observed=observed, previous=read_json(self.prop_calibration_path, {}))
         write_json(self.calibration_path, fitted)
         write_json(self.calibration_audit_path, audits)
+        write_json(self.prop_calibration_path, props)
         changes = sum(parameters != old.get(sport, {}).get(family)
                       for sport, groups in fitted.items() for family, parameters in groups.items())
         LOG.info("Audited %d frozen contract sides; updated %d sport/family calibration groups",

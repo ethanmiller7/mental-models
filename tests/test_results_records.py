@@ -109,6 +109,25 @@ class ResultsRecordTests(unittest.TestCase):
         self.assertEqual(bundle["movement"]["polymarket"][-1][0], stamp(self.start - timedelta(minutes=5)))
         self.assertEqual(frozen_file.read_bytes(), frozen_bytes)
 
+    def test_pregame_view_holds_legacy_props_without_rewriting_frozen_records(self):
+        game = self.freeze_game("active", .60, {"home": 105, "away": 101}, markets=(self.prop, self.moneyline))
+        frozen_file = self.journal.path("frozen", game)
+        before = frozen_file.read_bytes()
+        write_json(self.state / "working" / "slate.json", {"games": [game]})
+
+        publish(self.state, self.site)
+
+        live, = read_json(self.site / "data/slate.json")["games"]
+        prop, line = live["markets"]
+        self.assertEqual(prop["prop_status"], "calibration_pending")
+        self.assertEqual([side["face"] for side in prop["sides"]], [.52, .48])
+        self.assertTrue(all("edge" not in side and "model" not in side for side in prop["sides"]))
+        self.assertEqual(line["sides"], self.moneyline["sides"])
+        index = read_json(self.site / "data/results.json")
+        archive = read_json(self.site / index["archives"]["NBA"][0]["path"])
+        self.assertEqual(archive["games"][0]["rows"][0]["edge"], .08)
+        self.assertEqual(frozen_file.read_bytes(), before)
+
     def test_before_the_news_publishes_real_comparisons_on_college_game_lines(self):
         game = {"id": "news", "sport": "CBB", "status": "upcoming", "start": stamp(self.start),
                 "away": {"id": "away", "name": "Away"}, "home": {"id": "home", "name": "Home"}, "markets": []}

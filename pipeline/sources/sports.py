@@ -337,6 +337,9 @@ class SportsSources:
     def player_history(self, sport, before: date):
         return self.history_provider.player_history(sport.upper(), before)
 
+    def prop_player_history(self, sport, before: date):
+        return self.history_provider.player_history(sport.upper(), before, with_participation=True)
+
     def confirmed_nfl_starters(self, game, cutoff):
         from .nfl_starters import fetch_confirmed_starters
 

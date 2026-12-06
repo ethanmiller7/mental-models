@@ -185,6 +185,11 @@ def calibration_logit(value):
     return logit(min(.999, max(.001, value)))
 
 
+def calibrated_blend(raw, independent, alpha, beta):
+    market = calibration_logit(raw)
+    return logistic(market + alpha + beta * (calibration_logit(independent) - market))
+
+
 def _challengers(training):
     import numpy as np
     from scipy.optimize import minimize
@@ -222,12 +227,10 @@ def _passes_holdout(holdout, variant, coefficients):
     comparisons = {name: defaultdict(list) for name in (variant, "raw")}
     for row in holdout:
         forecasts = row["forecasts"]
-        market = calibration_logit(forecasts["raw"])
         if variant == "blend":
-            independent = calibration_logit(forecasts["independent"])
-            candidate = logistic(market + intercept + slope * (independent - market))
+            candidate = calibrated_blend(forecasts["raw"], forecasts["independent"], intercept, slope)
         else:
-            candidate = logistic(intercept + slope * market)
+            candidate = logistic(intercept + slope * calibration_logit(forecasts["raw"]))
         actual = int(row["grade"] == "WIN")
         for baseline, games in comparisons.items():
             before = forecasts[baseline]
@@ -239,13 +242,15 @@ def _passes_holdout(holdout, variant, coefficients):
         log_loss = [mean(loss[1] for loss in recorded) for recorded in games.values()]
         # Each matchup contributes one paired observation, including matchups
         # with many player props. A tiny positive average is not sufficient.
+        if len(brier) < HOLDOUT_GAMES:
+            return False
         margin = ONE_SIDED_95 * stdev(brier) / math.sqrt(len(brier))
         if mean(brier) <= max(1e-10, margin) or mean(log_loss) <= 0:
             return False
     return True
 
 
-def fit_parameters(rows, *, observed, previous=None, previous_audits=None):
+def fit_parameters(rows, *, observed, previous=None, previous_audits=None, large_edge_threshold=None):
     """Evaluate prospective probability calibration without using future grades."""
     observed = instant(observed)
     fitted = {sport: dict(families) for sport, families in (previous or {}).items()}
@@ -276,6 +281,14 @@ def fit_parameters(rows, *, observed, previous=None, previous_audits=None):
             decision[variant] = "promoted" if promoted else "retained"
             if promoted:
                 adjustment.update(zip(keys, candidate, strict=True))
+                if variant == "blend" and large_edge_threshold is not None:
+                    tail = [row for row in holdout if abs(calibrated_blend(
+                        row["forecasts"]["raw"], row["forecasts"]["independent"], *candidate
+                    ) - row["forecasts"]["raw"]) >= large_edge_threshold]
+                    approved = len({row["grade"] for row in tail}) == 2 and _passes_holdout(tail, variant, candidate)
+                    adjustment["large_edge_validated"] = approved
+                    decision["large_edge_holdout_games"] = len({row["game_id"] for row in tail})
+                    decision["large_edge_validated"] = approved
         audits.setdefault(sport, {})[family] = decision
         if adjustment:
             fitted.setdefault(sport, {})[family] = {**active, **adjustment, "n": trained_games,
