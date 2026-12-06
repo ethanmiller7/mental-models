@@ -14,6 +14,10 @@ const propNames = {touchdowns_scored: "Anytime Touchdowns", first_td: "First Tou
   pass_attempts: "Passing Attempts", pass_completions: "Passing Completions", double_double: "Double-Double", triple_double: "Triple-Double"};
 const gradeCounts = Object.fromEntries([["WIN", "wins"], ["LOSS", "losses"], ["PUSH", "pushes"],
   ["VOID", "voids"], ["SPLIT", "splits"], ["PENDING", "pending"]]);
+const skipOutcomes = new Map([
+  ["good_skip", {count: "good_skips", label: "Good skip"}],
+  ["would_have_hit", {count: "would_have_hit", label: "Would have hit"}],
+]);
 const forecasts = [
   ["raw", "Raw Polymarket midpoint"], ["recalibrated", "Recalibrated midpoint"],
   ["independent", "Independent sports model"], ["blend", "Market-anchored blend"],
@@ -101,10 +105,13 @@ function recordCard(key, label, result) {
   const rate = winRate(result);
   const notes = [[result.pending, "pending"], [result.voids, "void"], [result.splits, "split"]]
     .filter(([count]) => count > 0).map(([count, note]) => `${count.toLocaleString()} ${note}`);
+  const skips = finite(result.good_skips) && finite(result.would_have_hit)
+    ? `<span class="result-record-skips">${result.good_skips.toLocaleString()} good ${result.good_skips === 1 ? "skip" : "skips"} · ${result.would_have_hit.toLocaleString()} would have hit</span>` : "";
   return `<button class="results-record" type="button" data-track-family="${safe(key)}">
     <span class="result-record-name">${safe(label)}</span>
     <strong>${record(result)}</strong><span class="result-record-label">Win–Loss–Push</span>
     <span class="result-record-meta">${finite(rate) ? `${pct(rate)} win rate` : "No win/loss decisions"}${notes.length ? ` · ${notes.join(" · ")}` : ""}</span>
+    ${skips}
   </button>`;
 }
 
@@ -138,11 +145,12 @@ function propRecords(rows) {
   const stats = new Map();
   for (const row of rows) {
     const key = propFamily(row);
-    if (!stats.has(key)) stats.set(key, {});
-    const grade = gradeCounts[outcomeGrade(row.grade)];
-    if (!grade) continue;
+    if (!stats.has(key)) stats.set(key, {good_skips: 0, would_have_hit: 0});
     const result = stats.get(key);
-    result[grade] = counted(result[grade]) + 1;
+    const grade = gradeCounts[outcomeGrade(row.grade)];
+    if (grade) result[grade] = counted(result[grade]) + 1;
+    const skip = skipOutcomes.get(row.skip_outcome);
+    if (skip) result[skip.count] += 1;
   }
   return [...stats].sort(([a], [b]) => propLabel(a).localeCompare(propLabel(b)));
 }
@@ -220,7 +228,7 @@ function filterRows(rows, filters) {
     if (!needle) return true;
     return [row.date, dateStamp(row.date ?? row.start), row.away?.name ?? row.away, row.away?.abbr,
       row.home?.name ?? row.home, row.home?.abbr, row.matchup, row.contract, row.player?.name ?? row.player,
-      row.market, props ? propLabel(family) : lineNames[family], row.tier, row.grade]
+      row.market, props ? propLabel(family) : lineNames[family], row.tier, row.grade, skipOutcomes.get(row.skip_outcome)?.label]
       .some((field) => String(field ?? "").toLowerCase().includes(needle));
   });
 }
@@ -251,6 +259,7 @@ function entryHtml(row, props) {
   const tier = badge(row.tier, row.edge);
   const officialSelection = row.line_track || row.record_kind === "winner" ? "Tracked forecast"
     : row.record_kind === "play" ? "Recorded pick" : "";
+  const skip = skipOutcomes.get(row.skip_outcome);
   const detailKey = JSON.stringify([row.game_id, row.player?.name ?? row.player, row.family, row.market, row.contract]);
   return `<li class="results-pick">
     <div class="results-pick-selection">
@@ -259,7 +268,8 @@ function entryHtml(row, props) {
       ${!props && officialSelection ? `<span class="results-selection-note">${officialSelection}</span>` : ""}
     </div>
     <div class="results-pick-result">
-      ${gradeBadge(grade)}
+      <div class="results-pick-badges">${gradeBadge(grade)}${skip
+        ? `<span class="badge results-skip ${row.skip_outcome === "good_skip" ? "results-good-skip" : "results-would-have-hit"}">${skip.label}</span>` : ""}</div>
       ${actual !== DASH ? `<span>${actualLabel} <strong>${actual}</strong></span>` : ""}
     </div>
     ${hasProbabilities || tier ? `<details class="results-pick-details" data-result-detail="${safe(detailKey)}">
@@ -432,6 +442,7 @@ export function resultsShell(index, sport, filters, hasProps) {
     </div>` : ""}
     <section class="panel results-section" aria-labelledby="market-ledger-title">
       <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">${props ? "Player prop results" : "Game line results"}</h2></div>
+      <p class="inline-note results-skip-note">For Pass and Caution forecasts above 50%, a loss earns a Good skip and a win shows as Would have hit.</p>
       ${props ? `<p class="inline-note result-record-note">Tracks the side with the higher pregame Model % for each prop.</p>
         <details class="results-prop-records" data-results-drawer="prop-records"><summary>Record by stat</summary>
         <p class="inline-note">Records cover the games loaded below.</p><div id="prop-record-entries"></div></details>`
