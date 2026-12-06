@@ -13,6 +13,7 @@ from pipeline.ledger.metrics import GRADE_KEYS, health, model_winner_side, summa
 from pipeline.ledger.news_movement import news_movement
 from pipeline.ledger.observations import observation_summary
 from pipeline.ledger.paper import after_cost_details, after_cost_paper_rows, paper_rows, paper_summary
+from pipeline.ledger.prop_calibration import PROP_VERSIONS
 from pipeline.models.nfl_active_shadow import FAMILIES as NFL_ACTIVE_FAMILIES, VERSION as NFL_ACTIVE_SHADOW_VERSION
 from pipeline.models.nfl_starter_shadow import VERSION as NFL_STARTER_SHADOW_VERSION
 from pipeline.models.postgame_rarity import postgame_rarity
@@ -37,6 +38,7 @@ ROW_FIELDS = ("market_id", "market", "family", "category", "contract", "player",
 FREEZE_FIELDS = ("status", "cutoff", "captured_at")
 LINE_FAMILIES = {"moneyline": {"home", "away"}, "spread": {"home", "away"}, "total": {"over", "under"}}
 SKIP_OUTCOMES = {"LOSS": "good_skip", "WIN": "would_have_hit"}
+RESEARCH_PROP_STATUSES = {"calibration_pending", "large_edge_unverified", "quote_unavailable"}
 
 
 def _fields(record, keys):
@@ -47,21 +49,29 @@ def _team(team):
     return _fields(team, TEAM_FIELDS) if isinstance(team, dict) else team
 
 
-def _market(market, captured, cutoff, depth, selections, *, pregame=False):
+def _market(market, captured, cutoff, depth, selections, *, sport, pregame=False):
     sides = []
     market_id = str(market["id"])
     selected = selections.get(market_id, {})
-    legacy_prop = pregame and market.get("category") == "player_props" and not market.get("prop_status")
+    prop = market.get("category") == "player_props"
+    status = market.get("prop_status")
+    legacy_prop = prop and pregame and not status
+    research_version = PROP_VERSIONS.get(sport) if prop and status in RESEARCH_PROP_STATUSES else None
     for side in market["sides"]:
         published = _fields(side, SIDE_FIELDS)
-        if legacy_prop:
+        if legacy_prop or (prop and status not in (None, "calibrated")):
             for field in ("model", "edge", "tier"):
                 published.pop(field, None)
-        elif (captured and market.get("prop_status") in (None, "calibrated")
+        elif (captured and status in (None, "calibrated")
               and (execution := after_cost_details(market, side, captured, cutoff, depth.get(market_id)))):
             execution["paper_selected"] = (selected.get("side") == side["key"]
                                            and execution["status"] != "insufficient")
             published["execution"] = execution
+        if research_version is not None:
+            forecasts = side.get("forecasts") or {}
+            estimate = forecasts.get("prop_estimate")
+            if forecasts.get("prop_version") == research_version and type(estimate) in (int, float) and 0 <= estimate <= 1:
+                published["research_probability"] = estimate
         sides.append(published)
     published_market = dict(_fields(market, MARKET_FIELDS), sides=sides)
     if legacy_prop:
@@ -91,7 +101,8 @@ def _game(game, frozen):
     selections = (prepared.get("after_cost") or {}).get("entries", {})
     pregame = prepared.get("status") == "upcoming"
     published = dict(_fields(prepared, GAME_FIELDS), away=_team(prepared["away"]), home=_team(prepared["home"]),
-                     markets=[_market(market, captured, cutoff, depth, selections, pregame=pregame) for market in markets])
+                     markets=[_market(market, captured, cutoff, depth, selections, sport=prepared["sport"], pregame=pregame)
+                              for market in markets])
     details = {}
     if (visuals := published.get("visuals")) and visuals.get("score_map"):
         details["score_map"] = visuals["score_map"]
