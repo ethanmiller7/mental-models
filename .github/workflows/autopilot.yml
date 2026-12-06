@@ -37,7 +37,7 @@ jobs:
       github.event.repository.private == false &&
       github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
     runs-on: ubuntu-24.04
-    timeout-minutes: 18
+    timeout-minutes: 28
     permissions:
       contents: write
       pages: read
@@ -113,11 +113,17 @@ jobs:
           pipeline() {
             python -m pipeline.run "$@" --state "$BUNDLE/state" --site dist
           }
+          pregame_guard() {
+            if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
+              timeout 10m python -m pipeline.run pregame_guard --state "$BUNDLE/state" --site dist ||
+                echo '::warning::Focused pregame refresh failed. Continuing the regular run.'
+            fi
+          }
           case "$STAGE" in
-            full|morning) pipeline morning; pipeline grade ;;
-            refresh) pipeline refresh; pipeline grade ;;
-            active) pipeline refresh --active-only ;;
-            audit) pipeline refresh; pipeline grade; pipeline audit ;;
+            full|morning) pipeline morning; pregame_guard; pipeline grade ;;
+            refresh) pipeline refresh; pregame_guard; pipeline grade ;;
+            active) pipeline refresh --active-only; pregame_guard ;;
+            audit) pipeline refresh; pregame_guard; pipeline grade; pipeline audit ;;
             *) pipeline "$STAGE" ;;
           esac
       - name: Independently verify calibration scores in R
