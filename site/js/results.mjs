@@ -116,13 +116,29 @@ function propLabel(key) {
   return propNames[key] ?? marketName(key);
 }
 
+function preferredProps(rows) {
+  const markets = new Map();
+  for (const row of rows) {
+    if (categoryOf(row) !== "Player Props" || !finite(row.model) || row.model < 0 || row.model > 1) continue;
+    const identity = row.market_id == null
+      ? [row.player?.name ?? row.player, propFamily(row), row.market]
+      : [String(row.market_id)];
+    const key = JSON.stringify([row.sport, row.game_id, ...identity]);
+    const prior = markets.get(key);
+    if (!prior || row.model > prior.row.model) {
+      markets.set(key, {row, tied: false});
+    } else if (row.model === prior.row.model && row.contract !== prior.row.contract) {
+      prior.tied = true;
+    }
+  }
+  return [...markets.values()].filter(({tied}) => !tied).map(({row}) => row);
+}
+
 function propRecords(rows) {
   const stats = new Map();
   for (const row of rows) {
-    if (categoryOf(row) !== "Player Props") continue;
     const key = propFamily(row);
     if (!stats.has(key)) stats.set(key, {});
-    if (row.record_kind !== "play") continue;
     const grade = gradeCounts[outcomeGrade(row.grade)];
     if (!grade) continue;
     const result = stats.get(key);
@@ -197,11 +213,8 @@ function filterRows(rows, filters) {
     const family = props ? propFamily(row) : marketFamily(row);
     if (props !== (category === "Player Props")) return false;
     if (selectedFamily && family !== selectedFamily) return false;
-    if (filters.scope === "tracked") {
-      if (props && row.record_kind !== "play") return false;
-      if (!props && category && !row.line_track && row.record_kind !== "winner"
-          && !(row.id && outcomeGrade(row.grade) === "PENDING" && lineNames[family] && row.model > .5)) return false;
-    }
+    if (!props && filters.scope === "tracked" && category && !row.line_track && row.record_kind !== "winner"
+        && !(row.id && outcomeGrade(row.grade) === "PENDING" && lineNames[family] && row.model > .5)) return false;
     if (filters.tier && tierOf(row) !== filters.tier) return false;
     if (filters.grade && outcomeGrade(row.grade) !== filters.grade) return false;
     if (!needle) return true;
@@ -243,7 +256,7 @@ function entryHtml(row, props) {
     <div class="results-pick-selection">
       ${statType ? `<span class="results-pick-type">${safe(statType)}</span>` : ""}
       ${propPlayer ? `<strong>${safe(propPlayer)}</strong><span>${safe(selection)}</span>` : `<strong>${safe(selection)}</strong>`}
-      ${officialSelection ? `<span class="results-selection-note">${officialSelection}</span>` : ""}
+      ${!props && officialSelection ? `<span class="results-selection-note">${officialSelection}</span>` : ""}
     </div>
     <div class="results-pick-result">
       ${gradeBadge(grade)}
@@ -311,7 +324,7 @@ function ledgerHtml(rows, filters, loading, remaining = 0, archiveError = false)
   </div>`;
   if (pageRows.length) return `${gameEntries(pageRows, props)}${foot}`;
   if (loading) return foot;
-  const narrowed = filters.search || filters.grade || filters.tier || filters.category || (props && filters.scope === "tracked");
+  const narrowed = filters.search || filters.grade || filters.tier || filters.category;
   const missing = narrowed ? empty("No matching entries", "Try a different search or filter.") : props
     ? empty("No player prop results yet", "Started games with saved player prop lines appear here.")
     : empty("No game line results yet", "Started games appear here while their grades are pending.");
@@ -419,13 +432,14 @@ export function resultsShell(index, sport, filters, hasProps) {
     </div>` : ""}
     <section class="panel results-section" aria-labelledby="market-ledger-title">
       <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">${props ? "Player prop results" : "Game line results"}</h2></div>
-      ${props ? `<details class="results-prop-records" data-results-drawer="prop-records"><summary>Recorded picks by stat</summary>
-        <p class="inline-note">Win rates use the recorded picks in the loaded archive.</p><div id="prop-record-entries"></div></details>`
+      ${props ? `<p class="inline-note result-record-note">Tracks the side with the higher pregame Model % for each prop.</p>
+        <details class="results-prop-records" data-results-drawer="prop-records"><summary>Record by stat</summary>
+        <p class="inline-note">Records cover the games loaded below.</p><div id="prop-record-entries"></div></details>`
         : `<div class="results-records">${gameLineRecords(index, sport)}</div>`}
       <form class="filters results-filters" id="ledger-filters" role="search">
         <label class="field search">Search<input type="search" name="search" value="${safe(filters.search)}" placeholder="${props ? "Player, team, or line" : "Team, date, or line"}"></label>
         ${filterSelect("category", props ? "Stat" : "Market", props ? "All stats" : "All game lines", props ? [] : gameLineTracks, filters.category)}
-        ${filterSelect("scope", "Show", "All contract sides", [["tracked", props ? "Recorded picks" : "Tracked forecasts"]], filters.scope)}
+        ${props ? "" : filterSelect("scope", "Show", "All contract sides", [["tracked", "Tracked forecasts"]], filters.scope)}
         ${filterSelect("tier", "Tier", "All tiers", TIERS, filters.tier)}
         ${filterSelect("grade", "Grade", "All grades", GRADES, filters.grade)}
       </form>
@@ -445,9 +459,10 @@ export function resultsShell(index, sport, filters, hasProps) {
 
 export function updateResults(root, rows, index, sport, filters, archive) {
   bindCalibration(root, index?.health?.[sport], filters);
+  const resultRows = filters.mode === "props" ? preferredProps(rows) : rows;
   const records = root.querySelector("#prop-record-entries");
   if (records) {
-    const stats = propRecords(rows);
+    const stats = propRecords(resultRows);
     const rendered = stats.length ? `<div class="results-record-grid">${stats.map(([key, result]) => recordCard(key, propLabel(key), result)).join("")}</div>`
       : `<p class="inline-note">${archive.loading ? "Loading prop results…" : "No saved prop results yet."}</p>`;
     if (records.dataset.signature !== rendered) {
@@ -464,7 +479,7 @@ export function updateResults(root, rows, index, sport, filters, archive) {
   }
   const table = root.querySelector("#ledger-entries");
   if (table) {
-    const updated = ledgerHtml(rows, filters, archive.loading, archive.remaining, archive.error);
+    const updated = ledgerHtml(resultRows, filters, archive.loading, archive.remaining, archive.error);
     if (table.dataset.signature !== updated) {
       const activePage = table.contains(document.activeElement) ? document.activeElement?.dataset : null;
       const expanded = new Set([...table.querySelectorAll("[data-result-detail][open]")].map((detail) => detail.dataset.resultDetail));

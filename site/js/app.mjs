@@ -385,7 +385,7 @@ view.addEventListener("click", (event) => {
   const mode = button.dataset.resultsMode;
   if ((mode === "lines" || mode === "props") && mode !== state.filters.mode) {
     if (mode === "props" && !chosenSport().props) return;
-    Object.assign(state.filters, {mode, category: "", scope: mode === "props" ? "all" : "tracked", page: 1});
+    Object.assign(state.filters, {mode, category: "", scope: "tracked", page: 1});
     renderResults(Date.now());
     view.querySelector(`[data-results-mode="${mode}"]`)?.focus({preventScroll: true});
   } else if (button.dataset.trackFamily) {
