@@ -30,9 +30,10 @@ MARKET_FIELDS = (
 )
 SIDE_FIELDS = ("id", "key", "label", "team_id", "line", "model", "face", "edge", "tier")
 ROW_FIELDS = ("market_id", "market", "family", "category", "contract", "player", "model", "face", "edge", "tier", "actual", "grade",
-              "record_kind", "line_track")
+              "record_kind", "line_track", "skip_outcome")
 FREEZE_FIELDS = ("status", "cutoff", "captured_at")
 LINE_FAMILIES = {"moneyline": {"home", "away"}, "spread": {"home", "away"}, "total": {"over", "under"}}
+SKIP_OUTCOMES = {"LOSS": "good_skip", "WIN": "would_have_hit"}
 
 
 def _fields(record, keys):
@@ -128,6 +129,18 @@ def _winner_record_key(frozen, grades):
     return "wins" if margin > 0 else "losses" if margin < 0 else "pushes"
 
 
+def _above_half(value):
+    return type(value) in (int, float) and .5 < value <= 1
+
+
+def _mark_skip_outcome(row):
+    if (row.get("tier") in {"PASS", "CAUTION"} and _above_half(row.get("model"))
+            and (outcome := SKIP_OUTCOMES.get(row["grade"]))):
+        row["skip_outcome"] = outcome
+        return outcome
+    return None
+
+
 def _track_game_lines(frozen, rows, tracks):
     if frozen["status"] != "FROZEN":
         return
@@ -145,7 +158,7 @@ def _track_game_lines(frozen, rows, tracks):
             pick = model_winner_side(game.get("projection"))
         else:
             leaders = [side["key"] for side in market["sides"] if side.get("key") in LINE_FAMILIES[family]
-                       and isinstance(side.get("model"), (int, float)) and .5 < side["model"] <= 1]
+                       and _above_half(side.get("model"))]
             pick = leaders[0] if len(leaders) == 1 else None
         if pick is None:
             continue
@@ -158,6 +171,26 @@ def _track_game_lines(frozen, rows, tracks):
         record[grade] += 1
         record["settled"] += grade != "pending"
         record["games"] += 1
+        outcome = _mark_skip_outcome(row)
+        record["good_skips"] += outcome == "good_skip"
+        record["would_have_hit"] += outcome == "would_have_hit"
+
+
+def _mark_prop_skips(frozen, rows):
+    game = frozen["game"]
+    if frozen["status"] != "FROZEN" or game["sport"] not in {"NFL", "NBA"}:
+        return
+    main_props = {str(market["id"]) for market in game["markets"]
+                  if market.get("category") == "player_props" and market.get("main") is not False}
+    by_market = defaultdict(list)
+    for row in rows:
+        if row.get("market_id") in main_props and _above_half(row.get("model")):
+            by_market[row["market_id"]].append(row)
+    for candidates in by_market.values():
+        highest = max(row["model"] for row in candidates)
+        leaders = [row for row in candidates if row["model"] == highest]
+        if len(leaders) == 1:
+            _mark_skip_outcome(leaders[0])
 
 
 def _archive(journal, frozen_records, observations, actual_starts):
@@ -171,7 +204,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
     independent = defaultdict(list)
     archives = defaultdict(lambda: defaultdict(list))
     winner_records = defaultdict(lambda: {"wins": 0, "losses": 0, "pushes": 0})
-    line_tracks = {sport: {family: dict.fromkeys((*GRADE_KEYS.values(), "pending", "settled", "games"), 0)
+    line_tracks = {sport: {family: dict.fromkeys((*GRADE_KEYS.values(), "pending", "settled", "games",
+                                                "good_skips", "would_have_hit"), 0)
                            for family in LINE_FAMILIES} for sport in SPORTS}
     closing = {_key(row): row for row in journal.scan("closing")}
     books = defaultdict(list)
@@ -188,6 +222,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
         last_quote = closing.get(_key(frozen))
         game_rows = ledger_rows(frozen, grades, last_quote)
         _track_game_lines(frozen, game_rows, line_tracks[sport])
+        _mark_prop_skips(frozen, game_rows)
         rows.extend(game_rows)
         disagreement_rows.extend(disagreement_entries(frozen, grades))
         execution_rows.extend(paper_rows(frozen, grades, last_quote))

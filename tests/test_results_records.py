@@ -3,7 +3,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from pipeline.common import read_json, stamp, write_json
+from pipeline.common import SPORTS, read_json, stamp, write_json
 from pipeline.ledger.journal import Journal
 from pipeline.ledger.metrics import qualified_play_side
 from pipeline.ledger.observations import book_observation, news_observation
@@ -27,8 +27,8 @@ class ResultsRecordTests(unittest.TestCase):
         self.site = Path(directory.name) / "site"
         self.journal = Journal(self.state)
 
-    def freeze_game(self, id_, home_win, actual, *, markets=(), verified=True):
-        game = {"id": id_, "sport": "NBA", "status": "upcoming", "start": stamp(self.start),
+    def freeze_game(self, id_, home_win, actual, *, markets=(), verified=True, sport="NBA"):
+        game = {"id": id_, "sport": sport, "status": "upcoming", "start": stamp(self.start),
                 "away": {"id": "away", "name": "Away"}, "home": {"id": "home", "name": "Home"},
                 "projection": {"home_win": home_win, "away_win": 1 - home_win}, "markets": list(markets)}
         self.journal.save_candidate(game, game, self.start - timedelta(minutes=18))
@@ -178,6 +178,58 @@ class ResultsRecordTests(unittest.TestCase):
         tracked = [row for game in archive["games"] if game["id"] == "lines" for row in game["rows"] if row.get("line_track")]
         self.assertEqual([(row["family"], row["grade"]) for row in tracked],
                          [("moneyline", "WIN"), ("spread", "PUSH"), ("total", "LOSS")])
+
+    def test_skip_outcomes_preserve_forecast_grades_across_sports(self):
+        spread = {"id": "spread", "label": "Spread", "family": "spread", "category": "game_lines", "sides": [
+            {"key": "home", "model": .55, "tier": "PASS"}, {"key": "away", "model": .45, "tier": "PASS"},
+        ]}
+        total = {"id": "total", "label": "Total", "family": "total", "category": "game_lines", "sides": [
+            {"key": "over", "model": .52, "tier": "CAUTION"}, {"key": "under", "model": .48, "tier": "PASS"},
+        ]}
+        prop = {**self.prop, "sides": [{**self.prop["sides"][0], "tier": "CAUTION"}, self.prop["sides"][1]]}
+        exact_half = {**prop, "id": "even", "sides": [{**side, "model": .50, "tier": "PASS"} for side in prop["sides"]]}
+        alternate = {**prop, "id": "alternate", "main": False}
+        unsettled_props = {grade: {**prop, "id": grade.lower()} for grade in ("PUSH", "VOID", "SPLIT", "PENDING")}
+        for sport in SPORTS:
+            markets = (self.moneyline, spread, total)
+            if sport in {"NFL", "NBA"}:
+                markets += (prop, exact_half, alternate, *unsettled_props.values())
+            game = self.freeze_game("skip", .47, {"home": 105, "away": 102}, markets=markets, sport=sport)
+            for identifier, side, grade in (("winner", "away", "LOSS"), ("spread", "home", "WIN"),
+                                            ("total", "over", "PUSH")):
+                self.journal.record_market_grade(game, {"market_id": identifier, "sides": {side: {"grade": grade}}})
+            if sport in {"NFL", "NBA"}:
+                for identifier in ("points", "even", "alternate"):
+                    self.journal.record_market_grade(game, {"market_id": identifier, "sides": {
+                        "yes": {"grade": "LOSS"}, "no": {"grade": "WIN"},
+                    }})
+                for grade, market in unsettled_props.items():
+                    if grade != "PENDING":
+                        self.journal.record_market_grade(game, {"market_id": market["id"], "sides": {"yes": {"grade": grade}}})
+
+        receipt = self.journal.path("frozen", game)
+        frozen_bytes = receipt.read_bytes()
+        publish(self.state, self.site)
+
+        self.assertEqual(receipt.read_bytes(), frozen_bytes)
+        index = read_json(self.site / "data/results.json")
+        for sport in SPORTS:
+            with self.subTest(sport=sport):
+                tracks = index["game_line_tracks"][sport]
+                self.assertEqual((tracks["moneyline"]["losses"], tracks["moneyline"]["good_skips"]), (1, 1))
+                self.assertEqual((tracks["spread"]["wins"], tracks["spread"]["would_have_hit"]), (1, 1))
+                self.assertEqual((tracks["total"]["pushes"], tracks["total"]["good_skips"],
+                                  tracks["total"]["would_have_hit"]), (1, 0, 0))
+                self.assertEqual(index["winner_records"][sport]["losses"], 1)
+                archived, = read_json(self.site / index["archives"][sport][0]["path"])["games"]
+                outcomes = [(row["market_id"], row["tier"], row["grade"], row["skip_outcome"])
+                            for row in archived["rows"] if "skip_outcome" in row]
+                expected = [("winner", "CAUTION", "LOSS", "good_skip"), ("spread", "PASS", "WIN", "would_have_hit")]
+                if sport in {"NFL", "NBA"}:
+                    expected.append(("points", "CAUTION", "LOSS", "good_skip"))
+                else:
+                    self.assertTrue(all(row["category"] == "game_lines" for row in archived["rows"]))
+                self.assertEqual(outcomes, expected)
 
     def test_nba_rotation_preview_uses_the_frozen_matchup_detail(self):
         captured = self.start - timedelta(minutes=20)
