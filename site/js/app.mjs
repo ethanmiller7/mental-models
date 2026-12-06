@@ -3,8 +3,7 @@ import {
   scheduledForToday, sportName, timeLabel, validDate,
 } from "./data.mjs";
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
-import {resultSignalRecords} from "./result-signals.mjs";
-import {resultsShell, updateResults} from "./results.mjs";
+import {resultsShell, selectedResultRecords, updateResults} from "./results.mjs";
 import {createStatsView} from "./stats.mjs";
 
 const SLOT = 300_000;
@@ -18,7 +17,7 @@ const feedStatus = document.querySelector("#feed-status");
 const heading = document.querySelector("#page-title");
 const dateLine = document.querySelector("#date-line");
 const announcement = document.querySelector("#announcement");
-const defaultFilters = () => ({mode: "lines", category: "", scope: "tracked", search: "", grade: "", tier: "", signal: "", page: 1});
+const defaultFilters = () => ({mode: "lines", category: "", scope: "tracked", propScope: "main", search: "", grade: "", tier: "", signal: "", page: 1});
 
 let route = readRoute(location.hash);
 let slate = null;
@@ -45,12 +44,12 @@ const choices = () => slate?.games?.filter((game) => game.sport === route.sport)
 const selectedGame = () => route.view === "game" ? choices().find((game) => String(game.id) === route.id) : null;
 const manifests = (sport) => index?.archives?.[sport] ?? [];
 
-function filteredManifests(sport, {mode, category, tier, signal, scope}) {
+function filteredManifests(sport, filters) {
+  const {mode, category, tier, signal, scope, propScope} = filters;
   const files = manifests(sport);
-  if (!category && !tier && !signal) return files;
+  if (!category && !tier && !signal && !(mode === "props" && propScope === "main")) return files;
   if (!signal && mode === "lines" && scope !== "tracked") return files;
-  const records = signal ? resultSignalRecords(index, sport, mode, signal)
-    : (mode === "props" ? index?.prop_records : index?.line_records)?.[sport];
+  const records = selectedResultRecords(index, sport, filters);
   const group = category ? records?.stats?.find(({family}) => family === category) : records;
   const paths = tier ? group?.archive_paths_by_tier?.[tier] : group?.archive_paths;
   if (!Array.isArray(paths)) return files;
@@ -407,6 +406,13 @@ view.addEventListener("click", (event) => {
     Object.assign(state.filters, {mode, category: "", scope: "tracked", page: 1});
     renderResults(Date.now());
     view.querySelector(`[data-results-mode="${mode}"]`)?.focus({preventScroll: true});
+    void loadResults(route.sport);
+  } else if (state.filters.mode === "props" && ["main", "all"].includes(button.dataset.propScope)) {
+    const propScope = button.dataset.propScope;
+    if (propScope === state.filters.propScope) return;
+    Object.assign(state.filters, {propScope, category: "", page: 1});
+    renderResults(Date.now());
+    view.querySelector(`[data-prop-scope="${propScope}"]`)?.focus({preventScroll: true});
     void loadResults(route.sport);
   } else if (Object.hasOwn(button.dataset, "resultSignal")) {
     const signal = button.dataset.resultSignal;

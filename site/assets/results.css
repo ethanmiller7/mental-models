@@ -23,6 +23,7 @@
   background: #a855f725;
   color: #f1e2ff;
 }
+.prop-record-scope button { padding-inline: 12px; font-size: .8rem; }
 .results-records { margin-bottom: 18px; }
 .results-skip-note { margin-bottom: 10px; }
 .results-record-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
