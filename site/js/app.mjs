@@ -5,9 +5,6 @@ import {
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
 import {resultsShell, selectedResultRecords, updateResults} from "./results.mjs";
 import {homePage} from "./home.mjs";
-import {mountWayumsin} from "./wayumsin.mjs";
-import {createWayumsinAnswers} from "./wayumsin-answers.mjs";
-import {createBrowserAssistant, explainSiteTerm} from "./wayumsin-ai.mjs";
 
 const SLOT = 300_000;
 const STALE_AFTER = 35 * 60_000;
@@ -361,13 +358,6 @@ document.addEventListener("error", (event) => {
   if (event.target.nextElementSibling) event.target.nextElementSibling.hidden = false;
 }, true);
 
-const answerFromSite = createWayumsinAnswers();
-const wayumsin = mountWayumsin({
-  getContext: () => ({sport: route.sport, gameId: route.id, slate, slateFailed, now: Date.now()}),
-  answer: async (question, context, thread) => explainSiteTerm(question) ?? answerFromSite(question, context, thread),
-  createAI: createBrowserAssistant,
-});
-
 function changeRoute() {
   route = readRoute(location.hash);
   if (route.legacyStats) history.replaceState(null, "", routeLink(route.sport, "today"));
@@ -375,7 +365,6 @@ function changeRoute() {
   renderNav();
   render();
   announcement.textContent = route.view === "home" ? "Mental Models home" : `${sportName(route.sport)} ${heading.textContent}`;
-  if (route.legacyStats) wayumsin.open({question: `Show ${route.sport} team leaders`});
   if (route.view === "results") void loadResults(route.sport);
   else void fetchMatchupDetail();
 }
