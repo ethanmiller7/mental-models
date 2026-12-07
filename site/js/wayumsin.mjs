@@ -140,21 +140,27 @@ export function mountWayumsin({getContext, answer, createAI}) {
     try {
       const context = getContext();
       scope.textContent = context.sport ? `${context.sport} questions` : "All sports";
-      const result = await answer(question, context, {previous: prior});
-      previous = {...result, question};
+      let result = await answer(question, context, {previous: prior});
       let response = null;
       if (!result.matched && ai && !ai.enabled) {
         status.textContent = "Checking browser AI…";
         await availability;
       }
       if (!result.matched && ai?.enabled) {
-        status.textContent = "Asking your browser AI…";
+        status.textContent = "Checking the wording with browser AI…";
         try {
-          response = await ai.reply(question, {...context, siteAnswer: result}, prior);
+          const interpretation = await ai.interpret(question, context, prior);
+          const dataIntent = interpretation && !["concept", "unknown"].includes(interpretation.intent);
+          if (dataIntent) {
+            result = await answer(question, context, {previous: prior, interpretation});
+          } else {
+            response = await ai.reply(question, {...context, siteAnswer: result}, prior);
+          }
         } catch {
           aiNote.textContent = "Browser AI could not finish that reply. Site answers are still available.";
         }
       }
+      if (result.matched && result.facts) previous = {...result, question};
       if (typeof response === "string" && response.trim()) {
         addMessage("Wayumsin · Browser AI", response.trim(), [], "ai");
       } else {
