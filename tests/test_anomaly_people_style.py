@@ -73,7 +73,8 @@ class PeopleStyleTests(unittest.TestCase):
         teammate = self.player("mate", 1, participated=True)
         conditions = {"injuries": [self.report(**person, status="Out")]}
         history = [self.final(f"g{i}", i + 3, self.team(1), self.team(4), scores=(84, 112) if i < 5 else (115, 90),
-                              players=[{**person, "participated": i >= 5},
+                              players=[{**person, "participated": i >= 5, "starter": i >= 5,
+                                        "stats": {"minutes": 29, "field_goals_attempted": 12}},
                                        {**teammate, "stats": {"points": 33 if i < 5 else 17}}]) for i in range(16)]
         history.append(self.final("unknown", 1, self.team(1), self.team(4), scores=(70, 100), players=[teammate]))
         notes = list(detect(today, history, conditions, self.captured))
@@ -83,6 +84,11 @@ class PeopleStyleTests(unittest.TestCase):
         self.assertIn("won 0 of 5 games", win["text"])
         self.assertEqual(len(win["rows"]), 5)
         self.assertIn("averaged 33.0 points per game in 5 games", ripple["text"])
+        for game in history[:16]:
+            game["players"][0]["starter"] = False
+        self.assertEqual(list(detect(today, history, conditions, self.captured)), [])
+        for game in history[:16]:
+            game["players"][0]["starter"] = game["players"][0]["participated"]
         conditions["injuries"].append(self.report(**person, status="Available", observed_at=self.captured.isoformat()))
         self.assertEqual(list(detect(today, history, conditions, self.captured)), [])
 
