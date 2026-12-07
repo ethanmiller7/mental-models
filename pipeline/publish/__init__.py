@@ -1,9 +1,11 @@
 """Build a static dashboard and its public feeds from the forecast ledger."""
 
 import math
+import re
 import shutil
 from collections import defaultdict
 from datetime import date
+from hashlib import sha256
 from pathlib import Path
 
 from pipeline.common import SPORTS, day, digest, instant, json_bytes, read_json, write_json
@@ -392,24 +394,46 @@ def _feed_files(state):
 
 
 def _site_files():
+    files = {}
     for path in sorted(SOURCE_SITE.rglob("*")):
         relative = path.relative_to(SOURCE_SITE)
         if path.is_symlink() or any(part.startswith(".") for part in relative.parts):
             raise ValueError(f"Unexpected static asset {relative}")
         if path.is_file():
-            yield relative, path
+            files[relative] = path.read_bytes()
+
+    modules = {path: content for path, content in files.items() if path.parts[0] == "js"}
+    # Relative imports must resolve within the same release even when browsers have older modules cached.
+    revision = digest({path.as_posix(): sha256(content).hexdigest() for path, content in modules.items()})[:16]
+    bundle = Path("js", f"bundle-{revision}")
+    for path, content in modules.items():
+        files[bundle / path.relative_to("js")] = content
+
+    index_path = Path("index.html")
+    index = files.pop(index_path)
+    index = index.replace(b'src="./js/app.mjs"', f'src="./{bundle.as_posix()}/app.mjs"'.encode(), 1)
+    for path, content in files.items():
+        if path.parts[0] == "assets" and path.suffix == ".css":
+            href = f"./{path.as_posix()}"
+            index = index.replace(f'href="{href}"'.encode(), f'href="{href}?v={sha256(content).hexdigest()[:16]}"'.encode())
+    files[index_path] = index
+    return files, bundle
 
 
 def publish(state, site):
     state, site = Path(state).resolve(), Path(site).resolve()
     _check_destination(state, site)
-    for relative, source in _site_files():
+    assets, bundle = _site_files()
+    for relative, content in assets.items():
         target = site / relative
         target.parent.mkdir(parents=True, exist_ok=True)
-        shutil.copyfile(source, target)
+        target.write_bytes(content)
     for relative, data in _feed_files(state):
         target = site / relative
         write_json(target, data)
+    for directory in (site / "js").glob("bundle-*"):
+        if directory.name != bundle.name and directory.is_dir() and re.fullmatch(r"bundle-[0-9a-f]{16}", directory.name):
+            shutil.rmtree(directory)
 
 
 def _check_destination(state, site):
@@ -422,10 +446,10 @@ def _check_destination(state, site):
 def validate(state, site):
     state, site = Path(state).resolve(), Path(site).resolve()
     _check_destination(state, site)
-    assets = ((relative, source.read_bytes()) for relative, source in _site_files())
+    assets, bundle = _site_files()
     feeds = ((relative, json_bytes(data)) for relative, data in _feed_files(state))
     expected = set()
-    for files in (assets, feeds):
+    for files in (assets.items(), feeds):
         for relative, content in files:
             path = site / relative
             if not path.is_file() or path.read_bytes() != content:
@@ -433,5 +457,6 @@ def validate(state, site):
             expected.add(path)
     actual = {path for path in site.rglob("*") if path.is_file()}
     required = {site / name for name in ("index.html", "assets/site.css", "assets/favicon.svg", "js/app.mjs")}
+    required.add(site / bundle / "app.mjs")
     if actual != expected or not required <= actual:
         raise ValueError("Published site has missing or unexpected files")
