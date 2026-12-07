@@ -129,6 +129,24 @@ class ResultsRecordTests(unittest.TestCase):
         self.assertEqual(archive["games"][0]["rows"][0]["edge"], .08)
         self.assertEqual(frozen_file.read_bytes(), before)
 
+    def test_slate_shows_records_for_an_already_frozen_upcoming_game(self):
+        game = self.freeze_game("ranked", .60, {"home": 105, "away": 101}, sport="CBB")
+        path = self.journal.path("frozen", game)
+        before = path.read_bytes()
+        game["home"].update(record="7-2", rank=23)
+        game["away"].update(id="different", record="2-7")
+        write_json(self.state / "working" / "slate.json", {"games": [game]})
+
+        publish(self.state, self.site)
+
+        matchup, = read_json(self.site / "data" / "slate.json")["games"]
+        self.assertEqual((matchup["home"]["record"], matchup["home"]["rank"]), ("7-2", 23))
+        self.assertNotIn("record", matchup["away"])
+        index = read_json(self.site / "data" / "results.json")
+        archive = read_json(self.site / index["archives"]["CBB"][0]["path"])
+        self.assertNotIn("record", archive["games"][0]["home"])
+        self.assertEqual(path.read_bytes(), before)
+
     def test_research_estimates_publish_by_side_and_version_without_live_badges(self):
         def market(id_, status, version, estimates):
             return {**self.prop, "id": id_, "prop_status": status, "sides": [
