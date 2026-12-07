@@ -1,10 +1,10 @@
-const ncaaLogo = "https://upload.wikimedia.org/wikipedia/commons/d/dd/NCAA_logo.svg";
+const ncaaSportBanners = "https://www.ncaa.com/modules/custom/casablanca_core/img/sportbanners";
 export const SPORTS = [
   {id: "NFL", name: "NFL", icon: "https://a.espncdn.com/i/teamlogos/leagues/500/nfl.png", props: true},
   {id: "NBA", name: "NBA", icon: "https://a.espncdn.com/i/teamlogos/leagues/500/nba.png", props: true},
-  {id: "CFB", name: "College Football", icon: ncaaLogo},
-  {id: "CBB", name: "Men’s College Basketball", icon: ncaaLogo},
-  {id: "WCBB", name: "Women’s College Basketball", icon: ncaaLogo},
+  {id: "CFB", name: "College Football", icon: `${ncaaSportBanners}/football.svg`},
+  {id: "CBB", name: "Men’s College Basketball", icon: `${ncaaSportBanners}/basketball-men.svg`},
+  {id: "WCBB", name: "Women’s College Basketball", icon: `${ncaaSportBanners}/basketball-women.svg`},
 ];
 export const TIERS = ["MENTAL PLAY", "STRONG PLAY", "PLAY", "UNDERDOG VALUE", "CAUTION", "PASS"];
 export const GRADES = ["WIN", "LOSS", "PUSH", "VOID", "SPLIT", "PENDING", "NO FORECAST"];
