@@ -5,7 +5,7 @@ function sportCard({id, name, icon}, count) {
     : count === 0 ? "No upcoming games today" : `${count} upcoming ${count === 1 ? "game" : "games"} today`;
   return `<li class="home-sport">
     <a class="home-sport-main" href="${routeLink(id, "today")}" aria-label="${safe(name)} Today’s Games" aria-describedby="home-${id}-schedule">
-      <span class="home-sport-icon"><img src="${icon}" alt="" decoding="async" data-mark></span>
+      <span class="home-sport-icon" aria-hidden="true"><img src="${icon}" alt="" decoding="async" data-mark><span hidden>${id}</span></span>
       <span class="home-sport-name">${safe(name)}</span>
       <span class="home-sport-count" id="home-${id}-schedule">${schedule}</span>
     </a>
