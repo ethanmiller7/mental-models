@@ -11,7 +11,6 @@ function sportCard({id, name, icon}, count) {
     </a>
     <div class="home-sport-links">
       <a href="${routeLink(id, "results")}" aria-label="${safe(name)} Results">Results</a>
-      <a href="${routeLink(id, "stats")}" aria-label="${safe(name)} Stats">Stats</a>
     </div>
   </li>`;
 }
