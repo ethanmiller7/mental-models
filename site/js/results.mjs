@@ -504,6 +504,37 @@ function pairedScores(metrics) {
   return `${kpiMetric(metrics?.brier, 4)} / ${kpiMetric(metrics?.log_loss, 4)}`;
 }
 
+function ensembleResults(index, sport, props) {
+  const rows = (props ? index?.prop_ensemble : index?.line_ensemble)?.filter((row) => row.sport === sport) ?? [];
+  const headers = props ? ["Prop", "Forecast games", "Settled games", "vs. Polymarket", "vs. current model", "Gross paper ROI"]
+    : ["Market", "Forecast games", "Matched checkpoint", "Ensemble", "Current model", "Polymarket", "5+ pp graded", "Gross paper ROI"];
+  const comparisons = (row, baseline) => {
+    const scores = row.versus?.[baseline];
+    if (!scores?.games) return DASH;
+    return `${kpiMetric(scores.brier_improvement, 4)} / ${kpiMetric(scores.log_loss_improvement, 4)} (${counted(scores.games)} games)`;
+  };
+  const table = rows.map((row) => {
+    const name = marketName(row.family);
+    if (props) return `<tr><th scope="row">${safe(name)}</th><td>${counted(row.forecast_games)} of ${counted(row.eligible_games)}</td>
+      <td>${counted(row.games)}</td><td>${comparisons(row, "polymarket")}</td><td>${comparisons(row, "live")}</td>
+      <td>${pct(row.gross_paper?.roi)} (${counted(row.gross_paper?.games)} games)</td></tr>`;
+    return `<tr><th scope="row">${safe(name)}</th><td>${counted(row.forecast_games)} of ${counted(row.quoted_games)} quoted
+      ${row.baseline_only_games ? `<span class="inline-note">· ${counted(row.baseline_only_games)} baseline only</span>` : ""}</td>
+      <td>${counted(row.gate_games)}/${counted(row.min_games)} · ${counted(row.games)} total</td>
+      <td>${pairedScores(row.metrics?.candidate)}</td><td>${pairedScores(row.metrics?.live)}</td>
+      <td>${pairedScores(row.metrics?.polymarket)}</td><td>${counted(row.flags?.settled_games)}</td>
+      <td>${pct(row.flags?.roi)} (${counted(row.flags?.settled_priced_games)} games)</td></tr>`;
+  }).join("");
+  return `<details class="panel health-drawer" data-results-drawer="independent-ensemble"><summary>Independent ensemble · shadow</summary>
+    <p class="inline-note result-record-note">${props
+      ? "Scores compare decisive prop results for players who participated. Positive Brier and log-loss differences favor the ensemble. Props from one matchup count as one game."
+      : "Brier error and log loss use the same settled games. Lower scores are better. The 50-game mark is a review checkpoint."}
+      Gross paper returns use recorded prices for research gaps of at least five percentage points.</p>
+    ${rows.length ? `<div class="scroll-table"><table><thead><tr>${headers.map((name) => `<th scope="col">${name}</th>`).join("")}
+      </tr></thead><tbody>${table}</tbody></table></div>` : '<p class="inline-note">Waiting for eligible pregame receipts.</p>'}
+  </details>`;
+}
+
 function shadowExperiments(rows, sport) {
   const games = (rows ?? []).filter((row) => row.sport === sport);
   const rowsHtml = games.flatMap((game) => {
@@ -593,6 +624,7 @@ export function resultsShell(index, sport, filters, hasProps) {
         index?.summary?.some((row) => row.sport === sport) ? summaryHtml(index, sport) : "")}
     </details>
     <details class="panel health-drawer" data-results-drawer="health"><summary>Model Health</summary>${calibrationChart(health, filters, hasProps)}${modelHealth(health)}</details>
+    ${ensembleResults(index, sport, props)}
     ${shadowExperiments(index?.shadow_experiments, sport)}
     ${hasProps ? propExperiments(index?.prop_shadow, sport) : ""}
     ${quoteObservations(index?.observations?.[sport])}

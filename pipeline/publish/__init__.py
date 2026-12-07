@@ -11,6 +11,7 @@ from pathlib import Path
 from pipeline.common import COLLEGE_BASKETBALL, MATCHUP_TEAM_FIELDS, SPORTS, day, digest, instant, json_bytes, read_json, write_json
 from pipeline.ledger.disagreements import disagreement_entries, disagreement_scorecard
 from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
+from pipeline.ledger.line_ensemble import line_ensemble_scorecard
 from pipeline.ledger.metrics import GRADE_KEYS, health, model_winner_side, summary
 from pipeline.ledger.news_movement import news_movement
 from pipeline.ledger.observations import observation_summary
@@ -20,6 +21,7 @@ from pipeline.models.nba_minutes_shadow import nba_minutes_scorecard
 from pipeline.models.nfl_active_shadow import FAMILIES as NFL_ACTIVE_FAMILIES, VERSION as NFL_ACTIVE_SHADOW_VERSION
 from pipeline.models.nfl_starter_shadow import VERSION as NFL_STARTER_SHADOW_VERSION
 from pipeline.models.postgame_rarity import postgame_rarity
+from pipeline.models.prop_ensemble import prop_ensemble_scorecard
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
 from pipeline.publish.prop_records import game_line_and_signal_records, prop_records
@@ -29,7 +31,7 @@ SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
 SCHEMA = 1
 GAME_FIELDS = (
     "id", "sport", "start", "actual_start", "status", "projection", "visuals", "weather",
-    "injuries", "injury_coverage", "nuggets", "captured_at", "observed_at", "freeze",
+    "injuries", "injury_coverage", "nuggets", "captured_at", "observed_at", "freeze", "pregame_inputs",
 )
 TEAM_FIELDS = ("id", "name", "abbr", "abbreviation", "logo", "logo_url")
 MARKET_FIELDS = (
@@ -267,6 +269,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
     minutes_trials = []
     starter_trials = []
     active_trials = []
+    prop_ensemble_trials = []
     forecasts = defaultdict(list)
     independent = defaultdict(list)
     archives = defaultdict(lambda: defaultdict(list))
@@ -307,6 +310,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
             starter_trials.append((frozen, game_rows))
         if game.get("nfl_active_shadow"):
             active_trials.append((frozen, game_rows))
+        if game.get("prop_ensemble"):
+            prop_ensemble_trials.append((frozen, game_rows))
         for by_sport, key in ((forecasts, "projection"), (independent, "independent_projection")):
             projection = _score_projection(game.get(key), grades.get("actual"))
             if projection is not None:
@@ -338,6 +343,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
                       "prop_records": prop_records(frozen_rows), "line_records": line_records, "result_signals": result_signals,
                       "game_line_tracks": line_tracks, "disagreements": disagreement_scorecard(disagreement_rows),
                       "shadow": shadow_scorecard(shadow_entries), "shadow_experiments": shadow_experiments(shadow_entries),
+                      "line_ensemble": line_ensemble_scorecard(shadow_entries),
+                      "prop_ensemble": prop_ensemble_scorecard(prop_ensemble_trials),
                       "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
                       "after_cost": paper_summary(after_cost_rows, stress=True)}
 

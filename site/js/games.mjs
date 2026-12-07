@@ -99,9 +99,10 @@ export function gameCard(game, now) {
   </a>`;
 }
 
-const gameTabs = (hasProps) => [
+const gameTabs = (hasProps, hasInputs) => [
   ["lines", "Game Lines"], ...(hasProps ? [["props", "Player Props"]] : []),
   ["visuals", "Interactive Visuals"], ["nuggets", "Broadcast Nuggets"], ["injuries", "Injuries"],
+  ...(hasInputs ? [["inputs", "Input Checklist"]] : []),
 ];
 
 const quoteHeadings = `<th scope="col">Model %</th><th scope="col">Polymarket %</th>
@@ -358,6 +359,21 @@ function nuggetsTab(game) {
   return `<section class="panel">${rows.map((row) => `<p class="nugget">${safe(row.text)}</p>`).join("")}</section>`;
 }
 
+function inputChecklist(receipt) {
+  const checks = Object.entries(receipt?.checks ?? {});
+  if (!checks.length) return empty("No pregame checklist");
+  const label = (key) => key.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
+  const checkLabels = {quotes: "Polymarket quotes", player_roles: "Player roles"};
+  return `<section class="panel"><div class="section-title"><h2>Pregame input checklist</h2></div>
+    <p class="inline-note">Coverage recorded ${dateStamp(receipt.captured_at)} at ${timeLabel(receipt.captured_at)}.</p>
+    <div class="scroll-table"><table><thead><tr>
+      <th scope="col">Input</th><th scope="col">Status</th><th scope="col">Evidence</th>
+    </tr></thead><tbody>${checks.map(([key, check]) => `<tr>
+      <th scope="row">${safe(checkLabels[key] ?? label(key))}</th><td>${safe(label(check.status ?? "unknown"))}</td>
+      <td>${safe(check.detail ?? "")}${(check.sources ?? []).map((source) => ` ${sourceLink(source)}`).join("")}</td>
+    </tr>`).join("")}</tbody></table></div></section>`;
+}
+
 function strengthChart(title, rows, game) {
   if (!rows?.length) return "";
   const label = (team) => team?.abbr ?? team?.name ?? team ?? DASH;
@@ -490,7 +506,7 @@ export function bindChart(root, game, markets) {
 export function gameHub(game, route, now, hasProps) {
   const visible = freezeView(game, now);
   const markets = visible.eligible ? (game.markets ?? []).filter((market) => market.main !== false) : [];
-  const tabs = gameTabs(hasProps);
+  const tabs = gameTabs(hasProps, Boolean(game.pregame_inputs));
   const tab = tabs.some(([id]) => id === route.tab) ? route.tab : "lines";
   const renderTab = {
     lines: () => linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
@@ -499,6 +515,7 @@ export function gameHub(game, route, now, hasProps) {
     visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),
     nuggets: () => nuggetsTab(game),
     injuries: () => injuriesTab(game, visible.eligible),
+    inputs: () => inputChecklist(game.pregame_inputs),
   };
   return {
     tab, markets,
