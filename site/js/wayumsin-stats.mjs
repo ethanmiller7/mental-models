@@ -13,6 +13,7 @@ const aliases = new Map([
   ["anthony edwards", ["ant man"]], ["philadelphia 76ers", ["sixers"]],
   ["portland trail blazers", ["blazers"]], ["new england patriots", ["pats"]],
   ["tampa bay buccaneers", ["bucs"]], ["san francisco 49ers", ["niners"]],
+  ["north carolina tar heels", ["north carolina", "tar heels"]], ["duke blue devils", ["blue devils"]],
 ]);
 const footballProfiles = {
   QB: ["passing_yards", "passing_yards_per_game", "passing_tds", "passing_interceptions", "completion_pct"],
@@ -97,11 +98,13 @@ function matchName(query, row, kind) {
   if (contains(query, full)) return {term: full, score: 300 + full.length};
   const alias = aliases.get(full)?.find((value) => contains(query, value));
   if (alias) return {term: alias, score: 250 + alias.length};
+  const parts = full.replace(/\s(?:jr|sr|ii|iii|iv)$/, "").split(" ");
+  const location = parts.slice(0, -1).join(" ");
+  if (kind === "teams" && parts.length > 2 && contains(query, location)) return {term: location, score: 225 + location.length};
   const abbr = normalize(row.abbr);
   if (kind === "teams" && abbr.length >= 2 && !common.has(abbr) && contains(query, abbr)) return {term: abbr, score: 180 + abbr.length};
-  const parts = full.replace(/\s(?:jr|sr|ii|iii|iv)$/, "").split(" ");
   if (parts.length < 2) return null;
-  const short = [parts.at(-1), ...(kind === "teams" ? [parts.slice(0, -1).join(" "), parts[0]] : [parts[0]])]
+  const short = [parts.at(-1), parts[0]]
     .filter((name) => name.length >= 4 && !common.has(name) && contains(query, name));
   const term = short.sort((a, b) => b.length - a.length)[0];
   return term ? {term, score: 100 + term.length} : null;
