@@ -11,7 +11,6 @@ from pathlib import Path
 from pipeline.common import COLLEGE_BASKETBALL, MATCHUP_TEAM_FIELDS, SPORTS, day, digest, instant, json_bytes, read_json, write_json
 from pipeline.ledger.disagreements import disagreement_entries, disagreement_scorecard
 from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
-from pipeline.ledger.line_ensemble import line_ensemble_scorecard
 from pipeline.ledger.metrics import GRADE_KEYS, health, model_winner_side, summary
 from pipeline.ledger.news_movement import news_movement
 from pipeline.ledger.observations import observation_summary
@@ -21,7 +20,6 @@ from pipeline.models.nba_minutes_shadow import nba_minutes_scorecard
 from pipeline.models.nfl_active_shadow import FAMILIES as NFL_ACTIVE_FAMILIES, VERSION as NFL_ACTIVE_SHADOW_VERSION
 from pipeline.models.nfl_starter_shadow import VERSION as NFL_STARTER_SHADOW_VERSION
 from pipeline.models.postgame_rarity import postgame_rarity
-from pipeline.models.prop_ensemble import prop_ensemble_scorecard
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
 from pipeline.nuggets.miner import SlateMiner
@@ -34,19 +32,22 @@ SCHEMA = 1
 GAME_FIELDS = (
     "id", "sport", "start", "actual_start", "status", "projection", "visuals", "weather",
     "injuries", "injury_coverage", "captured_at", "observed_at", "freeze", "pregame_inputs",
+    "model_version", "model_members",
 )
 TEAM_FIELDS = ("id", "name", "abbr", "abbreviation", "logo", "logo_url")
 MARKET_FIELDS = (
     "id", "slug", "url", "label", "family", "category", "player", "player_name", "main",
     "line", "home_line", "threshold", "rules", "settlement_rules", "description", "prop_status",
+    "model_version", "model_members",
 )
 SIDE_FIELDS = ("id", "key", "label", "team_id", "line", "model", "face", "edge", "tier")
 ROW_FIELDS = ("market_id", "market", "family", "category", "contract", "player", "model", "face", "edge", "tier", "actual", "grade",
-              "record_kind", "main_line", "line_track", "skip_outcome")
+              "record_kind", "main_line", "line_track", "skip_outcome", "model_version")
 FREEZE_FIELDS = ("status", "cutoff", "captured_at")
 LINE_FAMILIES = {"moneyline": {"home", "away"}, "spread": {"home", "away"}, "total": {"over", "under"}}
 SKIP_OUTCOMES = {"LOSS": "good_skip", "WIN": "would_have_hit"}
 RESEARCH_PROP_STATUSES = {"calibration_pending", "large_edge_unverified", "quote_unavailable"}
+PUBLIC_PROP_STATUSES = {None, "calibrated", "ensemble"}
 
 
 def _fields(record, keys):
@@ -81,10 +82,10 @@ def _market(market, captured, cutoff, depth, selections, *, sport, pregame=False
     research_version = PROP_VERSIONS.get(sport) if prop and status in RESEARCH_PROP_STATUSES else None
     for side in market["sides"]:
         published = _fields(side, SIDE_FIELDS)
-        if legacy_prop or (prop and status not in (None, "calibrated")):
+        if legacy_prop or (prop and status not in PUBLIC_PROP_STATUSES):
             for field in ("model", "edge", "tier"):
                 published.pop(field, None)
-        elif (captured and status in (None, "calibrated")
+        elif (captured and status in PUBLIC_PROP_STATUSES
               and (execution := after_cost_details(market, side, captured, cutoff, depth.get(market_id)))):
             execution["paper_selected"] = (selected.get("side") == side["key"]
                                            and execution["status"] != "insufficient")
@@ -115,7 +116,7 @@ def _game(game, frozen):
         if game.get("actual_start"):
             prepared["actual_start"] = game["actual_start"]
         if frozen["status"] == "MISSED":
-            for key in ("projection", "visuals", "captured_at", "rotation_preview"):
+            for key in ("projection", "visuals", "captured_at", "rotation_preview", "model_version", "model_members"):
                 prepared.pop(key, None)
     else:
         prepared = game
@@ -138,7 +139,7 @@ def _game(game, frozen):
         published["visuals"] = {key: value for key, value in visuals.items() if key != "score_map"}
     props = {str(original["id"]): data for original, shown in zip(markets, published["markets"], strict=True)
              if (data := _fields(original.get("prop_projection") or {},
-                                 ("expected", "history") if shown.get("prop_status") in (None, "calibrated")
+                                 ("expected", "history") if shown.get("prop_status") in PUBLIC_PROP_STATUSES
                                  else ("history",)))}
     if props:
         details["props"] = props
@@ -271,7 +272,6 @@ def _archive(journal, frozen_records, observations, actual_starts):
     minutes_trials = []
     starter_trials = []
     active_trials = []
-    prop_ensemble_trials = []
     forecasts = defaultdict(list)
     independent = defaultdict(list)
     archives = defaultdict(lambda: defaultdict(list))
@@ -312,8 +312,6 @@ def _archive(journal, frozen_records, observations, actual_starts):
             starter_trials.append((frozen, game_rows))
         if game.get("nfl_active_shadow"):
             active_trials.append((frozen, game_rows))
-        if game.get("prop_ensemble"):
-            prop_ensemble_trials.append((frozen, game_rows))
         for by_sport, key in ((forecasts, "projection"), (independent, "independent_projection")):
             projection = _score_projection(game.get(key), grades.get("actual"))
             if projection is not None:
@@ -321,6 +319,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
         entry = {"id": str(game["id"]), "start": frozen["scheduled_start"], "date": frozen["date"],
                  "away": _team(game["away"]), "home": _team(game["home"]),
                  "rows": [_fields(row, ROW_FIELDS) for row in game_rows]}
+        if frozen["status"] == "FROZEN":
+            entry.update(_fields(game, ("model_version", "model_members")))
         if rarity := postgame_rarity(frozen, grades):
             entry["postgame_rarity"] = rarity
         week = _week(frozen["date"])
@@ -345,8 +345,6 @@ def _archive(journal, frozen_records, observations, actual_starts):
                       "prop_records": prop_records(frozen_rows), "line_records": line_records, "result_signals": result_signals,
                       "game_line_tracks": line_tracks, "disagreements": disagreement_scorecard(disagreement_rows),
                       "shadow": shadow_scorecard(shadow_entries), "shadow_experiments": shadow_experiments(shadow_entries),
-                      "line_ensemble": line_ensemble_scorecard(shadow_entries),
-                      "prop_ensemble": prop_ensemble_scorecard(prop_ensemble_trials),
                       "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
                       "after_cost": paper_summary(after_cost_rows, stress=True)}
 
