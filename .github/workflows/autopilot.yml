@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
   workflow_run:
-    workflows: [Mental Models Statistics]
+    workflows: [Mental Models Statistics, Mental Models Nugget Warehouse]
     types: [completed]
     branches: [main]
   schedule:
@@ -161,6 +161,40 @@ jobs:
         with:
           path: ${{ env.BUNDLE }}/state/cache
           key: ${{ steps.source-cache.outputs.cache-primary-key }}
+      - name: Restore the isolated Broadcast Nuggets cache
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/nugget-warehouse/nuggets.sqlite
+          key: mm-broadcast-warehouse-v1-publish-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            mm-broadcast-warehouse-v1-
+      - name: Verify the warehouse and stage it for publication
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          snapshot="$RUNNER_TEMP/nugget-warehouse/nuggets.sqlite"
+          if [[ ! -s "$snapshot" ]]; then
+            exit 0
+          fi
+          python - "$snapshot" <<'PY'
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          archive = Path(sys.argv[1]).resolve()
+          with sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True) as db:
+              if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                  raise RuntimeError("The cached SQLite warehouse did not pass its integrity check")
+              if db.execute("SELECT 1 FROM games WHERE status='final' LIMIT 1").fetchone() is None:
+                  raise RuntimeError("The cached warehouse contains no verified final games")
+          PY
+          install -D -m 0444 "$snapshot" "$BUNDLE/state/cache/nuggets.sqlite"
+      - name: Verify pregame context for Broadcast Nuggets
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python -m pipeline.nuggets.fixtures --state "$BUNDLE/state"
       - name: Build and validate the Pages site
         run: |
           python -m pipeline.run publish --state "$BUNDLE/state" --site dist
