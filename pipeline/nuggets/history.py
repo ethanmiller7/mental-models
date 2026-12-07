@@ -132,11 +132,9 @@ def _recent_form(game, previous, cutoff, add):
             record += f"–{ties}"
         margin = sum((row["score"]["home"] - row["score"]["away"])
                      * (1 if team_id(row["home"]) == who else -1) for row in rows) / len(rows)
-        text = f"{team['name']} went {record} over its last {len(rows)} games"
-        if margin > 0:
-            text += f" and outscored opponents by {margin:.1f} points per game"
-        elif margin < 0:
-            text += f" and was outscored by {abs(margin):.1f} points per game"
+        text = f"{team['name']} went {record} over the last {len(rows)} recorded games"
+        if margin:
+            text += f", with an average scoring margin of {margin:+.1f} points"
         candidates.append((rows, text, abs(margin)))
     if candidates:
         rows, text, _ = max(candidates, key=lambda candidate: (len(candidate[0]), candidate[2]))
