@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 
 from pipeline.common import instant
 from pipeline.nuggets.archive_sources import parse_game, releases_for
-from pipeline.nuggets.warehouse import read_fixture, read_history, refresh
+from pipeline.nuggets.warehouse import _read_database, read_fixture, read_history, refresh
 
 
 class NuggetWarehouseTests(unittest.TestCase):
@@ -77,6 +77,27 @@ class NuggetWarehouseTests(unittest.TestCase):
             state = db.execute("SELECT status, row_count, loaded_at FROM source_status "
                                "WHERE sport='NFL' AND season=2026 AND dataset='schedule'").fetchone()
         self.assertEqual(state, ("error", 2, self.observed.isoformat()))
+
+    def test_ordered_history_preserves_reused_ids_without_a_sqlite_temp_sort(self):
+        second_old_game = self.nfl_csv.splitlines()[-1].replace(
+            "2025_13_DAL_SEA,1003", "2025_13_SEA_DAL,1004",
+        ).replace(",13:00,", ",16:00,")
+        archive = self.nfl_csv.replace("2025_13_DAL_SEA,1003", "2025_13_DAL_SEA,1001")
+        self._refresh("NFL", {"games.csv": archive + second_old_game + "\n"}, seasons=2)
+        queries = []
+
+        def traced(path):
+            db = _read_database(path)
+            db.set_trace_callback(queries.append)
+            return db
+
+        with patch("pipeline.nuggets.warehouse._read_database", side_effect=traced):
+            history = read_history(self.output, "NFL", self.as_of, include_players=False)
+        self.assertEqual([(game["id"], game["season"]) for game in history], [("1001", 2026), ("1004", 2025)])
+        with closing(_read_database(self.output)) as db:
+            query = next(query for query in queries if "FROM games WHERE" in query)
+            details = [row[3] for row in db.execute("EXPLAIN QUERY PLAN " + query)]
+        self.assertFalse(any("TEMP B-TREE" in detail for detail in details), details)
 
     def test_basketball_periods_are_point_totals_at_exact_match(self):
         schedule, *_ = releases_for("CBB", 2027)

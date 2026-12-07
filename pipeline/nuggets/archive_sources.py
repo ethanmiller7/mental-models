@@ -13,11 +13,12 @@ from pipeline.sources.historical import (
     BASKETBALL_RELEASES, NBA_PLAYER_KEYS, NFL_GAMES, NFL_PLAYER_KEYS, NFL_TEAM_IDS, NFLVERSE, SDV,
     TEAM_BASKETBALL_KEYS,
 )
+from pipeline.sources.sports import possession_estimate
 
 
 SIDES = ("away", "home")
 TEAM_BOX = {
-    **TEAM_BASKETBALL_KEYS,
+    **{field: target for field, target in TEAM_BASKETBALL_KEYS.items() if field != "sc_poss"},
     **dict.fromkeys(("lead_changes", "largest_lead", "fouls", "fast_break_points", "points_in_paint"), None),
 }
 NFL_TEAM_BOX = {
@@ -316,14 +317,12 @@ def parse_team(release, row):
     else:
         team = value(row, "team_id")
         stats = stats_fields(row, TEAM_BOX)
-        possessions = stats.pop("sc_poss", None)
-        if possessions is None:
-            fields = ("field_goals_attempted", "offensive_rebounds", "total_turnovers", "free_throws_attempted")
-            if all(key in stats and stats[key] >= 0 for key in fields):
-                fga, orb, tov, fta = (stats[key] for key in fields)
-                possessions = round(fga - orb + tov + .44 * fta, 2)
-        if possessions is not None and possessions > 0:
-            stats["possessions"] = possessions
+        # `sc_poss` in the source is not a full-game possession count.
+        fields = ("field_goals_attempted", "offensive_rebounds", "turnovers", "free_throws_attempted")
+        if all(key in stats and stats[key] >= 0 for key in fields):
+            possessions = possession_estimate(stats)
+            if 38 <= possessions <= 140:
+                stats["possessions"] = possessions
     identifier = value(row, "game_id")
     return (identifier, team, stats) if identifier and team and stats else None
 

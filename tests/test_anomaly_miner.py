@@ -1,11 +1,14 @@
 from datetime import timedelta
 from pathlib import Path
+import sqlite3
 from tempfile import TemporaryDirectory
 import unittest
+from unittest.mock import patch
 
-from pipeline.common import instant, stamp, write_json
+from pipeline.common import SPORTS, instant, stamp, write_json
 from pipeline.nuggets.fixtures import nba_assignments, parse_fixture
 from pipeline.nuggets.miner import SlateMiner, _eligible_archive, select_cards
+from pipeline.nuggets.presentation import remember_nuggets
 from pipeline.publish import _feed_files
 
 
@@ -80,5 +83,68 @@ class BroadcastAnomalyMinerTests(unittest.TestCase):
             public = dict(_feed_files(state))["data/slate.json"]["games"][0]
             self.assertEqual(public["projection"], game["projection"])
             self.assertEqual(public["nuggets"], [])
+            self.assertEqual(public["nugget_status"], "unavailable")
             self.assertEqual(path.read_bytes(), original)
-            self.assertFalse(SlateMiner(state, self.start, self.history())(game))
+            self.assertEqual(SlateMiner(state, self.start, self.history()).scan(game), ([], "not_scanned", None))
+
+    def test_completed_scans_for_every_sport_do_not_require_a_card(self):
+        with TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            path = state / "cache" / "nuggets.sqlite"
+            path.parent.mkdir()
+            path.touch()
+            for sport in SPORTS:
+                with self.subTest(sport=sport):
+                    scores = ({"home": 98, "away": 78}, {"home": 78, "away": 98})
+                    rows = [{**row, "sport": sport, "score": scores[i % 2]}
+                            for i, row in enumerate(self.history()[:6])]
+                    with patch("pipeline.nuggets.miner.read_history", return_value=rows), \
+                         patch("pipeline.nuggets.miner.read_fixture", return_value=None):
+                        game = {**self.game, "sport": sport}
+                        miner = SlateMiner(state, self.capture)
+                        self.assertEqual(miner.scan(game), ([], "none", stamp(self.capture)))
+                        no_history = {**game, "away": {"id": "unseen", "name": "Unseen Team"}}
+                        self.assertEqual(miner.scan(no_history), ([], "insufficient_history", stamp(self.capture)))
+
+    def test_optional_read_failure_preserves_supported_cards_and_reports_partial(self):
+        def history(path, sport, captured, *, include_players=True, team_ids=None):
+            if include_players:
+                raise sqlite3.OperationalError("temporary player archive failure")
+            return self.history()
+
+        with TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            path = state / "cache" / "nuggets.sqlite"
+            path.parent.mkdir()
+            path.touch()
+            with patch("pipeline.nuggets.miner.read_history", side_effect=history), \
+                 patch("pipeline.nuggets.miner.read_fixture", return_value=None), self.assertLogs(level="WARNING"):
+                cards, status, captured = SlateMiner(state, self.capture).scan(self.game)
+            self.assertTrue(cards)
+            self.assertEqual(status, "partial")
+            self.assertEqual(captured, stamp(self.capture))
+
+    def test_slate_publishes_counts_for_all_five_sports(self):
+        with TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            write_json(state / "working" / "slate.json", {"games": [self.game], "generated_at": stamp(self.capture)})
+            coverage = dict(_feed_files(state))["data/slate.json"]["nugget_coverage"]
+        self.assertEqual(set(coverage), set(SPORTS))
+        self.assertEqual(coverage["NBA"], {"unavailable": 1})
+        self.assertEqual(coverage["CFB"], {})
+
+    def test_published_pregame_cards_survive_kickoff_but_not_a_changed_start(self):
+        with TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            path = state / "working" / "slate.json"
+            cards = [{"category": "venue", "text": "Seven straight meetings won at this venue.",
+                      "n": 7, "source": "hoopR", "seasons": "2024–2026"}]
+            pregame = {**self.game, "nuggets": cards, "nugget_status": "ready", "nugget_as_of": stamp(self.capture)}
+            remember_nuggets(state, {"schema": 1, "games": [pregame]})
+            for status, start, expected in (("upcoming", self.start, []), ("live", self.start, cards),
+                                            ("final", self.start, cards), ("live", "2026-12-08T01:30:00Z", [])):
+                with self.subTest(status=status, start=start):
+                    game = {**self.game, "status": status, "start": start}
+                    write_json(path, {"games": [game], "generated_at": stamp(self.capture)})
+                    public = dict(_feed_files(state))["data/slate.json"]["games"][0]
+                    self.assertEqual(public["nuggets"], expected)

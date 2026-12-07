@@ -25,6 +25,7 @@ from pipeline.models.prop_ensemble import prop_ensemble_scorecard
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
 from pipeline.nuggets.miner import SlateMiner
+from pipeline.nuggets.presentation import load_nuggets, saved_nuggets
 from pipeline.publish.prop_records import game_line_and_signal_records, prop_records
 from pipeline.stats import stats_path, valid_stats
 
@@ -355,6 +356,7 @@ def _feed_files(state):
     slate = read_json(state / "working" / "slate.json", {})
     slate_games = slate.get("games", [])
     miner = SlateMiner(state, slate.get("generated_at"), journal.scan("verified_finals") if slate_games else ())
+    pregame_nuggets = load_nuggets(state)
     frozen_records = list(journal.scan("frozen"))
     saved = {_key(frozen): frozen for frozen in frozen_records}
     oldest_slate_day = min((day(game["start"]) for game in slate_games), default=slate.get("date"))
@@ -364,6 +366,7 @@ def _feed_files(state):
         observations_by_game[(*_key(observation), observation["scheduled_start"])].append(observation)
     games = []
     actual_starts = {}
+    nugget_coverage = {sport: {} for sport in SPORTS}
     for game in sorted(slate_games, key=lambda row: (row["start"], row["sport"], str(row["id"]))):
         key = game["sport"], str(game["id"])
         frozen = saved.get(key)
@@ -372,7 +375,16 @@ def _feed_files(state):
         if game.get("actual_start"):
             actual_starts[(*key, game["start"])] = game["actual_start"]
         published, details = _game(game, frozen)
-        published["nuggets"] = miner(game)
+        cards, scan_status, nugget_as_of = miner.scan(game)
+        if scan_status == "not_scanned" and game["status"] in {"live", "final"}:
+            if previous := saved_nuggets(game, pregame_nuggets):
+                cards, scan_status, nugget_as_of = previous["nuggets"], previous["nugget_status"], previous["nugget_as_of"]
+        published.update(nuggets=cards, nugget_status=scan_status)
+        if nugget_as_of:
+            published["nugget_as_of"] = nugget_as_of
+        if game["status"] == "upcoming" and game["sport"] in nugget_coverage:
+            coverage = nugget_coverage[game["sport"]]
+            coverage[scan_status] = coverage.get(scan_status, 0) + 1
         game_observations = observations_by_game.get((*key, game["start"]), ())
         if news := news_movement(game, frozen, game_observations):
             details["news_movement"] = news
@@ -395,7 +407,7 @@ def _feed_files(state):
             yield path, {**bundle, "version": version}
         games.append(published)
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
-                              "sources": slate.get("sources", {})}
+                              "sources": slate.get("sources", {}), "nugget_coverage": nugget_coverage}
     archives, index = _archive(journal, frozen_records, observations, actual_starts)
     index["observations"] = observation_summary(observations, frozen_records)
     index["archives"] = {sport: [] for sport in SPORTS}

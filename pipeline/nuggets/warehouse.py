@@ -499,7 +499,7 @@ def read_history(path, sport, before, *, team_ids=None, include_players=True):
     if not path or not Path(path).is_file():
         return []
     cutoff, date_only = _as_of(before)
-    sql = """SELECT payload FROM games WHERE sport=? AND status='final' AND game_date"""
+    sql = """SELECT start, season, game_id, payload FROM games WHERE sport=? AND status='final' AND game_date"""
     central_date = cutoff if date_only else day(cutoff)
     query = sql + (" < ?" if date_only else " <= ?")
     parameters = [sport, central_date.isoformat()]
@@ -510,20 +510,30 @@ def read_history(path, sport, before, *, team_ids=None, include_players=True):
         slots = ",".join("?" for _ in terms)
         query += f" AND (away_id IN ({slots}) OR home_id IN ({slots}))"
         parameters.extend((*terms, *terms))
-    query += " ORDER BY start, season, game_id"
     games = {}
+    first_order = {}
+    last_order = {}
     buffer_hours = SPORT_SETTINGS[sport].final_buffer_hours
     with closing(_read_database(path)) as db:
         directory = _venue_lookup(db)
-        for (payload,) in db.execute(query, parameters):
+        for start, season, game_id, payload in db.execute(query, parameters):
             game = json.loads(payload)
             if not date_only:
                 ready = (instant(game["final_at"]) if game.get("final_at")
                          else instant(game["start"]) + timedelta(hours=buffer_hours))
                 if ready > cutoff:
                     continue
+            # Keep the reader's chronological order and newest payload per ID.
+            # Sort the small keys in memory without a SQLite temp sort of the JSON.
+            identifier = game["id"]
+            order = (start, season, game_id)
+            first_order[identifier] = min(first_order.get(identifier, order), order)
+            if identifier not in last_order or order > last_order[identifier]:
+                games[identifier] = game
+                last_order[identifier] = order
+        games = {identifier: games[identifier] for identifier in sorted(games, key=first_order.__getitem__)}
+        for game in games.values():
             _attach_geography(game, directory)
-            games[game["id"]] = game
         _enrich(db, sport, games, include_players)
     return list(games.values())
 

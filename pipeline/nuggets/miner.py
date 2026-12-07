@@ -17,6 +17,9 @@ CATEGORIES = {"venue", "coach", "weather", "compound", "player", "injury", "sche
 GENERIC = re.compile(r"\blast (?:5|five) (?:recorded )?games\b|\benter with records of\b|\bseason averages?\b", re.I)
 ALLOW_BONUS = {"weather", "injury", "coach", "compound", "player", "ref", "schedule"}
 DETECTORS = (history_detectors.detect, conditions_detectors.detect, people_style.detect)
+SIDES = ("away", "home")
+MIN_TEAM_HISTORY = 5
+SCAN_ERRORS = (ArithmeticError, AttributeError, KeyError, OSError, sqlite3.Error, TypeError, ValueError)
 
 
 def _time(value):
@@ -158,16 +161,15 @@ def _as_of_game(game, captured):
 
 def build_nuggets(game, history, conditions, captured):
     """Run every detector with the same bounded, point-in-time evidence."""
-    captured = instant(captured)
-    if not _as_of_game(game, captured) or not history:
-        return []
     candidates = []
+    complete = True
     for detector in DETECTORS:
         try:
             candidates.extend(detector(game, history, conditions, captured))
-        except (ArithmeticError, KeyError, TypeError, ValueError) as exc:
+        except SCAN_ERRORS as exc:
+            complete = False
             LOG.warning("%s anomaly detector unavailable for %s: %s", detector.__module__, game.get("id"), exc)
-    return select_cards(candidates, game, history)
+    return select_cards(candidates, game, history), complete
 
 
 class SlateMiner:
@@ -178,39 +180,83 @@ class SlateMiner:
         self.captured = _time(as_of)
         self.path = state / "cache" / "nuggets.sqlite"
         self.available = self.path.is_file()
-        self.fixtures = read_json(state / "cache" / "nugget-fixtures.json", {})
-        self.populations = read_json(state / "cache" / "nugget-populations.json", {})
+        self.fixtures, fixtures_readable = self._read_cache("nugget-fixtures.json")
+        self.populations, populations_readable = self._read_cache("nugget-populations.json")
+        self.context_readable = fixtures_readable and populations_readable
         self.finals = defaultdict(list)
         self.history = {}
+        self.archive_available = {}
+        self.team_counts = {}
         for row in verified_finals:
             self.finals[row.get("sport")].append(row)
 
-    def __call__(self, game):
+    def _read_cache(self, name):
+        try:
+            data = read_json(self.state / "cache" / name, {})
+            if isinstance(data, dict):
+                return data, True
+        except (OSError, ValueError) as exc:
+            LOG.warning("Broadcast input %s unavailable: %s", name, exc)
+            return {}, False
+        LOG.warning("Broadcast input %s is not an object", name)
+        return {}, False
+
+    def _sport_history(self, sport):
+        if sport not in self.history:
+            try:
+                archive = read_history(self.path, sport, self.captured, include_players=False) if self.available else []
+            except SCAN_ERRORS as exc:
+                LOG.warning("Broadcast history unavailable for %s: %s", sport, exc)
+                archive = []
+            covered = {str(row["id"]) for row in archive}
+            late = [row for row in self.finals[sport] if str(row.get("id")) not in covered]
+            history = _eligible_archive([*archive, *late], sport, self.captured)
+            self.history[sport] = history
+            self.archive_available[sport] = any(str(row["id"]) in covered for row in history)
+            self.team_counts[sport] = Counter(str(row[side]["id"]) for row in history for side in SIDES)
+        return self.history[sport]
+
+    def scan(self, game):
+        """Return publishable cards, the scan outcome, and its pregame timestamp."""
         captured = self.captured
         sport = game.get("sport")
-        if not captured or sport not in SPORTS or not _as_of_game(game, captured):
-            return []
+        if game.get("status") != "upcoming" or sport not in SPORTS:
+            return [], "not_scanned", None
+        if not captured or not _time(game.get("start")) or (game.get("actual_start") and not _time(game["actual_start"])):
+            return [], "unavailable", None
+        if not _as_of_game(game, captured):
+            return [], "not_scanned", None
         try:
-            if sport not in self.history:
-                archive = read_history(self.path, sport, captured, include_players=False) if self.available else []
-                covered = {str(row["id"]) for row in archive}
-                late = [row for row in self.finals[sport] if str(row.get("id")) not in covered]
-                self.history[sport] = _eligible_archive([*archive, *late], sport, captured)
-            history = self.history[sport]
-            if self.available:
-                teams = [str(game[side]["id"]) for side in ("away", "home")]
-                with_players = {str(row["id"]): row for row in read_history(self.path, sport, captured, team_ids=teams)}
-                if with_players:
+            history = self._sport_history(sport)
+            if not history:
+                return [], "unavailable", None
+            teams = [str(game[side]["id"]) for side in SIDES]
+            has_team_history = all(self.team_counts[sport][team] >= MIN_TEAM_HISTORY for team in teams)
+            archive_ok = self.archive_available[sport]
+            player_history_ok = True
+            if archive_ok:
+                try:
+                    with_players = {str(row["id"]): row for row in read_history(self.path, sport, captured, team_ids=teams)}
                     history = [with_players.get(str(row["id"]), row) for row in history]
-            game, conditions, captured = self._context(game)
-            return build_nuggets(game, history, conditions, captured)
-        except (ArithmeticError, KeyError, OSError, sqlite3.Error, TypeError, ValueError) as exc:
+                except SCAN_ERRORS as exc:
+                    player_history_ok = False
+                    LOG.warning("Broadcast player history unavailable for %s: %s", game.get("id"), exc)
+            game, conditions, captured, context_ok = self._context(game, read_archive=archive_ok)
+            cards, detectors_ok = build_nuggets(game, history, conditions, captured)
+            as_of = stamp(captured)
+            if not all((archive_ok, player_history_ok, context_ok, detectors_ok)):
+                return cards, "partial" if cards else "unavailable", as_of if cards else None
+            if not has_team_history:
+                return cards, "partial" if cards else "insufficient_history", as_of
+            return cards, "ready" if cards else "none", as_of
+        except SCAN_ERRORS as exc:
             LOG.warning("Broadcast anomalies unavailable for %s: %s", game.get("id"), exc)
-            return []
+            return [], "unavailable", None
 
-    def _context(self, game):
+    def _context(self, game, *, read_archive):
         game = {**game}
         captured = self.captured
+        complete = self.context_readable
         conditions = {
             "weather": game.get("weather") or {}, "injuries": game.get("injuries") or (),
             "lineups": game.get("lineups") or (), "officials": game.get("officials") or (),
@@ -236,8 +282,12 @@ class SlateMiner:
             if live.get("officials"):
                 conditions["officials"] = live["officials"]
                 game["officials"] = live["officials"]
-        if self.available:
-            fixture = read_fixture(self.path, game["sport"], str(game["id"]), captured)
+        if read_archive:
+            try:
+                fixture = read_fixture(self.path, game["sport"], str(game["id"]), captured)
+            except SCAN_ERRORS as exc:
+                LOG.warning("Broadcast fixture archive unavailable for %s: %s", game.get("id"), exc)
+                fixture, complete = None, False
             if fixture and _time(fixture.get("start")) == _time(game["start"]):
                 for side in ("away", "home"):
                     verified = fixture.get(side) or {}
@@ -262,7 +312,7 @@ class SlateMiner:
             if evidence.get("scheduled_start") == game["start"]:
                 conditions["nfl_starters"] = evidence.get("reports") or ()
                 conditions["nfl_actives"] = evidence.get("active_reports") or ()
-        return game, conditions, captured
+        return game, conditions, captured, complete
 
     @staticmethod
     def _archive_venue(game, fixture):
