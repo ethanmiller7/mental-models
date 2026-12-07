@@ -36,12 +36,14 @@ function reply(text, {links = [], sport, subject, gameId, matched = true} = {}) 
 function nameScore(query, row, team = false) {
   const full = normalize(row?.name);
   if (!full) return 0;
-  if (contains(query, full)) return full.length + 30;
+  if (contains(query, full)) return full.length + 60;
+  const parts = full.split(" ");
+  const location = parts.slice(0, -1).join(" ");
+  if (team && parts.length > 2 && contains(query, location)) return location.length + 30;
   const abbr = normalize(row.abbr ?? row.abbreviation);
   if (team && abbr.length >= 2 && !stopNames.has(abbr) && contains(query, abbr)) return abbr.length + 10;
-  const parts = full.split(" ");
   if (parts.length < 2) return 0;
-  const short = team ? [parts.at(-1), parts.slice(0, -1).join(" ")] : [parts.at(-1)];
+  const short = team ? [parts.at(-1), location] : [parts.at(-1)];
   return Math.max(0, ...short.filter((name) => name.length >= 4 && !stopNames.has(name) && contains(query, name))
     .map((name) => name.length));
 }
