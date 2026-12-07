@@ -127,8 +127,16 @@ h3 { font-size: 1rem; font-weight: 690; }
 .card-clock, .freeze-state { font-size: .76rem; color: var(--muted); }
 .card-clock { font-weight: 680; color: #eee9f6; white-space: nowrap; }
 .card-win-label { display: flex; align-items: center; gap: 7px; color: #d3c6e0; font-size: .73rem; font-weight: 650; white-space: nowrap; }
-.card-arrow { color: var(--purple-bright); font-size: .86rem; line-height: 1; transition: transform .16s; }
-.game-card:is(:hover, :focus-visible) .card-arrow { transform: translate(2px, -2px); }
+.card-arrow {
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 2px;
+  border: solid var(--purple-bright);
+  border-width: 1.5px 1.5px 0 0;
+  transform: rotate(45deg);
+  transition: transform .16s;
+}
+.game-card:is(:hover, :focus-visible) .card-arrow { transform: translateX(2px) rotate(45deg); }
 .card-teams { padding: 2px var(--card-inset); }
 .card-team-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 9px; min-height: 62px; padding: 10px 0; }
 .card-team-row + .card-team-row { border-top: 1px solid var(--stroke-subtle); }

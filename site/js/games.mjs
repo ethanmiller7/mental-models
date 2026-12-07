@@ -73,7 +73,7 @@ export function gameCard(game, now) {
     <div class="card-head">
       <span class="card-schedule"><time class="card-clock" datetime="${safe(game.start)}">${timeLabel(game.start)}</time>
         ${frozen.label ? `<span class="freeze-state">${safe(frozen.label)}</span>` : ""}</span>
-      <span class="card-win-label">Model Win % <span class="card-arrow" aria-hidden="true">↗</span></span>
+      <span class="card-win-label">Model Win %<span class="card-arrow" aria-hidden="true"></span></span>
     </div>
     <div class="card-teams">
       ${rows.map(({team, model, role}) => `<div class="card-team-row">
