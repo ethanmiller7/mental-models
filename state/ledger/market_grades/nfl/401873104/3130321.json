@@ -1,0 +1,1 @@
+{"payload":{"actual":null,"market_id":"3130321","reason":"binary_exchange_settlement","recorded_at":"2026-12-07T01:39:08Z","sides":{"no":{"grade":"WIN","payout":1.0},"yes":{"grade":"LOSS","payout":0.0}},"source":"polymarket_us"},"schema":1,"sha256":"256052723b222bed924c20a49b40bf189262bcc060b81bc7aa6a7acfbfee6246"}

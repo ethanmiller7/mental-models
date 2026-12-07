@@ -1,0 +1,1 @@
+{"payload":{"actual":88.0,"market_id":"3141913","reason":"verified_result","recorded_at":"2026-12-07T01:39:08Z","sides":{"no":{"grade":"LOSS","payout":0.0},"yes":{"grade":"WIN","payout":1.0}},"source":"verified_game_end_stats"},"schema":1,"sha256":"cf45557bcd01d3351dcc0c553963e98cf77d1a4d256a32235f75189b72d68393"}
