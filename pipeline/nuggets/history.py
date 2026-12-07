@@ -1,9 +1,11 @@
 """Deterministic historical notes. This package never feeds the model."""
 
 from collections import defaultdict
+from datetime import timedelta
 
 from pipeline.common import day, instant
 from pipeline.models.ratings import number
+from pipeline.models.settings import SPORTS
 
 
 def team_id(team):
@@ -89,15 +91,60 @@ def _teammate_shots(rows, team, injuries, add):
                 70 + min(12, round(high - low)), "Archived player box scores")
 
 
+def _past_finals(game, history, cutoff):
+    sport = game["sport"]
+    buffer = timedelta(hours=SPORTS[sport].final_buffer_hours)
+    unique = {}
+    for row in history:
+        identifier = str(row.get("id") or "")
+        if (not identifier or identifier == str(game["id"]) or row.get("sport", sport) != sport
+                or row.get("status") != "final"):
+            continue
+        score = row.get("score") or {}
+        if any(type(score.get(side)) not in (int, float) or number(score[side]) is None
+               or score[side] < 0 for side in ("away", "home")):
+            continue
+        try:
+            start = instant(row["start"])
+            final_at = instant(row["final_at"]) if row.get("final_at") else start + buffer
+            observed_at = instant(row["observed_at"]) if row.get("observed_at") else final_at
+        except (KeyError, ValueError):
+            continue
+        ready = max(final_at, observed_at)
+        if start >= cutoff or final_at < start or ready > cutoff:
+            continue
+        if identifier not in unique or ready > unique[identifier][1]:
+            unique[identifier] = (start, ready, row)
+    return [row for _, _, row in sorted(unique.values(), key=lambda entry: entry[0], reverse=True)]
+
+
+def _recent_form(game, previous, cutoff, add):
+    recent = [row for row in previous if instant(row["start"]) >= cutoff - timedelta(days=90)]
+    candidates = []
+    for team in (game["away"], game["home"]):
+        who = team_id(team)
+        rows = [row for row in recent if who in teams(row)][:5]
+        if len(rows) < 3:
+            continue
+        outcomes = [result(row, who) for row in rows]
+        record = f"{outcomes.count(1)}–{outcomes.count(-1)}"
+        if ties := outcomes.count(0):
+            record += f"–{ties}"
+        margin = sum((row["score"]["home"] - row["score"]["away"])
+                     * (1 if team_id(row["home"]) == who else -1) for row in rows) / len(rows)
+        text = f"{team['name']} went {record} over the last {len(rows)} recorded games"
+        if margin:
+            text += f", with an average scoring margin of {margin:+.1f} points"
+        candidates.append((rows, text, abs(margin)))
+    if candidates:
+        rows, text, _ = max(candidates, key=lambda candidate: (len(candidate[0]), candidate[2]))
+        add(rows, f"{text}.", 30)
+
+
 def build_nuggets(game, history, conditions, as_of):
     current = teams(game)
-    cutoff = instant(as_of)
-    previous = sorted((row for row in history
-                       if row.get("start") and row.get("id") != game["id"]
-                       and instant(row.get("observed_at") or row.get("final_at") or row["start"]) < cutoff
-                       and row.get("status") == "final"
-                       and (row.get("score") or {}).get("home") is not None),
-                      key=lambda row: row["start"], reverse=True)
+    cutoff = min(instant(as_of), instant(game["start"]))
+    previous = _past_finals(game, history, cutoff)
     notes = []
 
     def add(rows, text, rank, source="Historical final scores"):
@@ -166,6 +213,8 @@ def build_nuggets(game, history, conditions, as_of):
             sample = head_to_head[:12]
             add(sample, f"{len(narrow)} of the last {len(sample)} meetings finished within {threshold} points.",
                 61)
+    if not notes:
+        _recent_form(game, previous, cutoff, add)
     output, seen = [], set()
     for note in sorted(notes, key=lambda item: (-item["rank"], -item["n"], item["text"])):
         if note["text"] not in seen:
