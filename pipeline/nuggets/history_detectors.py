@@ -8,6 +8,7 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pipeline.common import day, instant
 from pipeline.models.ratings import number
+from pipeline.sources.historical import NFL_GAMES
 
 FOOTBALL = {"NFL", "CFB"}
 SIDES = ("away", "home")
@@ -95,6 +96,19 @@ def _run(rows, condition):
     return run
 
 
+def _spread_cover_run(series_team):
+    covered = []
+    for row, side in series_team:
+        closing = row.get("closing") or {}
+        raw = closing.get("home_spread")
+        spread = number(raw) if type(raw) in (int, float) and closing.get("source") == NFL_GAMES else None
+        # The archive stores the handicap for the home team, so negate it for the away team.
+        if spread is None or _margin(row, side) + (spread if side == "home" else -spread) <= 0:
+            break
+        covered.append(row)
+    return covered
+
+
 def _venue_notes(game, team_games, series):
     sport = game["sport"]
     away, home = (_identity(game[side]) for side in SIDES)
@@ -105,6 +119,15 @@ def _venue_notes(game, team_games, series):
         if len(won) >= 4:
             yield _signal("venue", f"series-run:{who}", f"{name} won {len(won)} straight recorded meetings.",
                           won, len(won))
+        if sport == "NFL" and len(series_team) >= 5 and len(covered := _spread_cover_run(series_team)) >= 5:
+            margins = [_margin(row, _side(row, who)) for row in covered]
+            wins, losses = sum(margin > 0 for margin in margins), sum(margin < 0 for margin in margins)
+            ties = len(covered) - wins - losses
+            straight_up = f"{wins}–{losses}" + (f"–{ties}" if ties else "")
+            yield _signal("venue", f"series-ats:{who}", f"{name} covered the archived closing spread in "
+                          f"{len(covered)} straight recorded meetings with {game[_other(side)]['name']}.",
+                          covered, len(covered), source="nflverse archived closing spreads and final scores",
+                          detail=f"{straight_up} straight up in those meetings")
         series_venue = [(row, row_side) for row, row_side in series_team if _same_venue(game, row)]
         drought = _run(series_venue, lambda margin: margin <= 0)
         if len(drought) >= 5:
@@ -439,7 +462,33 @@ def _schedule_flags(row, side, past):
     return flags
 
 
+def _regular_monday_night(row):
+    if row["sport"] != "NFL" or row.get("neutral") is not False:
+        return False
+    season_type = str(row.get("game_type") or row.get("season_type") or "").upper()
+    if season_type not in {"REG", "2"}:
+        return False
+    kickoff = instant(row["start"]).astimezone(ZoneInfo("America/New_York"))
+    return kickoff.weekday() == 0 and kickoff.hour >= 19
+
+
+def _monday_night_notes(game, team_games):
+    if not _regular_monday_night(game):
+        return
+    for side, setting in (("away", "road"), ("home", "home")):
+        team = game[side]
+        who = _identity(team)
+        sample = [(row, role) for row, role in team_games[who] if role == side and _regular_monday_night(row)]
+        for outcome, sign in (("won", 1), ("lost", -1)):
+            run = _run(sample, lambda margin: margin * sign > 0)
+            if len(run) >= 5:
+                yield _signal("schedule", f"schedule:{who}:monday-night:{side}",
+                              f"{team['name']} have {outcome} {len(run)} straight recorded Monday night {setting} games.",
+                              run, len(run), detail="NFL regular season", live_bonus=1.)
+
+
 def _schedule_notes(game, team_games):
+    yield from _monday_night_notes(game, team_games)
     for side in SIDES:
         team = game[side]
         who = _identity(team)
