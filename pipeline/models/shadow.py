@@ -19,6 +19,7 @@ from .scenarios import _player_box, _player_keys, known_as_of, sample_availabili
 
 VERSION = "recent-pace-availability-v1"
 EXPERIMENT_VERSION = "pregame-input-variants-v2"
+ENSEMBLE_VERSION = "quote-blind-game-lines-v1"
 MIN_GAMES = 50
 MIN_OUTCOMES = 5
 ONE_SIDED_95_T49 = 1.677
@@ -33,6 +34,11 @@ SPORT_STUDIES = {
 }
 EXPERIMENT_BASELINES = ("live", "polymarket", "calibrated_market", "independent_base")
 RESIDUAL_WEIGHT = .10
+# Fixed v1 weights for the whole joint score distribution. Use at most one
+# variant from each group and give any unused weight back to the base member.
+ENSEMBLE_MEMBER_WEIGHT = .15
+ENSEMBLE_GROUPS = (("opponent_adjusted_pace", "pace"),
+                   ("matchup_shot_mix", "rotation_roles", "qb_replacement", "availability"))
 
 
 def _game_pace(game, football):
@@ -151,6 +157,53 @@ def _simulation(game, conditions, captured, ratings, means, pace, seed):
     return away, home, regulation
 
 
+def _line_ensemble(sport, captured, variants, base_evidence, pace, adjusted_pace):
+    weights = {"independent_base": 1.}
+    evidence = {"independent_base": base_evidence}
+    for group in ENSEMBLE_GROUPS:
+        selected = next((name for name in group if name in variants
+                         and set(variants[name].get("families", GAME_FAMILIES)) == GAME_FAMILIES), None)
+        if selected is None:
+            continue
+        weights[selected] = ENSEMBLE_MEMBER_WEIGHT
+        evidence[selected] = variants[selected].get("evidence", {})
+        if selected == "pace":
+            evidence[selected] = {"baseline_pace": float(pace), "adjusted_pace": float(adjusted_pace)}
+        elif selected == "availability":
+            evidence[selected] = {"verified_recent_roles": True}
+    weights["independent_base"] -= ENSEMBLE_MEMBER_WEIGHT * (len(weights) - 1)
+    return {"version": ENSEMBLE_VERSION, "captured_at": stamp(captured), "sport": sport,
+            "status": "ensemble" if len(weights) > 1 else "baseline_only",
+            "weights": weights, "evidence": evidence, "markets": {}}
+
+
+def _ensemble_market(ensemble, market, sides, live_sides, variants):
+    market_id = str(market.get("id"))
+    side_candidates = {}
+    for side in sides:
+        key = side["key"]
+        live = live_sides.get(key, {})
+        baseline = {"live": live.get("blend"), "polymarket": side.get("face"),
+                    "independent_base": live.get("independent")}
+        if not all(_probability(value) for value in baseline.values()):
+            continue
+        # The independent settlements come from uniform score draws. The
+        # market tilt provides separate live and research forecasts only.
+        members = {"independent_base": baseline["independent_base"], **{
+            name: variants[name].get(market_id, {}).get(key, {}).get("independent")
+            for name in ensemble["weights"] if name != "independent_base"
+        }}
+        candidate = None
+        if ensemble["status"] == "ensemble" and all(_probability(value) for value in members.values()):
+            candidate = sum(ensemble["weights"][name] * value for name, value in members.items())
+        side_candidates[key] = {"candidate": candidate, **baseline}
+    primary = sides[0]["key"]
+    if primary not in side_candidates:
+        return None
+    return {"family": market["family"], "side": primary, "quoted_at": market.get("quoted_at"),
+            **side_candidates[primary], "side_candidates": side_candidates}
+
+
 def forecast_shadow(game, markets, conditions, history, calibration, captured, ratings, live_forecast):
     """Freeze separate changes and the original joint challenger at the same quote."""
     if ratings is None or not live_forecast:
@@ -182,8 +235,11 @@ def forecast_shadow(game, markets, conditions, history, calibration, captured, r
                                for name, inputs in sorted(variant_inputs.items())},
                   "evidence": {name: inputs["evidence"] for name, inputs in variant_inputs.items() if "evidence" in inputs},
                   "markets": {}}
+    training = live_forecast.get("training", {})
+    base_evidence = {key: training[key] for key in ("games", "pace_games", "teams", "efficiency_rating") if key in training}
+    ensemble = _line_ensemble(ratings.sport, captured, variant_inputs, base_evidence, pace, adjusted_pace)
     legacy = {"version": VERSION, "pace": pace_changed, "availability": available_changed,
-              "markets": {}, "experiment": experiment}
+              "markets": {}, "experiment": experiment, "ensemble": ensemble}
     if not markets:
         return legacy
 
@@ -206,7 +262,8 @@ def forecast_shadow(game, markets, conditions, history, calibration, captured, r
         if not sides:
             continue
         side = sides[0]["key"]
-        live = live_forecast.get("markets", {}).get(market_id, {}).get(side, {})
+        live_sides = live_forecast.get("markets", {}).get(market_id, {})
+        live = live_sides.get(side, {})
         quote = sides[0].get("face")
         if not _probability(live.get("blend")) or not _probability(quote):
             continue
@@ -222,6 +279,8 @@ def forecast_shadow(game, markets, conditions, history, calibration, captured, r
             if all(_probability(value) for value in scores.values()):
                 row["variants"][name] = scores
         experiment["markets"][market_id] = row
+        if estimate := _ensemble_market(ensemble, market, sides, live_sides, variants):
+            ensemble["markets"][market_id] = estimate
         candidate = probabilities.get(market_id, {}).get(side, {}).get("blend")
         if _probability(candidate):
             legacy["markets"][market_id] = {**primary, "challenger": candidate,

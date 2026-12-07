@@ -245,7 +245,7 @@ def _probability(value):
     return isinstance(value, (int, float)) and not isinstance(value, bool) and isfinite(value) and 0 <= value <= 1
 
 
-def _market_rows(markets, live_markets, captured, player_keys, sufficient, models, sport):
+def _market_rows(markets, live_markets, captured, player_keys, sufficient, models, sport, *, independent=False):
     by_id = {str(market["id"]): market for market in live_markets}
     rows = []
     for market in markets:
@@ -255,17 +255,18 @@ def _market_rows(markets, live_markets, captured, player_keys, sufficient, model
         if player not in sufficient or not at or at > captured or captured - at > timedelta(minutes=10):
             continue
         side = next(iter((by_id.get(mid, {}).get("sides") or ())), None)
-        if not side or not all(_probability(side.get(key)) for key in ("model", "face")):
+        required = ("face",) if independent else ("model", "face")
+        if not side or not all(_probability(side.get(key)) for key in required):
             continue
         if (not _field_supported(models[player], market["family"]) or clears(0, market) is None
-                or (sport == "NFL" and _protected(market))):
+                or ((sport == "NFL" or independent) and _protected(market))):
             continue
         rows.append((mid, player, market, side, at))
     return rows
 
 
-def forecast_prop_shadow(game, markets, conditions, history, captured, score_draws, live_markets):
-    """Record one conservative prop comparison before the immutable freeze."""
+def forecast_prop_shadow(game, markets, conditions, history, captured, score_draws, live_markets, *, independent=False):
+    """Record the conservative prop comparison or its unweighted decisive research member."""
     sport = game["sport"]
     start = timestamp(game.get("start"))
     captured = timestamp(captured)
@@ -279,7 +280,7 @@ def forecast_prop_shadow(game, markets, conditions, history, captured, score_dra
                and market.get("family") in families and market.get("main") is not False]
     if not markets or not score_draws or not score_draws.get("away") or not score_draws.get("home"):
         return None
-    weights = score_draws.get("weights")
+    weights = [1.] * len(score_draws["away"]) if independent else score_draws.get("weights")
     if not weights or len(weights) != len(score_draws["away"]) or len(weights) != len(score_draws["home"]):
         return None
     conditions = conditions or {}
@@ -304,7 +305,7 @@ def forecast_prop_shadow(game, markets, conditions, history, captured, score_dra
             if len(recent) >= 3 and sides[key] in budgets:
                 usage[key] = tuple(mean(box_value(_stats(player), stat) or 0 for player in recent) for stat in NFL_COUNTS)
         sufficient = {key for key, values in usage.items() if any(values)}
-    tracked = _market_rows(markets, live_markets, captured, keys, sufficient, models, sport)
+    tracked = _market_rows(markets, live_markets, captured, keys, sufficient, models, sport, independent=independent)
     if not tracked:
         return {"version": VERSION, "captured_at": stamp(captured), "markets_seen": len(markets), "markets": {}}
     rng = Random(int.from_bytes(blake2b(f"{VERSION}/{sport}/{game['id']}/{game['start']}".encode(), digest_size=8).digest(), "big"))
@@ -324,7 +325,7 @@ def forecast_prop_shadow(game, markets, conditions, history, captured, score_dra
             stats, participated, early_exit = simulated.get(key, ({}, False, False))
             result = results[mid]
             if not participated:
-                if _settles_fair(market):
+                if not independent and _settles_fair(market):
                     result[0] += side["face"]
                     result[1] += 1
                 continue
@@ -348,14 +349,15 @@ def forecast_prop_shadow(game, markets, conditions, history, captured, score_dra
         strength = min(.65, .25 + count / 30)
         if market["family"] == "pra":
             strength *= .72
-        midpoint_logit = calibration_logit(side["face"])
-        conservative = logistic(midpoint_logit + strength * (calibration_logit(raw) - midpoint_logit))
         predictions[mid] = {"side": side["key"], "family": market["family"], "quoted_at": stamp(quoted_at),
-                            "challenger": conservative, "unshrunk": raw, "live": side["model"], "polymarket": side["face"],
+                            "unshrunk": raw, "live": side.get("model"), "polymarket": side["face"],
                             "calibrated_midpoint": (side.get("forecasts") or {}).get("recalibrated"),
                             "role": role.get("role"), "lineup_confirmed_at": role.get("confirmed_at"),
                             "sample_games": role.get("games", len(models[key]["rows"])),
                             "team_volume_games": len(budgets.get(sides[key], ())), "played_draws": appeared}
+        if not independent:
+            midpoint_logit = calibration_logit(side["face"])
+            predictions[mid]["challenger"] = logistic(midpoint_logit + strength * (calibration_logit(raw) - midpoint_logit))
     return {"version": VERSION, "captured_at": stamp(captured), "markets_seen": len(markets), "markets": predictions,
             "availability": sorted({stamp(_known(injury, captured)) for injury in verified})}
 

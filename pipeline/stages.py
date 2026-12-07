@@ -19,6 +19,8 @@ from pipeline.models.joint_score import InsufficientHistory, forecast_game, prep
 from pipeline.models.nba_minutes_shadow import forecast_nba_minutes_shadow
 from pipeline.models.nfl_active_shadow import forecast_nfl_active_shadow
 from pipeline.models.nfl_starter_shadow import forecast_nfl_starter_shadow
+from pipeline.models.pregame_inputs import build_pregame_inputs
+from pipeline.models.prop_ensemble import forecast_prop_ensemble
 from pipeline.models.prop_shadow import forecast_prop_shadow
 from pipeline.models.props import project_props
 from pipeline.models.ratings import identity
@@ -107,7 +109,8 @@ def _market_view(market, game_values, prop_values, parameters, sport):
 
 
 def _forecast_view(game, markets, conditions, history, calibration, captured, ratings, *, nfl_roles=None,
-                   prop_history=None, prop_calibration=None, minutes_inputs=None):
+                   prop_history=None, prop_calibration=None, minutes_inputs=None, ensemble_inputs=None,
+                   quote_available=True):
     forecast = forecast_game(game, history, markets, conditions, captured, calibration,
                              ratings=ratings) if ratings is not None else None
     displayed = {**game, "captured_at": stamp(captured), "injuries": _injuries(conditions, {}),
@@ -119,6 +122,8 @@ def _forecast_view(game, markets, conditions, history, calibration, captured, ra
     if forecast:
         if minutes_inputs is not None:
             minutes_inputs["draws"] = forecast["simulation"]
+        if ensemble_inputs is not None:
+            ensemble_inputs["draws"] = forecast["simulation"]
         lines = forecast["markets"]
         displayed.update({"projection": {**forecast["projected"], **{
             f"{key}_win": value for key, value in forecast["win"].items()
@@ -127,6 +132,13 @@ def _forecast_view(game, markets, conditions, history, calibration, captured, ra
                          "as_of": stamp(ratings.context_as_of)},
             "injuries": _injuries(conditions, forecast["training"].get("injury_tags", {}))})
     displayed["markets"] = [_market_view(market, lines, props, prop_calibration or {}, game["sport"]) for market in markets]
+    try:
+        coverage = build_pregame_inputs(game, history, conditions, captured, markets=markets if quote_available else None,
+                                       training=displayed.get("training"), props=props, nfl_roles=nfl_roles)
+    except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+        LOG.warning("%s pregame input checklist unavailable: %s", game_key(game), error)
+    else:
+        displayed["pregame_inputs"] = coverage
     if game["sport"] == "NBA":
         try:
             rotation_preview = forecast_rotation_preview(game, conditions, history, captured)
@@ -457,6 +469,7 @@ class Pipeline:
         updated_count = 0
         forecasts = {}
         minutes_trials = []
+        prop_ensemble_trials = []
         # Record games with the nearest cutoff first. Each candidate carries the
         # latest actual input time even when simulation finishes later.
         for key in sorted(candidate_inputs, key=lambda key: entries[key][0]["start"]):
@@ -466,19 +479,21 @@ class Pipeline:
             observed = {name: value for name, value in game.items()
                         if name not in {"projection", "independent_projection", "visuals", "markets", "training", "shadow",
                                         "prop_shadow", "nfl_starter_shadow", "nfl_active_shadow", "nba_minutes_shadow",
-                                        "rotation_preview", "after_cost",
+                                        "pregame_inputs", "prop_ensemble", "rotation_preview", "after_cost",
                                         "injuries", "weather", "injury_coverage", "nuggets",
                                         "freeze", "captured_at"}}
             nfl_roles = (_source(f"{game_key(game)} saved role evidence", self._nfl_role_evidence, game)
                          if sport == "NFL" else None)
             cutoff = pregame_start(game) - FREEZE_LEAD
-            minutes_inputs = ({} if sport == "NBA" and pregame_targets is None
-                              and cutoff - MAX_CANDIDATE_AGE <= captured <= cutoff
-                              and any(market.get("category") == "player_props" for market in offered) else None)
+            prop_trial_window = (sport in {"NBA", "NFL"} and cutoff - MAX_CANDIDATE_AGE <= captured <= cutoff
+                                 and any(market.get("category") == "player_props" for market in offered))
+            minutes_inputs = {} if sport == "NBA" and pregame_targets is None and prop_trial_window else None
+            ensemble_inputs = {} if prop_trial_window else None
             view = _forecast_view(observed, offered, conditions, histories[sport][0],
                                   calibration.get(sport, {}), captured, ratings[sport], nfl_roles=nfl_roles,
                                   prop_history=histories[sport][2], prop_calibration=prop_parameters(prop_calibration, sport),
-                                  minutes_inputs=minutes_inputs)
+                                  minutes_inputs=minutes_inputs, ensemble_inputs=ensemble_inputs,
+                                  quote_available=quotes[key][0] is not None)
             ready_at = self.clock()
             if pregame_targets is not None and ready_at > cutoff:
                 continue
@@ -501,6 +516,11 @@ class Pipeline:
                                         ready_at=self.clock() if pregame_targets is not None else None)
             if minutes_inputs and view["projection"] and self.clock() < cutoff:
                 minutes_trials.append((game, observed, offered, conditions, captured, cutoff, view, minutes_inputs["draws"]))
+            if ensemble_inputs and view["projection"] and self.clock() < cutoff:
+                history = histories[sport][2] or histories[sport][0]
+                prop_ensemble_trials.append((game, view, captured, cutoff,
+                                             (observed, offered, conditions, history, captured,
+                                              ensemble_inputs["draws"], view["markets"])))
             updated_count += bool(view["projection"])
             self._mark_boundaries(game, self.clock())
         # Give every eligible game its live receipt before running the NBA comparison.
@@ -512,6 +532,18 @@ class Pipeline:
             if trial and self.clock() <= cutoff:
                 view["nba_minutes_shadow"] = trial
                 self.journal.save_candidate(game, view, captured)
+        for game, view, captured, cutoff, inputs in prop_ensemble_trials:
+            if self.clock() >= cutoff:
+                continue
+            try:
+                trial = forecast_prop_ensemble(*inputs)
+            except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
+                LOG.warning("%s prop ensemble unavailable: %s", game_key(game), error)
+                continue
+            completed = self.clock()
+            if trial and completed <= cutoff:
+                view["prop_ensemble"] = trial
+                self.journal.save_candidate(game, view, captured, ready_at=completed)
         for key, game in games.items():
             if key not in unconfirmed:
                 self._mark_boundaries(game, self.clock())
