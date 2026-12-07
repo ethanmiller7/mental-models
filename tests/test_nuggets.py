@@ -45,6 +45,17 @@ class BroadcastNuggetTests(unittest.TestCase):
         [note] = build_nuggets(self.game, history, {}, self.capture)
         self.assertEqual(note["text"], "Away Team lost 4 straight meetings.")
 
+    def test_cfb_falls_back_to_sourced_pregame_records(self):
+        source = "https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard"
+        game = {**self.game, "sport": "CFB", "home": {**self.home, "record": "12-1"},
+                "away": {**self.away, "record": "11-2"}, "source": source}
+        [note] = build_nuggets(game, [], {}, self.capture)
+        self.assertEqual(note["text"], "Away Team and Home Team enter with records of 11–2 and 12–1.")
+        self.assertEqual(note["source"], source)
+        self.assertEqual(build_nuggets({**game, "status": "final"}, [], {}, self.capture), [])
+        self.assertEqual(build_nuggets(game, [], {}, game["start"]), [])
+        self.assertEqual(build_nuggets({**game, "source": None}, [], {}, self.capture), [])
+
     def test_ignores_duplicate_stale_incomplete_and_post_cutoff_results(self):
         first = self.final("1", "2026-12-01", 20, 17)
         history = [first, dict(first), self.final("2", "2026-12-02", 10, 14),
