@@ -147,6 +147,37 @@ class ResultsRecordTests(unittest.TestCase):
         self.assertNotIn("record", archive["games"][0]["home"])
         self.assertEqual(path.read_bytes(), before)
 
+    def test_college_team_display_refreshes_until_tip_without_rewriting_frozen_receipt(self):
+        game = {"id": "poll-update", "sport": "WCBB", "status": "upcoming", "start": stamp(self.start),
+                "away": {"id": "away", "name": "Away", "record": "9-0", "rank": 20},
+                "home": {"id": "home", "name": "Home"},
+                "projection": {"home_win": .60}, "markets": [self.moneyline]}
+        self.journal.save_candidate(game, game, self.start - timedelta(minutes=18))
+        self.journal.freeze(game, self.start)
+        path = self.journal.path("frozen", game)
+        before = path.read_bytes()
+        game["away"].update(record="9-1", rank=None)
+        game["home"].update(record="7-2", rank=25)
+        write_json(self.state / "working" / "slate.json", {"games": [game]})
+
+        publish(self.state, self.site)
+
+        upcoming, = read_json(self.site / "data/slate.json")["games"]
+        self.assertEqual(upcoming["away"]["record"], "9-1")
+        self.assertNotIn("rank", upcoming["away"])
+        self.assertEqual(upcoming["home"]["rank"], 25)
+        self.assertEqual(upcoming["markets"][0]["sides"], self.moneyline["sides"])
+
+        game["status"] = "final"
+        game["away"], game["home"] = game["home"], game["away"]
+        write_json(self.state / "working" / "slate.json", {"games": [game]})
+        publish(self.state, self.site)
+
+        final, = read_json(self.site / "data/slate.json")["games"]
+        self.assertEqual((final["away"]["record"], final["away"]["rank"]), ("9-0", 20))
+        self.assertEqual((final["home"]["record"], final["home"]["rank"]), ("7-2", 25))
+        self.assertEqual(path.read_bytes(), before)
+
     def test_research_estimates_publish_by_side_and_version_without_live_badges(self):
         def market(id_, status, version, estimates):
             return {**self.prop, "id": id_, "prop_status": status, "sides": [

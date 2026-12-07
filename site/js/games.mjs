@@ -10,6 +10,7 @@ import {bindScoreMap, scoreMap} from "./score-map.mjs";
 const EMPTY_MARKETS = "Polymarket US has no verified main lines for this matchup yet.";
 const CONTRACT_SOURCE = "https://gateway.polymarket.us/v1/market/slug";
 const collegeSports = new Set(["CFB", "CBB", "WCBB"]);
+const collegeBasketball = new Set(["CBB", "WCBB"]);
 
 export function empty(title, detail = "") {
   return `<div class="empty"><h2>${safe(title)}</h2>${detail ? `<p>${safe(detail)}</p>` : ""}</div>`;
@@ -18,8 +19,12 @@ export function empty(title, detail = "") {
 const propPlayer = (market) => market.player?.name ?? market.player_name ?? (typeof market.player === "string" ? market.player : "");
 const displayNumber = (text, className = "") => `<span class="game-number ${className}">${text}</span>`;
 
-function matchupTeamLabel(team, role, sport) {
-  return teamLabel(team, role, {record: team?.record, rank: collegeSports.has(sport) ? team?.rank : undefined});
+function matchupTeamLabel(team, role, sport, {detail = false} = {}) {
+  return teamLabel(team, role, {
+    record: team?.record,
+    rank: collegeSports.has(sport) ? team?.rank : undefined,
+    showRecordStatus: detail && collegeBasketball.has(sport),
+  });
 }
 
 function winnerChances(game, market, projection) {
@@ -75,7 +80,7 @@ export function gameCard(game, now) {
     <div class="card-head">
       <span><span class="card-clock">${timeLabel(game.start)}</span>${frozen.label ? `<span class="freeze-state">${safe(frozen.label)}</span>` : ""}</span>
     </div>
-    <div class="game-grid">
+    <div class="game-grid${collegeBasketball.has(game.sport) ? " college-basketball-grid" : ""}">
       <span class="column-label">Team</span>
       <span class="column-label win-pair"><span class="win-pair-heading">Win chance</span><span>Model</span><span>Polymarket</span></span>
       <span class="column-label" title="Average points scored across the simulations">Avg.<br>Score</span>
@@ -499,9 +504,9 @@ export function gameHub(game, route, now, hasProps) {
     tab, markets,
     html: `<a class="back-link" href="${routeLink(route.sport, "today")}">← Today’s Games</a>
       <section class="panel detail-banner" aria-label="Matchup">
-        <div class="detail-versus">
-          ${matchupTeamLabel(game.away, "Away", game.sport)}<div class="detail-time">${timeLabel(game.start)}
-          ${visible.label ? `<br>${safe(visible.label)}` : ""}</div>${matchupTeamLabel(game.home, "Home", game.sport)}
+        <div class="detail-versus${collegeBasketball.has(game.sport) ? " college-basketball-matchup" : ""}">
+          ${matchupTeamLabel(game.away, "Away", game.sport, {detail: true})}<div class="detail-time">${timeLabel(game.start)}
+          ${visible.label ? `<br>${safe(visible.label)}` : ""}</div>${matchupTeamLabel(game.home, "Home", game.sport, {detail: true})}
         </div>
         ${reportWeather(game.weather)}
       </section>
