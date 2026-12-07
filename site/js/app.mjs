@@ -5,12 +5,16 @@ import {
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
 import {resultsShell, selectedResultRecords, updateResults} from "./results.mjs";
 import {createStatsView} from "./stats.mjs";
+import {homePage} from "./home.mjs";
 
 const SLOT = 300_000;
 const STALE_AFTER = 35 * 60_000;
+const content = document.querySelector("#content");
 const view = document.querySelector("#view");
 const statsView = createStatsView(view);
 const sports = document.querySelector("#sports");
+const sportStrip = sports.closest(".sport-strip");
+const brand = document.querySelector("#brand");
 const views = document.querySelector("#views");
 const statusDot = document.querySelector("#status-dot");
 const feedStatus = document.querySelector("#feed-status");
@@ -76,11 +80,17 @@ function setStatus(now) {
 }
 
 function renderNav() {
+  const home = route.view === "home";
+  sportStrip.hidden = home;
+  views.hidden = home;
+  if (home) brand.setAttribute("aria-current", "page");
+  else brand.removeAttribute("aria-current");
   for (const link of sports.querySelectorAll("[data-sport]")) {
     link.href = routeLink(link.dataset.sport, route.view === "stats" ? "stats" : "today");
     if (link.dataset.sport === route.sport) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
+  if (home) return;
   views.innerHTML = [["today", "Today’s Games"], ["results", "Results"], ["stats", "Stats"]].map(([id, label]) =>
     `<a class="view-link" href="${routeLink(route.sport, id)}"${route.view === id ? ' aria-current="page"' : ""}>${label}</a>`).join("");
 }
@@ -187,7 +197,7 @@ function renderResults(now) {
 function scheduleClock(now) {
   clearTimeout(clockTimer);
   let next = Math.floor(now / 30_000) * 30_000 + 30_000;
-  for (const game of choices()) {
+  for (const game of route.view === "home" ? slate?.games ?? [] : choices()) {
     const start = new Date(game.start).getTime();
     const cutoff = validDate(game.freeze?.cutoff) ? new Date(game.freeze.cutoff).getTime() : start - 900_000;
     if (start > now) next = Math.min(next, start);
@@ -199,14 +209,19 @@ function scheduleClock(now) {
 function render() {
   const now = Date.now();
   setStatus(now);
+  const home = route.view === "home";
   const game = selectedGame();
-  const title = {results: "Results", game: "Matchup", stats: "Stats"}[route.view] ?? "Today’s Games";
+  const title = {home: "Mental Models", results: "Results", game: "Matchup", stats: "Stats"}[route.view] ?? "Today’s Games";
+  content.dataset.view = route.view;
   heading.textContent = title;
-  dateLine.textContent = route.view === "today" ? `${sportName(route.sport)} · ${dateLabel(now)}` : sportName(route.sport);
-  document.title = `${route.sport} ${title} | Mental Models`;
-  if (route.view !== "stats") view.setAttribute("aria-busy", String(!slate && !slateFailed && route.view !== "results"));
+  dateLine.textContent = home ? dateLabel(now)
+    : route.view === "today" ? `${sportName(route.sport)} · ${dateLabel(now)}` : sportName(route.sport);
+  document.title = home ? title : `${route.sport} ${title} | Mental Models`;
+  if (route.view !== "stats") view.setAttribute("aria-busy", String(!slate && !slateFailed && !home && route.view !== "results"));
 
-  if (route.view === "results") {
+  if (home) {
+    replaceView(homePage(slate, now, slateFailed));
+  } else if (route.view === "results") {
     renderResults(now);
   } else if (route.view === "stats") {
     renderedResults = null;
@@ -340,7 +355,8 @@ async function loadResults(sport, {refresh = false, retries = false} = {}) {
   await loadChunks(sport, retries);
 }
 
-sports.innerHTML = SPORTS.map(({id, name, icon}) => `<a class="sport-link" data-sport="${id}" aria-label="${name}" href="${routeLink(id, "today")}">
+sports.innerHTML = `<a class="sport-link home-nav-link" href="${routeLink(null, "home")}">Home</a>` +
+  SPORTS.map(({id, name, icon}) => `<a class="sport-link" data-sport="${id}" aria-label="${name}" href="${routeLink(id, "today")}">
   <img class="sport-icon" src="${icon}" alt="" decoding="async" data-mark>${id}</a>`).join("");
 
 document.addEventListener("error", (event) => {
@@ -354,7 +370,7 @@ function changeRoute() {
   clearTimeout(searchTimer);
   renderNav();
   render();
-  announcement.textContent = `${sportName(route.sport)} ${heading.textContent}`;
+  announcement.textContent = route.view === "home" ? "Mental Models home" : `${sportName(route.sport)} ${heading.textContent}`;
   if (route.view === "results") void loadResults(route.sport);
   else void fetchMatchupDetail();
 }
@@ -362,7 +378,7 @@ function changeRoute() {
 window.addEventListener("hashchange", changeRoute);
 document.querySelector(".skip-link").addEventListener("click", (event) => {
   event.preventDefault();
-  document.querySelector("#content").focus();
+  content.focus();
 });
 
 view.addEventListener("submit", (event) => {

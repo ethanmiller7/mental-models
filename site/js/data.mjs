@@ -55,9 +55,10 @@ export function readRoute(hash) {
   try {
     segments = hash.replace(/^#\/?/, "").split("/").map(decodeURIComponent);
   } catch {
-    return {sport: "NFL", view: "today"};
+    return {view: "home"};
   }
-  const sport = SPORTS.find((item) => item.id === segments[0]?.toUpperCase())?.id ?? "NFL";
+  const sport = SPORTS.find((item) => item.id === segments[0]?.toUpperCase())?.id;
+  if (!sport) return {view: "home"};
   if (segments[1] === "game" && segments[2]) {
     const tab = segments[3] || "lines";
     return {sport, view: "game", id: segments[2], tab};
@@ -66,6 +67,7 @@ export function readRoute(hash) {
 }
 
 export function routeLink(sport, view, id = "", tab = "lines") {
+  if (view === "home") return "#/";
   const path = `#/${sport}/${view}`;
   if (view !== "game") return path;
   return `${path}/${encodeURIComponent(id)}/${tab}`;
