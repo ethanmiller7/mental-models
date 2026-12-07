@@ -17,7 +17,6 @@ export function empty(title, detail = "") {
 }
 
 const propPlayer = (market) => market.player?.name ?? market.player_name ?? (typeof market.player === "string" ? market.player : "");
-const displayNumber = (text, className = "") => `<span class="game-number ${className}">${text}</span>`;
 
 function matchupTeamLabel(team, role, sport, {detail = false} = {}) {
   return teamLabel(team, role, {
@@ -57,44 +56,30 @@ function displayedScore(projection) {
   return {away: away / 10, home: (total - away) / 10, total: total / 10};
 }
 
-function scoreWinNote(game, projection, score) {
-  const {away_win: awayWin, home_win: homeWin} = projection ?? {};
-  if (![awayWin, homeWin, score?.away, score?.home].every(finite) || pct(awayWin) === pct(homeWin)) return "";
-  if ((homeWin - awayWin) * (score.home - score.away) >= 0) return "";
-  const labels = [game.away, game.home].map((team) => safe(team?.abbr ?? team?.abbreviation ?? team?.name ?? team));
-  const winner = homeWin > awayWin ? 1 : 0;
-  return `<p class="score-win-note"><strong>${labels[winner]}</strong> wins more simulations. <strong>${labels[1 - winner]}</strong> wins by more on average.</p>`;
-}
-
 export function gameCard(game, now) {
   const frozen = freezeView(game, now);
-  const projection = frozen.eligible ? game.projection : {};
-  const score = displayedScore(projection);
-  const markets = frozen.eligible ? (game.markets ?? []).filter((market) => market.main !== false) : [];
-  const winner = markets.find((market) => marketFamily(market) === "winner");
-  const chances = winnerChances(game, winner, projection);
+  const winner = frozen.eligible
+    ? game.markets?.find((market) => market.main !== false && marketFamily(market) === "winner")
+    : undefined;
+  const [away, home] = winnerChances(game, winner, frozen.eligible ? game.projection : null);
+  const rows = [{...home, role: "Home"}, {...away, role: "Away"}];
   const awayName = game.away?.name || game.away;
   const homeName = game.home?.name || game.home;
+  const higher = finite(home.model) && finite(away.model) && pct(home.model) !== pct(away.model)
+    ? Math.max(home.model, away.model) : null;
+  const accessibility = rows.map(({team, model}) => `${team?.name || team}: ${finite(model) ? pct(model) : "unavailable"}`).join(", ");
   return `<a class="card game-card" href="${routeLink(game.sport, "game", game.id)}"
-      aria-label="${safe(awayName)} at ${safe(homeName)}. Open matchup">
+      aria-label="${safe(awayName)} at ${safe(homeName)}. Model win chances, ${safe(accessibility)}. Open matchup">
     <div class="card-head">
-      <span><span class="card-clock">${timeLabel(game.start)}</span>${frozen.label ? `<span class="freeze-state">${safe(frozen.label)}</span>` : ""}</span>
+      <span class="card-schedule"><time class="card-clock" datetime="${safe(game.start)}">${timeLabel(game.start)}</time>
+        ${frozen.label ? `<span class="freeze-state">${safe(frozen.label)}</span>` : ""}</span>
+      <span class="card-win-label">Model Win % <span class="card-arrow" aria-hidden="true">↗</span></span>
     </div>
-    <div class="game-grid${collegeBasketball.has(game.sport) ? " college-basketball-grid" : ""}">
-      <span class="column-label">Team</span>
-      <span class="column-label win-pair"><span class="win-pair-heading">Win chance</span><span>Model</span><span>Polymarket</span></span>
-      <span class="column-label" title="Average points scored across the simulations">Avg.<br>Score</span>
-      ${chances.map(({team, model, market}, i) => `${matchupTeamLabel(team, i === 0 ? "Away" : "Home", game.sport)}
-        <span class="win-pair">${displayNumber(pct(model), "model")}${displayNumber(marketWinChance(market), "market")}</span>
-        ${displayNumber(decimal(i === 0 ? score?.away : score?.home))}`).join("")}
-    </div>
-    ${scoreWinNote(game, projection, score)}
-    <div class="card-foot">
-      <div class="card-foot-group">
-        <span>Projected total <strong>${decimal(score?.total)}</strong></span>
-        <span>Polymarket O/U <strong>${decimal(marketTotal(markets))}</strong></span>
-      </div>
-      <span class="card-arrow" aria-hidden="true">↗</span>
+    <div class="card-teams">
+      ${rows.map(({team, model, role}) => `<div class="card-team-row">
+        ${matchupTeamLabel(team, role, game.sport)}
+        <span class="card-win${model === higher && finite(model) ? " card-win-lead" : ""}${finite(model) ? "" : " card-win-unavailable"}">${pct(model)}</span>
+      </div>`).join("")}
     </div>
   </a>`;
 }
@@ -168,7 +153,7 @@ function rulesFor(markets) {
   }).join("");
 }
 
-function winnerPanel(market, chances) {
+function winnerPanel(market, chances, independent) {
   const available = chances.some(({model, market}) => finite(model) || finite(market));
   return `<section class="panel"><div class="section-title"><h2>Winner</h2></div>
     ${available ? `<div class="scroll-table"><table class="choice-table winner-table">
@@ -178,7 +163,9 @@ function winnerPanel(market, chances) {
       </tr>`).join("")}</tbody>
     </table></div>` : '<p class="inline-note">Winner probabilities are currently unavailable.</p>'}
     ${market?.sides?.some((side) => finite(side.model) && finite(side.face))
-      ? '<p class="inline-note winner-price-note">Model win chances come from simulations weighted using Polymarket prices.</p>' : ""}
+      ? `<p class="inline-note winner-price-note">${independent
+        ? "Model win chances come from the sports-only ensemble."
+        : "Model win chances come from simulations weighted using Polymarket prices."}</p>` : ""}
     ${market ? marketPricing(market) + rulesFor([market]) + marketLink(market) : ""}
   </section>`;
 }
@@ -193,7 +180,7 @@ function linesTab(game, markets, projection) {
   }
   const projectedTotal = displayedScore(projection)?.total;
   const hasComparison = (family, market) => family === "total" && finite(market?.line) && finite(projectedTotal);
-  return winnerPanel(winner, chances) + groups.map(({family, market}) => `<section class="panel"><div class="section-title"><h2>${labels[family]}</h2>
+  return winnerPanel(winner, chances, game.model_version === "independent-joint-ensemble-v1") + groups.map(({family, market}) => `<section class="panel"><div class="section-title"><h2>${labels[family]}</h2>
     ${market && finite(market.line) ? `<span class="inline-note">${family === "total" ? "Polymarket O/U" : "Main line"} ${decimal(market.line)}</span>` : ""}</div>
       ${hasComparison(family, market) ? `<p class="inline-note total-explanation"><strong>Projected total ${decimal(projectedTotal)}</strong> is the average combined score across simulations. The percentages below use the Polymarket line.</p>` : ""}
       ${market?.sides?.length ? choiceTable(market.sides.map((side, i) => ({market, side, link: i === 0}))) + marketPricing(market) + rulesFor([market])
