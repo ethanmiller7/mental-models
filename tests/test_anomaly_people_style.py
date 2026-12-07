@@ -1,7 +1,10 @@
 import unittest
 from datetime import datetime, timedelta, timezone
 
-from pipeline.nuggets.people_style import detect
+from pipeline.models.ratings import team_stats
+from pipeline.models.settings import SPORTS
+from pipeline.nuggets.archive_sources import Release, parse_team
+from pipeline.nuggets.people_style import _basketball_stats, detect
 
 
 class PeopleStyleTests(unittest.TestCase):
@@ -94,7 +97,7 @@ class PeopleStyleTests(unittest.TestCase):
 
     def test_confirmed_ref_and_archived_totals_need_three_matched_seasons(self):
         game = self.game("NFL")
-        report = self.report(name="Example Referee", role="Referee")
+        report = self.report(name="Example Referee", role="R")
         report["source"] = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary?event=now"
         conditions = {"officials": [report]}
         history = []
@@ -113,6 +116,41 @@ class PeopleStyleTests(unittest.TestCase):
         self.assertEqual(list(detect(game, [row for row in history if row["season"] != 2024], conditions, self.captured)), [])
         report["observed_at"] = (self.captured + timedelta(minutes=1)).isoformat()
         self.assertEqual(list(detect(game, history, conditions, self.captured)), [])
+
+    def test_nba_foul_counts_accept_current_and_legacy_archives(self):
+        game = self.game()
+        actual = ("Example One", "Example Two", "Example Three")
+        peer = ("Other One", "Other Two", "Other Three")
+        reports = [self.report(name=name, confirmed=True) for name in actual]
+        history = []
+        for year in range(2024, 2027):
+            for i in range(28):
+                match = i < 8
+                key = "fouls" if i % 2 else "personal_fouls"
+                team_stats = {key: 32 if match else 20}
+                history.append(self.final(f"{year}{i}", (2026 - year) * 365 + i + 6,
+                                          self.team(1, stats=team_stats), self.team(2, stats=team_stats),
+                                          season=year, officials=[{"name": name} for name in (actual if match else peer)]))
+        [note] = list(detect(game, history, {"officials": reports}, self.captured))
+        self.assertIn("64.0 combined personal fouls", note["text"])
+        self.assertIn("versus 40.0 for other assignments", note["text"])
+
+    def test_box_score_normalization_recovers_pace_and_turnovers_on_cached_rows(self):
+        release = Release("NBA", 2027, "team_box", "https://sportdataverse.example/team-box")
+        row = {"game_id": "game", "team_id": "2", "field_goals_attempted": "88", "offensive_rebounds": "12",
+               "total_turnovers": "14", "free_throws_attempted": "21", "sc_poss": "12"}
+        _, _, parsed = parse_team(release, row)
+        self.assertEqual(parsed["possessions"], 99.24)
+        self.assertEqual(parsed["turnovers"], 14)
+        updated = {"home": {"stats": parsed}, "away": {"stats": parsed}}
+        cached = {"home": {"stats": {**parsed, "possessions": 12}}, "away": {"stats": parsed}}
+        old_values = _basketball_stats(team_stats(cached, "home"), team_stats(cached, "away"), SPORTS["NBA"])
+        new_values = _basketball_stats(team_stats(updated, "home"), team_stats(updated, "away"), SPORTS["NBA"])
+        self.assertAlmostEqual(old_values["pace"], 99.24)
+        self.assertAlmostEqual(old_values["giveaways"], 1400 / 99.24)
+        self.assertAlmostEqual(old_values["takeaways"], new_values["takeaways"])
+        del row["total_turnovers"]
+        self.assertNotIn("possessions", parse_team(release, row)[2])
 
     def test_style_only_ranks_metrics_with_complete_measured_league_population(self):
         game = self.game()

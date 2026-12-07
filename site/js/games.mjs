@@ -359,13 +359,30 @@ const NUGGET_CATEGORIES = {
   ref: "Ref Crew", style: "Style Clash",
 };
 
+function emptyNuggets(game) {
+  switch (game.nugget_status) {
+    case "none":
+      return empty("No qualifying anomalies", "The pregame scan found no pattern with enough supporting evidence.");
+    case "insufficient_history":
+      return empty("Not enough verified team history", "The archive has too few games for one or both teams.");
+    case "ready":
+    case "partial":
+    case "unavailable":
+      return empty("Broadcast data unavailable", "The pregame scan couldn’t provide a verified result.");
+    default:
+      return empty(game.status === "upcoming" ? "Pregame scan pending" : "Pregame scan closed");
+  }
+}
+
 function nuggetsTab(game) {
   const rows = (Array.isArray(game.nuggets) ? game.nuggets : []).filter((row) => row
     && Object.hasOwn(NUGGET_CATEGORIES, row.category) && typeof row.text === "string" && row.text.trim()
     && Number.isInteger(row.n) && row.n > 0 && typeof row.seasons === "string" && row.seasons.trim()
     && typeof row.source === "string" && row.source.trim());
-  if (!rows.length) return empty("No verified anomalies for this matchup");
-  return `<section aria-label="Broadcast Nuggets"><ul class="broadcast-nuggets" role="list">
+  if (!rows.length) return emptyNuggets(game);
+  const archived = ["live", "final"].includes(game.status) && validDate(game.nugget_as_of);
+  const captured = archived ? `<p class="inline-note result-record-note">Pregame cards recorded ${dateStamp(game.nugget_as_of)} at ${timeLabel(game.nugget_as_of)}.</p>` : "";
+  return `<section aria-label="Broadcast Nuggets">${captured}<ul class="broadcast-nuggets" role="list">
     ${rows.map((row) => {
       const sample = `${row.n} ${row.n === 1 ? "game" : "games"}`;
       const evidence = [typeof row.detail === "string" && row.detail.trim(), sample, row.seasons, row.source].filter(Boolean);

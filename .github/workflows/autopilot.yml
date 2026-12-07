@@ -176,6 +176,7 @@ jobs:
         run: |
           snapshot="$RUNNER_TEMP/nugget-warehouse/nuggets.sqlite"
           if [[ ! -s "$snapshot" ]]; then
+            echo '::warning title=Broadcast Nuggets warehouse::No cached warehouse was restored'
             exit 0
           fi
           python - "$snapshot" <<'PY'
@@ -183,12 +184,22 @@ jobs:
           import sys
           from pathlib import Path
 
+          from pipeline.common import SPORTS
+          from pipeline.nuggets.warehouse import DEFAULT_SEASONS
+
           archive = Path(sys.argv[1]).resolve()
           with sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True) as db:
               if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
                   raise RuntimeError("The cached SQLite warehouse did not pass its integrity check")
               if db.execute("SELECT 1 FROM games WHERE status='final' LIMIT 1").fetchone() is None:
                   raise RuntimeError("The cached warehouse contains no verified final games")
+              for sport in SPORTS:
+                  games, seasons = db.execute("SELECT COUNT(*), COUNT(DISTINCT season) FROM games "
+                                              "WHERE sport=? AND status='final'", (sport,)).fetchone()
+                  print(f"{sport}: {games:,} archived finals across {seasons} seasons")
+                  if seasons < DEFAULT_SEASONS:
+                      print(f"::warning title=Broadcast Nuggets warehouse::{sport} has {seasons} of "
+                            f"{DEFAULT_SEASONS} expected seasons")
           PY
           install -D -m 0444 "$snapshot" "$BUNDLE/state/cache/nuggets.sqlite"
       - name: Verify pregame context for Broadcast Nuggets
@@ -199,6 +210,48 @@ jobs:
         run: |
           python -m pipeline.run publish --state "$BUNDLE/state" --site dist
           python -m pipeline.run validate --state "$BUNDLE/state" --site dist
+      - name: Summarize published Broadcast Nuggets coverage
+        continue-on-error: true
+        timeout-minutes: 1
+        run: |
+          python - <<'PY'
+          from collections import Counter
+          from os import environ
+          from pathlib import Path
+
+          from pipeline.common import SPORTS, read_json
+          from pipeline.nuggets.miner import _as_of_game, _time
+
+          slate = read_json(Path("dist/data/slate.json"))
+          coverage = slate["nugget_coverage"]
+          captured = _time(slate.get("generated_at"))
+          elapsed = Counter(
+              game["sport"] for game in slate["games"]
+              if game.get("status") == "upcoming" and game.get("nugget_status") == "not_scanned"
+              and captured and _time(game.get("start")) and not _as_of_game(game, captured)
+          )
+          statuses = ("ready", "none", "insufficient_history", "unavailable", "partial", "not_scanned")
+          lines = [
+              "### Broadcast Nuggets coverage",
+              "",
+              "| Sport | Upcoming | Ready | No angle | Insufficient history | Unavailable | Partial | Not scanned |",
+              "|---|---:|---:|---:|---:|---:|---:|---:|",
+          ]
+          for sport in SPORTS:
+              counts = coverage.get(sport, {})
+              values = [counts.get(status, 0) for status in statuses]
+              lines.append("| " + " | ".join(map(str, (sport, sum(values), *values))) + " |")
+              problems = [f"{counts[status]} {status}" for status in ("unavailable", "partial") if counts.get(status)]
+              unexpected = counts.get("not_scanned", 0) - elapsed[sport]
+              if unexpected > 0:
+                  problems.append(f"{unexpected} unexpectedly not scanned")
+              if problems:
+                  print(f"::warning title=Broadcast Nuggets coverage::{sport} has "
+                        + ", ".join(problems) + " upcoming games.")
+
+          with open(environ["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("\n".join(lines) + "\n\n")
+          PY
       - name: Check whether the published files changed
         id: release
         run: |
@@ -240,10 +293,22 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v6
+      - name: Download the deployed Pages artifact
+        uses: actions/download-artifact@v5
+        continue-on-error: true
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/deployed-pages
       - name: Record the successful Pages deployment
         env:
           DIGEST: ${{ needs.generate.outputs.digest }}
         run: |
           bundle="$RUNNER_TEMP/mental-models"
           .github/workflows/ledger.sh restore "$bundle"
+          artifact="$RUNNER_TEMP/deployed-pages/artifact.tar"
+          if [[ -s "$artifact" ]]; then
+            if ! tar -xOf "$artifact" ./data/slate.json | python -m pipeline.nuggets.presentation --state "$bundle/state"; then
+              echo '::warning::Could not save the published pregame Broadcast Nuggets'
+            fi
+          fi
           .github/workflows/ledger.sh mark-published "$bundle" "$DIGEST"

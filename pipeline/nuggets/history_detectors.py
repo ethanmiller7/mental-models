@@ -1,6 +1,7 @@
 """Venue, coach, schedule and game-script notes from verified archived games."""
 
 from collections import defaultdict
+from datetime import timedelta
 from itertools import chain
 from math import asin, cos, radians, sin, sqrt
 from statistics import mean
@@ -109,9 +110,115 @@ def _spread_cover_run(series_team):
     return covered
 
 
-def _venue_notes(game, team_games, series):
+def _competitive_college_game(row):
+    return (row.get("exhibition") is not True
+            and str(row.get("season_type") or "").casefold() not in {"1", "preseason", "exhibition"})
+
+
+def _recorded_college_final(row, sport, captured):
+    if (not captured or row.get("sport") != sport or row.get("status") != "final"
+            or row.get("verified_final") is False or not (row.get("source") or row.get("verified_final") is True)
+            or not _competitive_college_game(row)):
+        return False
+    try:
+        start = instant(row["start"])
+        final = instant(row["final_at"]) if row.get("final_at") else start + timedelta(hours=4)
+        observed = instant(row["observed_at"]) if row.get("observed_at") else final
+    except (KeyError, TypeError, ValueError, OverflowError):
+        return False
+    score = row.get("score") or {}
+    return (start < final <= captured and start < observed <= captured
+            and all(type(score.get(side)) in (int, float) and number(score[side]) is not None and score[side] >= 0
+                    for side in SIDES))
+
+
+def _college_series_scope(game, team_games, conditions, captured):
+    if game["sport"] not in {"CBB", "WCBB"} or not _competitive_college_game(game):
+        return False, set()
+    teams = {_identity(game[side]) for side in SIDES}
+    membership = (conditions or {}).get("league_population") or {}
+    if (membership.get("complete") is True and membership.get("source")
+            and membership.get("sport") == game["sport"]
+            and str(membership.get("season")) == str(game.get("season"))):
+        try:
+            observed = instant(membership["observed_at"])
+        except (KeyError, TypeError, ValueError):
+            pass
+        else:
+            verified = {str(identifier) for identifier in membership.get("team_ids", ())}
+            if verified and captured and observed <= captured:
+                return teams <= verified, verified
+    # Archive context can establish that both exact IDs played conference
+    # games. The resulting copy makes no division-membership claim.
+    return all(any(row.get("conference_game") is True and _recorded_college_final(row, game["sport"], captured)
+                   for row, _ in team_games[team]) for team in teams), set()
+
+
+def _college_series_record(game, series_team, who):
+    if len(_run(series_team, lambda margin: margin > 0)) >= 4:
+        return None
+    for window, minimum in ((10, 8), (7, 6)):
+        sample = series_team[:window]
+        if len(sample) != window:
+            continue
+        wins = sum(_margin(row, role) > 0 for row, role in sample)
+        if wins >= minimum:
+            side = _side(game, who)
+            return _signal("venue", f"series-recent:{who}",
+                           f"{game[side]['name']} won {wins} of the last {window} recorded meetings "
+                           f"with {game[_other(side)]['name']}.",
+                           [row for row, _ in sample], wins,
+                           source="Archived head-to-head final scores")
+    return None
+
+
+def _college_series_cluster(game, series, history, membership, captured):
+    recent = series[:4]
+    if len(recent) != 4:
+        return None
+    margins = [abs(row["score"]["home"] - row["score"]["away"]) for row in recent]
+    if margins.count(2) >= 3:
+        matches = lambda margin: margin == 2
+        label = "finished exactly two points apart"
+    elif sum(1 <= margin <= 3 for margin in margins) >= 3:
+        matches = lambda margin: 1 <= margin <= 3
+        label = "were decided by three points or fewer"
+    else:
+        return None
+    comparison = {
+        str(row["id"]): abs(row["score"]["home"] - row["score"]["away"])
+        for row in history if str(row.get("season")) == str(game.get("season"))
+        and _recorded_college_final(row, game["sport"], captured)
+        and (not membership or {_identity(row[side]) for side in SIDES} <= membership)
+    }
+    for row in series:
+        comparison.pop(str(row["id"]), None)
+    if len(comparison) < 100:
+        return None
+    baseline = sum(matches(margin) for margin in comparison.values()) / len(comparison)
+    close = sum(matches(margin) for margin in margins)
+    chance = 4 * baseline ** 3 * (1 - baseline) + baseline ** 4 if close == 3 else baseline ** 4
+    if not 0 < baseline < 1 or chance > .025:
+        return None
+    latest = " That includes the three most recent meetings." if close == 3 and all(map(matches, margins[:3])) else ""
+    count = "Three of the last four" if close == 3 else "All four of the latest"
+    return _signal("venue", "series-close", f"{count} recorded meetings between "
+                   f"{game['away']['name']} and {game['home']['name']} {label}.{latest}", recent, close,
+                   baseline=baseline, source="Archived head-to-head and same-season final scores",
+                   detail=f"The same margin pattern occurred in {baseline:.1%} of {len(comparison):,} other "
+                          "recorded games from this sport and season.")
+
+
+def _venue_notes(game, team_games, series, *, history=(), conditions=None, captured=None):
     sport = game["sport"]
     away, home = (_identity(game[side]) for side in SIDES)
+    college_scope, membership = _college_series_scope(game, team_games, conditions, captured)
+    competitive = (list({str(row["id"]): row for row in series
+                         if _recorded_college_final(row, sport, captured)}.values())
+                   if college_scope else [])
+    cluster = _college_series_cluster(game, competitive, history, membership, captured) if college_scope else None
+    if cluster:
+        yield cluster
     for side, who in zip(SIDES, (away, home), strict=True):
         name = game[side]["name"]
         series_team = [(row, _side(row, who)) for row in series]
@@ -119,6 +226,10 @@ def _venue_notes(game, team_games, series):
         if len(won) >= 4:
             yield _signal("venue", f"series-run:{who}", f"{name} won {len(won)} straight recorded meetings.",
                           won, len(won))
+        elif college_scope:
+            eligible = [(row, _side(row, who)) for row in competitive]
+            if note := _college_series_record(game, eligible, who):
+                yield note
         if sport == "NFL" and len(series_team) >= 5 and len(covered := _spread_cover_run(series_team)) >= 5:
             margins = [_margin(row, _side(row, who)) for row in covered]
             wins, losses = sum(margin > 0 for margin in margins), sum(margin < 0 for margin in margins)
@@ -165,7 +276,7 @@ def _venue_notes(game, team_games, series):
         limit = 3 if sport in FOOTBALL else 5
         margins = [_margin(row, _side(row, home)) for row in matchup]
         close = sum(abs(margin) <= limit for margin in margins)
-        if close / len(matchup) >= .75:
+        if not cluster and close / len(matchup) >= .75:
             yield _signal("venue", "series-close", f"{close} of the last {len(matchup)} recorded meetings "
                           f"finished within {limit} points.", matchup, close)
         for side, signed in (("home", margins), ("away", [-margin for margin in margins])):
@@ -581,7 +692,7 @@ def detect(game, history, conditions, captured):
     series.sort(key=newest, reverse=True)
     for rows in team_games.values():
         rows.sort(key=lambda sample: newest(sample[0]), reverse=True)
-    yield from _venue_notes(game, team_games, series)
+    yield from _venue_notes(game, team_games, series, history=history, conditions=conditions, captured=captured)
     if any(_coach(game, side) for side in SIDES):
         yield from _coach_notes(game, sorted(history, key=newest, reverse=True), captured)
     yield from _schedule_notes(game, team_games)

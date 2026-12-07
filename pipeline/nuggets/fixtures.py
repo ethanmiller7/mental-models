@@ -37,7 +37,7 @@ def parse_fixture(game, payload, source, observed):
     header = payload.get("header") or {}
     competition = next(iter(header.get("competitions") or ()), {})
     if (not competition.get("date") or str(competition.get("id")) != str(game["id"])
-            or instant(competition["date"]) != instant(game["start"]) or observed >= instant(game["start"])
+            or instant(competition["date"]) != instant(game["start"]) or not _upcoming(game, observed)
             or (competition.get("status") or {}).get("type", {}).get("state") != "pre"):
         return None
     competitors = {side.get("homeAway"): side for side in competition.get("competitors") or ()}
@@ -83,6 +83,18 @@ def _aliases(team):
     return {_words(name).casefold() for name in names if name}
 
 
+def _upcoming(game, observed):
+    if game.get("status") != "upcoming":
+        return False
+    start = instant(game["start"])
+    return observed < min(start, instant(game["actual_start"]) if game.get("actual_start") else start)
+
+
+def _nba_today(game, observed):
+    return (game.get("sport") == "NBA" and _upcoming(game, observed)
+            and instant(game["start"]).astimezone(EASTERN).date() == observed.astimezone(EASTERN).date())
+
+
 def nba_assignments(html, games, observed):
     # Keep the NBA table separate from the G League assignments on the same page.
     section = re.split(r">\s*G League Referee Assignments\s*<", html, maxsplit=1, flags=re.I)[0]
@@ -95,8 +107,7 @@ def nba_assignments(html, games, observed):
         return {}
     if assignment_date != observed.astimezone(EASTERN).date():
         return {}
-    eligible = [game for game in games if game["sport"] == "NBA" and game["status"] == "upcoming"
-                and observed < instant(game["start"]) and instant(game["start"]).astimezone(EASTERN).date() == assignment_date]
+    eligible = [game for game in games if _nba_today(game, observed)]
     output = {}
     for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", section, re.S | re.I):
         cells = [_words(cell) for cell in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.S | re.I)]
@@ -107,19 +118,21 @@ def nba_assignments(html, games, observed):
         if len(matching) != 1:
             continue
         game = matching[0]
-        officials = [{"name": re.sub(r"\s*\(#\d+\)\s*$", "", cell), "role": role, "source": NBA_OFFICIAL,
+        names = [re.sub(r"\s*\(#\d+\)\s*$", "", cell) for cell in cells[1:4]]
+        if not all(names) or len({name.casefold() for name in names}) != 3:
+            continue
+        officials = [{"name": name, "role": role, "source": NBA_OFFICIAL,
                       "observed_at": stamp(observed), "game_id": str(game["id"]), "scheduled_start": game["start"]}
-                     for cell, role in zip(cells[1:4], ("Crew Chief", "Referee", "Umpire"), strict=True) if cell]
-        if len(officials) == 3:
-            output[f"NBA:{game['id']}"] = {"start": game["start"], "observed_at": stamp(observed),
-                                          "source": NBA_OFFICIAL, "officials": officials}
+                     for name, role in zip(names, ("Crew Chief", "Referee", "Umpire"), strict=True)]
+        output[f"NBA:{game['id']}"] = {"start": game["start"], "observed_at": stamp(observed),
+                                      "source": NBA_OFFICIAL, "officials": officials}
     return output
 
 
 def _league_population(http, sport, season, observed):
     discipline, league = SPORT_PATHS[sport].split("/")
     url = f"{CORE}/{discipline}/leagues/{league}/seasons/{season}/types/2/groups/{COLLEGE_GROUP[sport]}/teams"
-    data = http.get_json(url, params={"limit": 1000}, timeout=4, retry=False)
+    data = http.get_json(url, params={"limit": 1000}, timeout=8, retry=False)
     items = data.get("items") or ()
     stem = f"/sports/{discipline}/leagues/{league}/seasons/{season}/teams/"
     identifiers = []
@@ -136,24 +149,50 @@ def _league_population(http, sport, season, observed):
             "source": url, "observed_at": stamp(observed())}
 
 
+def _fresh(observed, checked):
+    try:
+        return bool(observed and timedelta(0) <= checked - instant(observed) <= RECHECK_AFTER)
+    except (TypeError, ValueError, OverflowError):
+        return False
+
+
+def _cached_nba_crew(saved, game, checked):
+    if saved.get("start") != game["start"]:
+        return None
+    officials = saved.get("officials") or ()
+    if len(officials) != 3:
+        return None
+    observed = officials[0].get("observed_at")
+    if not _fresh(observed, checked) or not _nba_today(game, instant(observed)):
+        return None
+    if (not all(row.get("source") == NBA_OFFICIAL and row.get("observed_at") == observed
+                and row.get("scheduled_start") == game["start"] and row.get("game_id") == str(game["id"])
+                and row.get("name") for row in officials)
+            or {row.get("role") for row in officials} != {"Crew Chief", "Referee", "Umpire"}):
+        return None
+    return {"start": game["start"], "observed_at": observed, "source": NBA_OFFICIAL, "officials": officials}
+
+
 def collect(state, *, http=None, clock=now):
     source = http if http is not None else Http()
     slate = read_json(state / "working" / "slate.json", {})
     path = state / "cache" / "nugget-fixtures.json"
     previous = read_json(path, {})
     checked = clock()
-    games = sorted((game for game in slate.get("games", ()) if game.get("sport") in SPORT_PATHS
-                    and game.get("status") == "upcoming"
-                    and timedelta(0) < instant(game["start"]) - checked <= PREGAME_HORIZON),
-                   key=lambda game: (game["start"], str(game["id"])))
+    upcoming = sorted((game for game in slate.get("games", ()) if game.get("sport") in SPORT_PATHS
+                       and _upcoming(game, checked)), key=lambda game: (game["start"], str(game["id"])))
+    games = [game for game in upcoming if instant(game["start"]) - checked <= PREGAME_HORIZON]
+    nba_games = [game for game in upcoming if _nba_today(game, checked)]
     retained, pending = {}, []
     for game in games:
         key = f"{game['sport']}:{game['id']}"
         saved = previous.get(key) or {}
-        if saved.get("start") == game["start"] and saved.get("observed_at"):
-            if timedelta(0) <= checked - instant(saved["observed_at"]) <= RECHECK_AFTER:
-                retained[key] = saved
-                continue
+        if (saved.get("source") != NBA_OFFICIAL and saved.get("start") == game["start"]
+                and _fresh(saved.get("observed_at"), checked)):
+            retained[key] = {**saved}
+            if any(row.get("source") == NBA_OFFICIAL for row in saved.get("officials") or ()):
+                retained[key].pop("officials")
+            continue
         if len(pending) < MAX_REQUESTS:
             pending.append((key, game))
 
@@ -170,20 +209,26 @@ def collect(state, *, http=None, clock=now):
     if pending:
         with ThreadPoolExecutor(max_workers=8) as pool:
             retained.update((key, facts) for key, facts in pool.map(fetch, pending) if facts)
-    if any(game["sport"] == "NBA" for game in games):
+    if nba_games:
+        crews = {}
+        for game in nba_games:
+            key = f"NBA:{game['id']}"
+            if saved := _cached_nba_crew(previous.get(key) or {}, game, checked):
+                crews[key] = saved
         try:
-            assignments = nba_assignments(source.get_text(NBA_OFFICIAL, timeout=4, retry=False), games, clock())
+            crews.update(nba_assignments(source.get_text(NBA_OFFICIAL, timeout=4, retry=False), nba_games, clock()))
         except (OSError, RuntimeError, ValueError) as exc:
             LOG.info("NBA pregame crew assignments unavailable: %s", exc)
-        else:
-            for key, assignment in assignments.items():
-                retained[key] = {**retained.get(key, {}), **assignment}
+        for key, assignment in crews.items():
+            if key in retained:
+                retained[key]["officials"] = assignment["officials"]
+            else:
+                retained[key] = assignment
     write_json(path, retained)
     populations = set()
-    for game in slate.get("games", ()):
+    for game in upcoming:
         season = game.get("season")
-        if (game.get("sport") in COLLEGE_GROUP and type(season) is int and game.get("status") == "upcoming"
-                and instant(game["start"]) > checked):
+        if game["sport"] in COLLEGE_GROUP and type(season) is int:
             populations.add((game["sport"], season))
 
     def fetch_population(item):
@@ -195,9 +240,20 @@ def collect(state, *, http=None, clock=now):
             return f"{sport}:{season}", None
 
     if populations:
+        population_path = state / "cache" / "nugget-populations.json"
+        prior = read_json(population_path, {})
+        teams, missing = {}, []
+        for sport, season in sorted(populations):
+            key = f"{sport}:{season}"
+            saved = prior.get(key) or {}
+            if (saved.get("sport") == sport and saved.get("season") == season and saved.get("complete") is True
+                    and saved.get("team_ids") and saved.get("source") and _fresh(saved.get("observed_at"), checked)):
+                teams[key] = saved
+            else:
+                missing.append((sport, season))
         with ThreadPoolExecutor(max_workers=3) as pool:
-            teams = {key: evidence for key, evidence in pool.map(fetch_population, sorted(populations)) if evidence}
-        write_json(state / "cache" / "nugget-populations.json", teams)
+            teams.update((key, evidence) for key, evidence in pool.map(fetch_population, missing) if evidence)
+        write_json(population_path, teams)
     return len(retained)
 
 

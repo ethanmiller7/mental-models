@@ -369,7 +369,7 @@ def _official_assignment(game, conditions, captured):
                for report in roster):
         return None
     if game["sport"] == "NFL":
-        referees = [report for report in roster if _name(report.get("role") or report.get("position")) == "referee"
+        referees = [report for report in roster if _name(report.get("role") or report.get("position")) in {"referee", "r"}
                     and report.get("name")]
         if len(referees) == 1:
             referee = referees[0]
@@ -452,12 +452,13 @@ def _officials(game, history, conditions, captured):
                    source=source)
     if note:
         yield note
-    metric, label, minimum = ("penalties", "penalties", 2) if game["sport"] in FOOTBALL else ("personalfouls", "personal fouls", 4)
+    metric, fields, label, minimum = (("penalties", ("penalties",), "penalties", 2) if game["sport"] in FOOTBALL else
+                                      ("personalfouls", ("fouls", "personalfouls"), "personal fouls", 4))
 
     def fouls(rows):
         output = []
         for row in rows:
-            values = [_stat(team_stats(row, side), metric) for side in SIDES]
+            values = [_stat(team_stats(row, side), *fields) for side in SIDES]
             if all(value is not None for value in values):
                 output.append((row, sum(values)))
         return output
@@ -486,11 +487,22 @@ def _add(one, two):
     return None if one is None or two is None else one + two
 
 
+def _basketball_pace(stats, rules):
+    aliases = ("possessions", "poss", "pace")
+    direct = _stat(stats, *aliases)
+    if direct is not None and 38 <= direct <= 140:
+        return direct
+    # Older warehouses may still carry `sc_poss` under `possessions`.
+    # Use the available box-score components when that value is implausible.
+    components = {field: value for field, value in stats.items()
+                  if field not in aliases and (numeric := number(value)) is not None and numeric >= 0}
+    estimated = _team_pace(components, rules)
+    return estimated if estimated is not None and 38 <= estimated <= 140 else None
+
+
 def _basketball_stats(own, other, rules):
-    pace = _team_pace(own, rules)
-    other_pace = _team_pace(other, rules)
-    pace = pace if pace is not None and 38 <= pace <= 140 else None
-    other_pace = other_pace if other_pace is not None and 38 <= other_pace <= 140 else None
+    pace = _basketball_pace(own, rules)
+    other_pace = _basketball_pace(other, rules)
     return {
         "pace": pace,
         "threes": _ratio(_stat(own, "threesattempted", "threepointfieldgoalsattempted"), _stat(own, "fieldgoalsattempted")),
