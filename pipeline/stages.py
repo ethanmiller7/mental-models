@@ -26,7 +26,6 @@ from pipeline.models.props import project_props
 from pipeline.models.ratings import identity
 from pipeline.models.rotation_preview import forecast_rotation_preview
 from pipeline.models.shadow import forecast_shadow
-from pipeline.nuggets.history import build_nuggets
 from pipeline.pregame_backup import GitPregameBackup
 from pipeline.sources.polymarket import Polymarket
 
@@ -115,7 +114,7 @@ def _forecast_view(game, markets, conditions, history, calibration, captured, ra
                              ratings=ratings) if ratings is not None else None
     displayed = {**game, "captured_at": stamp(captured), "injuries": _injuries(conditions, {}),
                  "injury_coverage": conditions.get("injury_coverage"), "weather": conditions.get("weather"),
-                 "nuggets": build_nuggets(game, history, conditions, captured), "projection": None, "visuals": {}}
+                 "projection": None, "visuals": {}}
     props = project_props(game, markets, history if prop_history is None else prop_history,
                          conditions, forecast["simulation"] if forecast else None, as_of=captured)
     lines = {}

@@ -353,10 +353,29 @@ function injuriesTab(game, visible) {
   </section>`;
 }
 
+const NUGGET_CATEGORIES = {
+  venue: "Venue Curse", coach: "Coach Edge", weather: "Weather Shock", compound: "Compound Split",
+  player: "Player Trend", injury: "Injury Ripple", schedule: "Schedule Trap", script: "Game Script",
+  ref: "Ref Crew", style: "Style Clash",
+};
+
 function nuggetsTab(game) {
-  const rows = (game.nuggets ?? []).filter((row) => row.text?.trim());
-  if (!rows.length) return empty("No matchup notes");
-  return `<section class="panel">${rows.map((row) => `<p class="nugget">${safe(row.text)}</p>`).join("")}</section>`;
+  const rows = (Array.isArray(game.nuggets) ? game.nuggets : []).filter((row) => row
+    && Object.hasOwn(NUGGET_CATEGORIES, row.category) && typeof row.text === "string" && row.text.trim()
+    && Number.isInteger(row.n) && row.n > 0 && typeof row.seasons === "string" && row.seasons.trim()
+    && typeof row.source === "string" && row.source.trim());
+  if (!rows.length) return empty("No verified anomalies for this matchup");
+  return `<section aria-label="Broadcast Nuggets"><ul class="broadcast-nuggets" role="list">
+    ${rows.map((row) => {
+      const sample = `${row.n} ${row.n === 1 ? "game" : "games"}`;
+      const evidence = [typeof row.detail === "string" && row.detail.trim(), sample, row.seasons, row.source].filter(Boolean);
+      return `<li class="broadcast-nugget" data-category="${safe(row.category)}">
+        <span class="broadcast-nugget-pill">${safe(NUGGET_CATEGORIES[row.category])}</span>
+        <h2 class="broadcast-nugget-headline">${safe(row.text)}</h2>
+        <p class="broadcast-nugget-evidence">${evidence.map(safe).join(" • ")}</p>
+      </li>`;
+    }).join("")}
+  </ul></section>`;
 }
 
 function inputChecklist(receipt) {

@@ -200,9 +200,45 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
 .range-labels { display: flex; justify-content: space-between; color: var(--dim); font-size: .75rem; }
 .chart-tooltip { min-height: 30px; padding: 7px 0; color: #e3cbff; font-size: .82rem; }
 .injury-head { margin-bottom: 7px; font-size: .84rem; color: var(--muted); }
-.nugget { padding: 12px 0; border-bottom: 1px solid var(--stroke-subtle); line-height: 1.5; }
-.nugget:first-child { padding-top: 0; }
-.nugget:last-child { border-bottom: 0; padding-bottom: 0; }
+.broadcast-nuggets { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; list-style: none; margin: 0; padding: 0; }
+.broadcast-nugget {
+  --nugget-color: var(--purple-bright);
+  --nugget-tint: #241a33;
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 11px;
+  min-width: 0;
+  padding: 17px 19px;
+  border: 1px solid var(--stroke);
+  border-inline-start: 3px solid var(--nugget-color);
+  border-radius: 11px;
+  background: var(--surface);
+  overflow-wrap: anywhere;
+}
+.broadcast-nugget[data-category="venue"] { --nugget-color: #d9b5ff; --nugget-tint: #291b3e; }
+.broadcast-nugget[data-category="coach"] { --nugget-color: #b0c7ff; --nugget-tint: #1e2a45; }
+.broadcast-nugget[data-category="weather"] { --nugget-color: #89defa; --nugget-tint: #1a313b; }
+.broadcast-nugget[data-category="compound"] { --nugget-color: #ffc898; --nugget-tint: #3a281a; }
+.broadcast-nugget[data-category="player"] { --nugget-color: #a3edc3; --nugget-tint: #1c352b; }
+.broadcast-nugget[data-category="injury"] { --nugget-color: #ffadb9; --nugget-tint: #3b222c; }
+.broadcast-nugget[data-category="schedule"] { --nugget-color: #ffe0a0; --nugget-tint: #3b301c; }
+.broadcast-nugget[data-category="script"] { --nugget-color: #f0b4e1; --nugget-tint: #371f35; }
+.broadcast-nugget[data-category="ref"] { --nugget-color: #cbd3e5; --nugget-tint: #252b3a; }
+.broadcast-nugget[data-category="style"] { --nugget-color: #d0ed9a; --nugget-tint: #293420; }
+.broadcast-nugget-pill {
+  padding: 4px 8px;
+  border-radius: 999px;
+  background: var(--nugget-tint);
+  color: var(--nugget-color);
+  font-size: .68rem;
+  font-weight: 760;
+  letter-spacing: .055em;
+  line-height: 1.25;
+  text-transform: uppercase;
+}
+.broadcast-nugget-headline { font-size: clamp(1rem, 1.65vw, 1.15rem); font-weight: 760; letter-spacing: -.012em; line-height: 1.4; }
+.broadcast-nugget-evidence { color: var(--muted); font-size: .78rem; line-height: 1.45; font-variant-numeric: tabular-nums; }
 .footer { display: flex; justify-content: space-between; gap: 12px; padding: 18px 0 24px; border-top: 1px solid var(--stroke-subtle); color: var(--dim); font-size: .75rem; }
 .footer a:hover { color: var(--purple-bright); }
 @media (min-width: 1260px) {
@@ -219,6 +255,8 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
   .chart-grid { grid-template-columns: 1fr; }
 }
 @media (max-width: 620px) {
+  .broadcast-nuggets { grid-template-columns: minmax(0, 1fr); gap: 9px; }
+  .broadcast-nugget { padding: 14px; }
   .shell { width: calc(100% - 28px); }
   .header-inner { min-height: 62px; }
   .brand { gap: 6px; }

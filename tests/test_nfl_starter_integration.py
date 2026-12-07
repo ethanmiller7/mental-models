@@ -129,7 +129,7 @@ class NFLStarterIntegrationTests(unittest.TestCase):
         active = {"nfl_actives": [{"name": "Example Starter"}]}
         paper = {"version": ACTIVE_VERSION, "captured_at": stamp(self.current), "markets": {}}
         with patch.multiple("pipeline.stages", forecast_game=Mock(return_value=simulated),
-                            project_props=Mock(return_value={}), build_nuggets=Mock(return_value=[]),
+                            project_props=Mock(return_value={}),
                             forecast_shadow=Mock(return_value=None), forecast_prop_shadow=Mock(return_value=None),
                             forecast_nfl_active_shadow=Mock(return_value=paper)):
             from pipeline import stages

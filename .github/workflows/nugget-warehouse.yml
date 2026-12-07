@@ -1,0 +1,85 @@
+name: Mental Models Nugget Warehouse
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/nugget-warehouse.yml
+      - pipeline/nuggets/warehouse*.py
+      - pipeline/nuggets/archive_sources.py
+  schedule:
+    - cron: '23 10 * * 1'
+  workflow_dispatch:
+    inputs:
+      seasons:
+        description: Seasons per sport to retain
+        type: choice
+        options: ['10', '15', '20', '25']
+        default: '10'
+
+concurrency:
+  group: mental-models-nugget-warehouse
+  cancel-in-progress: false
+
+permissions: {}
+
+env:
+  TZ: America/Chicago
+
+jobs:
+  warehouse:
+    if: >-
+      github.event.repository.private == false &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: '3.12'
+      - name: Restore the previous SQLite warehouse
+        id: previous
+        continue-on-error: true
+        timeout-minutes: 3
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/nugget-warehouse/nuggets.sqlite
+          key: mm-broadcast-warehouse-v1-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            mm-broadcast-warehouse-v1-
+      - name: Refresh the warehouse from free data archives
+        env:
+          HISTORY_SEASONS: ${{ inputs.seasons || '10' }}
+          CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+        run: |
+          snapshot="$RUNNER_TEMP/nugget-warehouse"
+          mkdir -p "$snapshot"
+          timeout 32m python -m pipeline.nuggets.warehouse \
+            --output "$snapshot/nuggets.sqlite" --as-of "$(date +%F)" --seasons "$HISTORY_SEASONS"
+          python - "$snapshot/nuggets.sqlite" <<'PY'
+          import sqlite3
+          import sys
+          from pathlib import Path
+
+          archive = Path(sys.argv[1]).resolve()
+          if not archive.is_file() or not archive.stat().st_size:
+              raise RuntimeError("No SQLite warehouse was written")
+          with sqlite3.connect(archive.as_uri() + "?mode=ro", uri=True) as db:
+              if db.execute("PRAGMA quick_check").fetchall() != [("ok",)]:
+                  raise RuntimeError("The refreshed SQLite warehouse did not pass its integrity check")
+              counts = db.execute("SELECT sport, count(*) FROM games WHERE status='final' GROUP BY sport").fetchall()
+              if not counts:
+                  raise RuntimeError("The warehouse contains no verified final games")
+              print("Warehouse finals:", ", ".join(f"{sport} {count:,}" for sport, count in counts))
+          PY
+      - name: Save the verified SQLite warehouse
+        if: steps.previous.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/nugget-warehouse/nuggets.sqlite
+          key: mm-broadcast-warehouse-v1-${{ github.run_id }}-${{ github.run_attempt }}

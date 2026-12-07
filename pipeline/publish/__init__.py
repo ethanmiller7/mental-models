@@ -24,6 +24,7 @@ from pipeline.models.postgame_rarity import postgame_rarity
 from pipeline.models.prop_ensemble import prop_ensemble_scorecard
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
+from pipeline.nuggets.miner import SlateMiner
 from pipeline.publish.prop_records import game_line_and_signal_records, prop_records
 from pipeline.stats import stats_path, valid_stats
 
@@ -31,7 +32,7 @@ SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
 SCHEMA = 1
 GAME_FIELDS = (
     "id", "sport", "start", "actual_start", "status", "projection", "visuals", "weather",
-    "injuries", "injury_coverage", "nuggets", "captured_at", "observed_at", "freeze", "pregame_inputs",
+    "injuries", "injury_coverage", "captured_at", "observed_at", "freeze", "pregame_inputs",
 )
 TEAM_FIELDS = ("id", "name", "abbr", "abbreviation", "logo", "logo_url")
 MARKET_FIELDS = (
@@ -353,6 +354,7 @@ def _feed_files(state):
     journal = Journal(state)
     slate = read_json(state / "working" / "slate.json", {})
     slate_games = slate.get("games", [])
+    miner = SlateMiner(state, slate.get("generated_at"), journal.scan("verified_finals") if slate_games else ())
     frozen_records = list(journal.scan("frozen"))
     saved = {_key(frozen): frozen for frozen in frozen_records}
     oldest_slate_day = min((day(game["start"]) for game in slate_games), default=slate.get("date"))
@@ -370,6 +372,7 @@ def _feed_files(state):
         if game.get("actual_start"):
             actual_starts[(*key, game["start"])] = game["actual_start"]
         published, details = _game(game, frozen)
+        published["nuggets"] = miner(game)
         game_observations = observations_by_game.get((*key, game["start"]), ())
         if news := news_movement(game, frozen, game_observations):
             details["news_movement"] = news
