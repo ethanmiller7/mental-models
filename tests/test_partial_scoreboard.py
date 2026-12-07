@@ -102,6 +102,34 @@ class PartialScoreboardTests(unittest.TestCase):
             complete = self.refresh(temporary, source)
             self.assertEqual({game['id'] for game in complete['games']}, {'principal', 'late'})
 
+    def test_backfills_older_basketball_teams_by_event_and_team_id(self):
+        prior = CLOCK - timedelta(days=1)
+        finished = event("archived", prior)
+        competition = finished["competitions"][0]
+        competition["status"] = {"type": {"state": "post", "completed": True}}
+        first, second = competition["competitors"]
+        first.update(homeAway="home", records=[{"type": "total", "summary": "8-2"}], curatedRank={"current": 18})
+        second.update(homeAway="away", records=[{"type": "total", "summary": "4-6"}])
+
+        class CollegeScoreboard:
+            def get_json(self, url, params):
+                basketball = "college-basketball/scoreboard" in url
+                return {"events": [finished] if basketball and params["dates"] == prior.strftime("%Y%m%d") else []}
+
+        with TemporaryDirectory() as temporary:
+            state = Path(temporary)
+            games = [{"sport": sport, "id": "archived", "status": "final", "start": stamp(prior),
+                      "away": {"id": "a", "name": "Away"}, "home": {"id": "h", "name": "Home"},
+                      "projection": {"home_win": .6}} for sport in ("CBB", "WCBB")]
+            write_json(state / "working" / "slate.json", {"games": games})
+
+            refreshed = self.refresh(temporary, CollegeScoreboard())
+
+            for game in refreshed["games"]:
+                self.assertEqual(game["away"], {"id": "a", "name": "Away", "record": "8-2", "rank": 18})
+                self.assertEqual(game["home"], {"id": "h", "name": "Home", "record": "4-6", "rank": None})
+                self.assertEqual(game["projection"], {"home_win": .6})
+
     def test_next_eastern_date_failure_keeps_central_late_fixture(self):
         source = Scoreboards()
         with TemporaryDirectory() as temporary:

@@ -27,7 +27,7 @@ The slate shows games for the current Central Time date. Results includes the fr
 ## Data and forecasts
 
 - The site displays projected scores and winner probabilities alongside Polymarket US main lines.
-- Matchup cards display overall team records and college Top 25 ranks when available from the ESPN scoreboard.
+- Matchup cards display overall team records when ESPN supplies them. Upcoming men's and women's college basketball matchups use the AP Top 25, with the matchup scoreboard rank when the poll feed is unavailable. Recent completed matchups use the team details saved for that game.
 - The projected total is the mean combined score across simulations. The Over and Under probabilities come from each simulated score compared with the Polymarket line.
 - Interactive Visuals shows how simulated final scores settle the main lines, adds a marker for a verified final score, and charts the pregame model and Polymarket observations collected since the chart was introduced.
 - Expand a player prop to see the model stat forecast and the player's recent verified results against the same line. The Results calibration chart compares forecast rates with outcomes by market on matched pregame records.

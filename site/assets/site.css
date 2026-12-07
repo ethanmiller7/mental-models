@@ -91,6 +91,7 @@ h3 { font-size: 1rem; font-weight: 690; }
 .team-role { display: block; font-size: .69rem; color: var(--dim); margin-top: 2px; }
 .team-rank { color: var(--purple-bright); font-size: .84em; font-weight: 750; white-space: nowrap; }
 .team-record { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.team-record-status { display: block; }
 .team-logo, .team-fallback { display: inline-grid; flex: none; width: 30px; height: 30px; object-fit: contain; place-items: center; }
 .team-fallback { background: #221c2c; color: #e5cbff; border: 1px solid #392d48; border-radius: 7px; font-size: .61rem; font-weight: 800; }
 .game-number { text-align: center; font-size: .86rem; font-weight: 650; }
@@ -247,6 +248,14 @@ th { color: var(--dim); font-weight: 650; white-space: nowrap; }
   .kpi strong { font-size: 1rem; }
   .kpi span { font-size: .68rem; }
   .line-tracks { grid-template-columns: 1fr; gap: 8px; }
+}
+@media (max-width: 360px) {
+  .college-basketball-grid { grid-template-columns: minmax(0, 1fr) 112px 40px; column-gap: 4px; padding-inline: 10px; }
+  .college-basketball-grid .team { gap: 4px; }
+  .college-basketball-grid .team-name { font-size: .84rem; }
+  .college-basketball-grid .team-logo, .college-basketball-grid .team-fallback { width: 22px; height: 22px; }
+  .college-basketball-matchup { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .college-basketball-matchup .detail-time { grid-column: 1 / -1; grid-row: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { scroll-behavior: auto !important; transition: none !important; }

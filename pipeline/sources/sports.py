@@ -289,6 +289,42 @@ class Schedule(list):
         self.complete = complete
 
 
+def _ap_top_25(payload):
+    polls = payload.get("rankings") if isinstance(payload, dict) else None
+    if not isinstance(polls, list):
+        return None
+    poll = next((row for row in polls if isinstance(row, dict) and row.get("type") == "ap"), None)
+    if poll is None:
+        return None
+    season = poll.get("season")
+    season = number(season.get("year")) if isinstance(season, dict) else None
+    published = poll.get("lastUpdated") or poll.get("date")
+    if type(season) is not int or not isinstance(published, str):
+        return None
+    published_at = datetime.fromisoformat(published)
+    entries = poll.get("ranks")
+    if published_at.tzinfo is None or not isinstance(entries, list) or len(entries) < 25:
+        return None
+
+    ranks = {}
+    for entry in entries:
+        if not isinstance(entry, dict) or not isinstance(entry.get("team"), dict):
+            return None
+        team_id = str(entry["team"].get("id") or "")
+        rank = number(entry.get("current"))
+        if not team_id.isascii() or not team_id.isdigit() or team_id in ranks or type(rank) is not int or not 1 <= rank <= 25:
+            return None
+        ranks[team_id] = rank
+
+    # AP ties share a place and the next rank skips over the extra teams.
+    previous = 0
+    for position, rank in enumerate(sorted(ranks.values()), start=1):
+        if rank != previous and rank != position:
+            return None
+        previous = rank
+    return season, published_at, ranks
+
+
 class SportsSources:
     def __init__(self, client, cache_dir, config):
         self.client = client
@@ -343,8 +379,28 @@ class SportsSources:
                     continue
                 if game and datetime.fromisoformat(game["start"]).astimezone(CENTRAL).date() == date:
                     games.setdefault(game["id"], game)
+        if sport in {"CBB", "WCBB"}:
+            upcoming = [game for game in games.values() if game["status"] == "upcoming" and game["season"] is not None]
+            if upcoming:
+                self._apply_basketball_ranks(sport, upcoming)
         ordered_games = sorted(games.values(), key=lambda game: (game["start"], game["id"]))
         return Schedule(ordered_games, complete=len(dates) == len(keys))
+
+    def _apply_basketball_ranks(self, sport, upcoming):
+        try:
+            payload = self.client.get_json(f"{ESPN}/{SPORT_PATHS[sport]}/rankings", timeout=5, retry=False)
+            poll = _ap_top_25(payload)
+        except (RuntimeError, OSError, ValueError) as exc:
+            LOG.warning("%s AP rankings unavailable: %s", sport, exc)
+            return
+        if poll is None:
+            return
+        season, published_at, ranks = poll
+        for game in upcoming:
+            if game["season"] == season and published_at <= datetime.fromisoformat(game["start"]):
+                for side in ("away", "home"):
+                    team = game[side]
+                    team["rank"] = ranks.get(team["id"])
 
     def history(self, sport, before: date):
         return self.history_provider.history(sport.upper(), before)

@@ -12,6 +12,8 @@ from urllib.request import Request, urlopen
 from zoneinfo import ZoneInfo
 
 SPORTS = ("NFL", "NBA", "CFB", "CBB", "WCBB")
+COLLEGE_BASKETBALL = {"CBB", "WCBB"}
+MATCHUP_TEAM_FIELDS = ("record", "rank")
 CT = ZoneInfo("America/Chicago")
 UTC = timezone.utc
 

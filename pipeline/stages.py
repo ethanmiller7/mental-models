@@ -8,7 +8,7 @@ import logging
 import os
 from time import sleep
 
-from pipeline.common import SPORTS, Http, day, instant, now, read_json, stamp, write_json
+from pipeline.common import COLLEGE_BASKETBALL, MATCHUP_TEAM_FIELDS, SPORTS, Http, day, instant, now, read_json, stamp, write_json
 from pipeline.ledger.journal import FREEZE_LEAD, MAX_CANDIDATE_AGE, Journal, game_key, ledger_rows
 from pipeline.ledger.metrics import fit_parameters, tier
 from pipeline.ledger.observations import book_observation, event_observation, news_observation, observation_window, pregame_start
@@ -191,6 +191,31 @@ class Pipeline:
         return _parallel({sport: sport for sport in sports}, lambda sport: _source(
             f"{sport} schedule", self.sports.schedule, sport, date))
 
+    def _backfill_basketball_matchup_teams(self, games, date):
+        missing = defaultdict(dict)
+        oldest = date - timedelta(days=3)
+        for key, game in games.items():
+            if game["sport"] not in COLLEGE_BASKETBALL:
+                continue
+            game_day = day(game["start"])
+            if oldest <= game_day < date and any(
+                field not in game[side] for side in ("away", "home") for field in MATCHUP_TEAM_FIELDS
+            ):
+                missing[game["sport"], game_day][key] = game
+
+        schedules = _parallel({key: key for key in missing}, lambda key: _source(
+            f"{key[0]} matchup records for {key[1]}", self.sports.schedule, *key), workers=4)
+        for schedule_key, schedule in schedules.items():
+            for scoreboard_game in schedule or ():
+                game = missing[schedule_key].get(game_key(scoreboard_game))
+                if not game:
+                    continue
+                teams = {str(scoreboard_game[side]["id"]): scoreboard_game[side] for side in ("away", "home")}
+                for side in ("away", "home"):
+                    team = game[side]
+                    verified = teams.get(str(team["id"]), {})
+                    game[side] = {**{field: verified[field] for field in MATCHUP_TEAM_FIELDS if field in verified}, **team}
+
     def _history(self, sport, date, tracked):
         team_games = _source(f"{sport} game history", self.sports.history, sport, date)
         players = (_source(f"{sport} player history", self.sports.player_history, sport, date)
@@ -366,6 +391,8 @@ class Pipeline:
                         unconfirmed.add(key)
             for key, game in incoming.items():
                 games[key] = _working_game(games.get(key, {}), game)
+        if not active_only:
+            self._backfill_basketball_matchup_teams(games, date)
 
         entries, forecast_sports = {}, set()
         for key, game in games.items():

@@ -8,7 +8,7 @@ from datetime import date
 from hashlib import sha256
 from pathlib import Path
 
-from pipeline.common import SPORTS, day, digest, instant, json_bytes, read_json, write_json
+from pipeline.common import COLLEGE_BASKETBALL, MATCHUP_TEAM_FIELDS, SPORTS, day, digest, instant, json_bytes, read_json, write_json
 from pipeline.ledger.disagreements import disagreement_entries, disagreement_scorecard
 from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
 from pipeline.ledger.metrics import GRADE_KEYS, health, model_winner_side, summary
@@ -32,7 +32,6 @@ GAME_FIELDS = (
     "injuries", "injury_coverage", "nuggets", "captured_at", "observed_at", "freeze",
 )
 TEAM_FIELDS = ("id", "name", "abbr", "abbreviation", "logo", "logo_url")
-MATCHUP_TEAM_FIELDS = ("record", "rank")
 MARKET_FIELDS = (
     "id", "slug", "url", "label", "family", "category", "player", "player_name", "main",
     "line", "home_line", "threshold", "rules", "settlement_rules", "description", "prop_status",
@@ -54,12 +53,17 @@ def _team(team):
     return _fields(team, TEAM_FIELDS) if isinstance(team, dict) else team
 
 
-def _matchup_team(team, scheduled_team=None):
+def _matchup_team(team, scheduled_team=None, *, prefer_schedule=False):
     if not isinstance(team, dict):
         return team
-    # Older frozen receipts can pick up display metadata while the game is still upcoming.
-    if isinstance(scheduled_team, dict) and team.get("id") == scheduled_team.get("id"):
-        team = {**_fields(scheduled_team, MATCHUP_TEAM_FIELDS), **team}
+    if isinstance(scheduled_team, dict) and str(team.get("id")) == str(scheduled_team.get("id")):
+        if prefer_schedule:
+            updated = _fields(scheduled_team, ("record",))
+            if "rank" in scheduled_team:
+                updated["rank"] = scheduled_team["rank"]
+            team = {**team, **updated}
+        else:
+            team = {**_fields(scheduled_team, MATCHUP_TEAM_FIELDS), **team}
     return _fields(team, (*TEAM_FIELDS, *MATCHUP_TEAM_FIELDS))
 
 
@@ -114,7 +118,13 @@ def _game(game, frozen):
     markets = [market for market in prepared.get("markets", []) if market.get("main") is not False]
     selections = (prepared.get("after_cost") or {}).get("entries", {})
     pregame = prepared.get("status") == "upcoming"
-    teams = {side: _matchup_team(prepared[side], game[side] if pregame else None) for side in ("away", "home")}
+    if prepared["sport"] in COLLEGE_BASKETBALL:
+        schedule = {str(team["id"]): team for team in (game["away"], game["home"]) if isinstance(team, dict)}
+        teams = {side: _matchup_team(team, schedule.get(str(team["id"])) if isinstance(team, dict) else None,
+                                    prefer_schedule=pregame)
+                 for side, team in (("away", prepared["away"]), ("home", prepared["home"]))}
+    else:
+        teams = {side: _matchup_team(prepared[side], game[side] if pregame else None) for side in ("away", "home")}
     published = dict(_fields(prepared, GAME_FIELDS), **teams,
                      markets=[_market(market, captured, cutoff, depth, selections, sport=prepared["sport"], pregame=pregame)
                               for market in markets])
