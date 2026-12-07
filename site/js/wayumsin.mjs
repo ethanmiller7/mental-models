@@ -1,4 +1,5 @@
 const MAX_QUESTION_LENGTH = 600;
+const AI_START_TIMEOUT = 10_000;
 
 const brain = `<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65"
   stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
@@ -142,6 +143,10 @@ export function mountWayumsin({getContext, answer, createAI}) {
       const result = await answer(question, context, {previous: prior});
       previous = {...result, question};
       let response = null;
+      if (!result.matched && ai && !ai.enabled) {
+        status.textContent = "Checking browser AI…";
+        await availability;
+      }
       if (!result.matched && ai?.enabled) {
         status.textContent = "Asking your browser AI…";
         try {
@@ -175,32 +180,41 @@ export function mountWayumsin({getContext, answer, createAI}) {
   function checkAI() {
     if (!ai || availability) return;
     availability = Promise.resolve().then(() => ai.availability()).then((state) => {
-      if (["available", "downloadable", "downloading"].includes(state)) {
+      if (state === "available") return startAI(true);
+      if (state === "downloadable" || state === "downloading") {
         enableAI.hidden = false;
-        if (state !== "available") aiNote.textContent = "Browser AI may require a one-time model download.";
+        aiNote.textContent = "Enable browser AI to set up the model on this device.";
       } else {
         aiNote.textContent = "Browser AI is unavailable here. Site answers are ready to use.";
       }
-    }).catch(() => {});
+    }).catch(() => { aiNote.textContent = "Browser AI is unavailable here. Site answers are ready to use."; });
   }
 
-  enableAI.addEventListener("click", async () => {
+  async function startAI(automatic) {
     enableAI.disabled = true;
     aiNote.textContent = "Preparing browser AI…";
+    const controller = automatic ? new AbortController() : null;
+    const timer = controller && setTimeout(() => controller.abort(), AI_START_TIMEOUT);
     try {
       await ai.enable((progress) => {
         if (typeof progress === "number" && Number.isFinite(progress)) {
           aiNote.textContent = `Downloading browser AI… ${Math.round(Math.min(1, Math.max(0, progress)) * 100)}%`;
         }
-      });
+      }, {signal: controller?.signal});
       if (!ai.enabled) throw new Error("Browser AI unavailable");
       aiNote.textContent = "Browser AI enabled. It runs on this device.";
       enableAI.hidden = true;
     } catch {
       aiNote.textContent = "Browser AI could not start. Site answers are still available.";
+      enableAI.textContent = "Retry browser AI";
+      enableAI.hidden = false;
       enableAI.disabled = false;
+    } finally {
+      clearTimeout(timer);
     }
-  });
+  }
+
+  enableAI.addEventListener("click", () => { void startAI(false); });
 
   function open({question} = {}) {
     if (!dialog.open) {

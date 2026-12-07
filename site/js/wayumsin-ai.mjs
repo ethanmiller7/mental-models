@@ -41,13 +41,13 @@ export function createBrowserAssistant(engine = globalThis.LanguageModel) {
     }
   }
 
-  function enable(onProgress = () => {}) {
+  function enable(onProgress = () => {}, {signal} = {}) {
     if (session) return Promise.resolve();
     if (enabling) return enabling;
     if (!engine?.create) return Promise.reject(new Error("Browser AI unavailable"));
-    // A first-time model download requires a gesture. Begin creation in the button handler.
     enabling = engine.create({
       ...LANGUAGE_OPTIONS,
+      signal,
       initialPrompts: [{role: "system", content: SPORTS_ASSISTANT}],
       monitor(monitor) {
         monitor.addEventListener("downloadprogress", ({loaded}) => onProgress(loaded));
