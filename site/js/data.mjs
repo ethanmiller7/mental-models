@@ -181,18 +181,25 @@ export function dateStamp(value) {
   return new Intl.DateTimeFormat("en-US", {timeZone: CENTRAL, month: "short", day: "numeric", year: "numeric"}).format(date);
 }
 
-export function rowsForPendingGames(games, now, seenGames) {
+export function rowsForPendingGames(games, now, seenGames, versions) {
+  if (!versions?.game_lines || !versions?.player_props) return [];
   const pending = [];
   for (const game of games) {
     if (!hasStarted(game, now) || seenGames.has(String(game.id))) continue;
+    const gameMatches = game.model_version === versions.game_lines;
+    const markets = (game.markets ?? []).filter((market) => marketCategory(market) === "Player Props"
+      ? market.model_version === versions.player_props : gameMatches && market.model_version === versions.game_lines);
+    if (!gameMatches && !markets.length) continue;
     const base = {game_id: game.id, sport: game.sport, date: dateKey(game.start), start: game.start, away: game.away, home: game.home, grade: "PENDING"};
     const frozen = freezeView(game, now);
-    if (!frozen.eligible || !game.markets?.length) {
+    if (!frozen.eligible) continue;
+    if (!markets.length) {
       pending.push({...base, id: `pending-${game.id}`, market: "Game", contract: frozen.label || "Awaiting official grade"});
       continue;
     }
-    for (const market of game.markets) {
+    for (const market of markets) {
       for (const side of market.sides ?? []) {
+        if (!finite(side.model)) continue;
         pending.push({...base, id: `${game.id}-${market.id}-${side.id ?? side.key}`, market_id: market.id,
           category: marketCategory(market), family: market.family, market: market.label ?? market.family, contract: side.label,
           player: market.player ?? market.player_name, model: side.model, face: side.face, edge: side.edge, tier: side.tier});

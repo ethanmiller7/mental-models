@@ -10,6 +10,7 @@ from pipeline.ledger.observations import book_observation, news_observation
 from pipeline.ledger.paper import qualify_after_cost
 from pipeline.ledger.prop_calibration import PROP_VERSIONS
 from pipeline.publish import publish
+from results_fixtures import official_game
 
 
 class ResultsRecordTests(unittest.TestCase):
@@ -28,10 +29,12 @@ class ResultsRecordTests(unittest.TestCase):
         self.site = Path(directory.name) / "site"
         self.journal = Journal(self.state)
 
-    def freeze_game(self, id_, home_win, actual, *, markets=(), verified=True, sport="NBA"):
+    def freeze_game(self, id_, home_win, actual, *, markets=(), verified=True, sport="NBA", official=True):
         game = {"id": id_, "sport": sport, "status": "upcoming", "start": stamp(self.start),
                 "away": {"id": "away", "name": "Away"}, "home": {"id": "home", "name": "Home"},
                 "projection": {"home_win": home_win, "away_win": 1 - home_win}, "markets": list(markets)}
+        if official:
+            game = official_game(game)
         self.journal.save_candidate(game, game, self.start - timedelta(minutes=18))
         self.journal.freeze(game, self.start)
         self.journal.record("grades", game, {"verified_final": verified, "actual": actual})
@@ -82,7 +85,7 @@ class ResultsRecordTests(unittest.TestCase):
                             "margin": [{"value": -5, "probability": .25}, {"value": 1, "probability": .75}]},
                 "markets": [{**self.prop, "prop_projection": {"expected": 21.5, "history": history}}, self.moneyline]}
         self.journal.save_quote(game, game["markets"], self.start - timedelta(minutes=20))
-        self.journal.save_candidate(game, game, self.start - timedelta(minutes=20))
+        self.journal.save_candidate(game, official_game(game), self.start - timedelta(minutes=20))
         self.journal.freeze(game, self.start - timedelta(minutes=15))
         self.journal.save_quote(game, game["markets"], self.start - timedelta(minutes=5))
         actual = {"home": 111, "away": 108}
@@ -111,7 +114,8 @@ class ResultsRecordTests(unittest.TestCase):
         self.assertEqual(frozen_file.read_bytes(), frozen_bytes)
 
     def test_pregame_view_holds_legacy_props_without_rewriting_frozen_records(self):
-        game = self.freeze_game("active", .60, {"home": 105, "away": 101}, markets=(self.prop, self.moneyline))
+        game = self.freeze_game("active", .60, {"home": 105, "away": 101}, markets=(self.prop, self.moneyline),
+                                official=False)
         frozen_file = self.journal.path("frozen", game)
         before = frozen_file.read_bytes()
         write_json(self.state / "working" / "slate.json", {"games": [game]})
@@ -125,8 +129,8 @@ class ResultsRecordTests(unittest.TestCase):
         self.assertTrue(all("edge" not in side and "model" not in side for side in prop["sides"]))
         self.assertEqual(line["sides"], self.moneyline["sides"])
         index = read_json(self.site / "data/results.json")
-        archive = read_json(self.site / index["archives"]["NBA"][0]["path"])
-        self.assertEqual(archive["games"][0]["rows"][0]["edge"], .08)
+        self.assertEqual(index["archives"]["NBA"], [])
+        self.assertEqual(self.journal.at("frozen", game)["game"]["markets"][0]["sides"][0]["edge"], .08)
         self.assertEqual(frozen_file.read_bytes(), before)
 
     def test_slate_shows_records_for_an_already_frozen_upcoming_game(self):
@@ -194,7 +198,7 @@ class ResultsRecordTests(unittest.TestCase):
             market("invalid", "calibration_pending", current, (1.01, True)),
             market("calibrated", "calibrated", current, (.70, .30)),
             market("legacy", None, current, (.37, .63)),
-        ))
+        ), official=False)
         frozen_path = self.journal.path("frozen", game)
         before = frozen_path.read_bytes()
         write_json(self.state / "working" / "slate.json", {"games": [game]})
@@ -211,8 +215,7 @@ class ResultsRecordTests(unittest.TestCase):
             self.assertTrue(all("research_probability" not in side for side in sides[id_]))
         self.assertEqual(sides["calibrated"][0]["model"], .60)
         index = read_json(self.site / "data/results.json")
-        archive = read_json(self.site / index["archives"]["NBA"][0]["path"])
-        self.assertTrue(all("research_probability" not in row for row in archive["games"][0]["rows"]))
+        self.assertEqual(index["archives"]["NBA"], [])
         self.assertEqual(frozen_path.read_bytes(), before)
 
     def test_before_the_news_publishes_real_comparisons_on_college_game_lines(self):
@@ -380,7 +383,7 @@ class ResultsRecordTests(unittest.TestCase):
                 "captured_at": stamp(captured), "away": {"id": "away"}, "home": {"id": "home"},
                 "markets": [market], "projection": {"home_win": .62, "away_win": .38},
                 "after_cost": qualify_after_cost([market], captured, cutoff)}
-        self.journal.save_candidate(game, game, captured)
+        self.journal.save_candidate(game, official_game(game), captured)
         self.journal.freeze(game, cutoff)
         before_start = self.start - timedelta(minutes=5)
         closing = book_observation(game, market, {
@@ -409,6 +412,41 @@ class ResultsRecordTests(unittest.TestCase):
         home, away = published["markets"][0]["sides"]
         self.assertEqual((home["execution"]["break_even"], home["execution"]["paper_selected"]), (.55, True))
         self.assertFalse(away["execution"]["paper_selected"])
+
+    def test_public_reset_uses_versions_within_the_same_slate_and_receipt(self):
+        legacy = self.freeze_game("legacy-game", .62, {"home": 90, "away": 100},
+                                  markets=(self.moneyline, self.prop), official=False)
+        mixed = official_game({
+            **legacy, "id": "official-game", "markets": [self.moneyline, self.prop],
+        })
+        mixed["markets"].append({**self.prop, "id": "legacy-market"})
+        self.journal.save_candidate(mixed, mixed, self.start - timedelta(minutes=18))
+        self.journal.freeze(mixed, self.start)
+        self.journal.record("grades", mixed, {"verified_final": True, "actual": {"home": 100, "away": 90}})
+        self.journal.record_market_grade(mixed, {"market_id": "points", "sides": {
+            "yes": {"grade": "WIN", "payout": 1}, "no": {"grade": "LOSS", "payout": 0},
+        }})
+        self.journal.record_market_grade(mixed, {"market_id": "legacy-market", "sides": {
+            "yes": {"grade": "LOSS", "payout": 0}, "no": {"grade": "WIN", "payout": 1},
+        }})
+        legacy_receipt = self.journal.path("frozen", legacy)
+        mixed_receipt = self.journal.path("frozen", mixed)
+        original = [path.read_bytes() for path in (legacy_receipt, mixed_receipt)]
+        previous_public_file = self.site / "data/results/nba/2026-W48.json"
+        write_json(previous_public_file, {"games": [{"id": "legacy-game"}]})
+
+        publish(self.state, self.site)
+
+        index = read_json(self.site / "data/results.json")
+        self.assertEqual(index["winner_records"]["NBA"], {"wins": 1, "losses": 0, "pushes": 0})
+        records = index["prop_records"]["NBA"]["total"]
+        self.assertEqual((records["wins"], records["losses"]), (1, 0))
+        archive, = index["archives"]["NBA"]
+        self.assertFalse(previous_public_file.exists())
+        match, = read_json(self.site / archive["path"])["games"]
+        self.assertEqual(match["id"], "official-game")
+        self.assertEqual({row["market_id"] for row in match["rows"]}, {"points", "winner"})
+        self.assertEqual([path.read_bytes() for path in (legacy_receipt, mixed_receipt)], original)
 
     def test_qualification_uses_highest_distinct_positive_edge_on_main_market(self):
         home = {"key": "home", "model": .60, "face": .54, "edge": .06, "tier": "STRONG PLAY"}

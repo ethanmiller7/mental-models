@@ -527,7 +527,7 @@ function shadowExperiments(rows, sport) {
 
 function quoteObservations(data) {
   return `<details class="panel health-drawer" data-results-drawer="observations"><summary>Pregame data coverage</summary>
-    ${data?.games ? `<p class="inline-note result-record-note">${counted(data.games)} games logged · ${counted(data.with_market)} with matched markets · ${counted(data.freeze_missed)} missed freezes.</p>
+    ${data?.games ? `<p class="inline-note result-record-note">${counted(data.games)} games with official forecasts · ${counted(data.with_market)} with matched markets.</p>
       <div class="scroll-table"><table><thead><tr><th scope="col">Before game</th><th scope="col">Games captured</th>
       <th scope="col">With quotes</th><th scope="col">With availability</th><th scope="col">With book data</th>
       <th scope="col">Avg. quote time off target</th></tr></thead>
@@ -574,6 +574,7 @@ export function resultsShell(index, sport, filters, hasProps) {
     </div>` : ""}
     <section class="panel results-section" aria-labelledby="market-ledger-title">
       <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">${props ? "Player prop results" : "Game line results"}</h2></div>
+      <p class="inline-note result-record-note">This record starts with the official ensemble.</p>
       <p class="inline-note results-skip-note">For Pass and Caution forecasts above 50%, a loss earns a Good skip and a win shows as Would have hit.</p>
       ${!props && !index?.line_records?.[sport] && (index?.game_line_tracks?.[sport] || index?.winner_records?.[sport])
         ? `<div class="results-records">${gameLineRecords(index, sport)}</div>` : ""}

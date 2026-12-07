@@ -179,7 +179,7 @@ function renderResults(now) {
   const archiveRows = loaded.flatMap((file) => state.chunks.get(file.path).rows)
     .filter((row) => hasStarted({start: row.start, status: row.status}, now));
   const seen = new Set(archiveRows.map((row) => String(row.game_id)));
-  const pending = rowsForPendingGames(choices(), now, seen);
+  const pending = rowsForPendingGames(choices(), now, seen, index?.model_versions);
   const linkedGames = new Set(choices().filter((game) => game.details?.visuals).map((game) => String(game.id)));
   const rows = [...archiveRows, ...pending].sort((a, b) => Date.parse(b.start) - Date.parse(a.start))
     .map((row) => linkedGames.has(String(row.game_id)) ? {...row, visuals_link: true} : row);
@@ -299,7 +299,8 @@ async function fetchIndex() {
   indexRequest = (async () => {
     try {
       const data = await loadFeed("data/results.json");
-      if (data.schema !== 1 || !data.archives || !Array.isArray(data.summary)) throw new Error("Invalid results index");
+      if (data.schema !== 1 || !data.archives || !Array.isArray(data.summary)
+          || !data.model_versions?.game_lines || !data.model_versions?.player_props) throw new Error("Invalid results index");
       if (!index || JSON.stringify(index) !== JSON.stringify(data)) index = data;
       indexFailed = false;
     } catch {
