@@ -2,6 +2,7 @@ import {
   SPORTS, TIERS, dateKey, dateStamp, decimal, finite, freezeView, hasStarted, loadFeed,
   marketCategory, marketFamily, normalizedTier, pct, routeLink, scheduledForToday, sportName, timeLabel,
 } from "./data.mjs";
+import {createSeasonSearch, wantsSeasonStats} from "./wayumsin-stats.mjs";
 
 const FRESH_FOR = 35 * 60_000;
 const CACHE_FOR = 5 * 60_000;
@@ -12,15 +13,9 @@ const sportWords = [
   ["WCBB", /\b(wcbb|wbb|ncaaw|wncaab|women s (?:college )?basketball|womens (?:college )?basketball)\b/],
   ["CBB", /\b(cbb|mcbb|mbb|ncaam|ncaab|men s (?:college )?basketball|mens (?:college )?basketball)\b/],
   ["CFB", /\b(cfb|ncaaf|college football)\b/],
-  ["NFL", /\b(nfl|pro football)\b/],
+  ["NFL", /\b(nfl|pro football|(?:monday|sunday|thursday) night football|mnf|snf|tnf)\b/],
   ["NBA", /\b(nba|pro basketball)\b/],
 ];
-const metricAliases = {
-  ppg: "points per game", rpg: "rebounds per game", apg: "assists per game", mpg: "minutes per game",
-  bpg: "blocks per game", spg: "steals per game", "win percentage": "win %", "winning percentage": "win %", "win rate": "win %",
-  "three pointers": "three point field goals made", "three point percentage": "three point field goal %",
-  "passing touchdowns": "passing tds", "receiving touchdowns": "receiving tds", "rushing touchdowns": "rushing tds",
-};
 const stopNames = new Set([
   "the", "this", "today", "last", "over", "under", "state", "north", "south", "east", "west", "college",
   "for", "at", "in", "on", "of", "to", "by", "as", "is", "it", "or", "and", "vs", "who", "did", "why", "how", "now",
@@ -34,8 +29,8 @@ const isProbability = (value) => finite(value) && value >= 0 && value <= 1;
 const gameLink = (game, tab) => ({label: `${game.away.name} at ${game.home.name}`, href: routeLink(game.sport, "game", game.id, tab)});
 const resultsLinks = (sports) => sports.map((sport) => ({label: `${sportName(sport)} results`, href: routeLink(sport, "results")}));
 
-function reply(text, {links = [], sport, subject, matched = true} = {}) {
-  return {text, links, matched, ...(sport ? {sport} : {}), ...(subject ? {subject} : {}), facts: matched ? text : ""};
+function reply(text, {links = [], sport, subject, gameId, matched = true} = {}) {
+  return {text, links, matched, sport, subject, gameId, facts: matched ? text : ""};
 }
 
 function nameScore(query, row, team = false) {
@@ -54,6 +49,16 @@ function nameScore(query, row, team = false) {
 function freshest(game, now) {
   const captured = stamp(game.freeze?.captured_at ?? game.captured_at ?? game.observed_at);
   return finite(captured) && captured <= now && captured >= now - FRESH_FOR;
+}
+
+function playerName(row) {
+  return row?.player?.name ?? row?.player_name ?? (typeof row?.player === "string" ? row.player : row?.name);
+}
+
+function playerMatch(game, query) {
+  return Math.max(0, ...(game.injuries ?? []).map((row) => nameScore(query, row)),
+    ...(game.markets ?? []).filter((row) => marketCategory(row) === "Player Props")
+      .map((market) => nameScore(query, {name: playerName(market)})));
 }
 
 function selection(market, side) {
@@ -100,99 +105,53 @@ function recommend(games, now, mode, question) {
   return picks.sort((a, b) => b.side.edge - a.side.edge || b.side.model - a.side.model);
 }
 
-function metricFor(metrics, question) {
-  let query = question;
-  for (const [alias, label] of Object.entries(metricAliases)) {
-    if (contains(query, alias)) query = ` ${query} `.replace(` ${alias} `, ` ${normalize(label)} `).trim();
-  }
-  return metrics.map((metric) => ({metric, score: Math.max(...[normalize(metric.label), normalize(metric.key)]
-    .map((name) => name.length >= 3 && contains(query, name) ? name.length : 0))}))
-    .filter(({score}) => score > 0).sort((a, b) => b.score - a.score)[0]?.metric;
-}
-
-function defaultMetric(group, kind) {
-  return group.metrics.find(({key}) => key === (group.default_metric ?? (kind === "teams" ? "win_pct" : undefined)))
-    ?? group.metrics[0];
-}
-
-function showMetric(value, metric) {
-  if (metric.format === "percent") return pct(value);
-  return new Intl.NumberFormat("en-US", {maximumFractionDigits: 2}).format(value);
-}
-
-function seasonReply(feed, question, options) {
-  const {sport, leaders, players, teams} = options;
-  const kinds = players ? ["players"] : teams ? ["teams"] : ["teams", "players"];
-  const candidates = kinds.flatMap((kind) => feed[kind].rows
-    .map((row) => ({row, kind, score: nameScore(question, row, kind === "teams")})).filter(({score}) => score > 0));
-  candidates.sort((a, b) => b.score - a.score);
-  const candidate = candidates[0];
-  const ties = candidate ? candidates.filter(({score}) => score === candidate.score) : [];
-  const source = [{label: `${sportName(sport)} season stats`, href: `data/stats/${sport.toLowerCase()}.json`}];
-  if (new Set(ties.map(({row}) => `${row.name}|${row.team ?? ""}`)).size > 1) {
-    const choices = [...new Set(ties.map(({row}) => row.team ? `${row.name} (${row.team})` : row.name))].slice(0, 4);
-    return reply(`Which one did you mean? I found ${choices.join(", ")}.`, {sport, links: source});
-  }
-  const kind = candidate?.kind ?? (players ? "players" : teams ? "teams" : "players");
-  const group = feed[kind];
-  let metric = metricFor(group.metrics, question);
-  if (leaders && !candidate) {
-    // A football team-only metric can also be requested without the word “team”.
-    const useTeams = !players && !teams && !metric && metricFor(feed.teams.metrics, question);
-    const ranked = useTeams ? feed.teams : group;
-    metric = useTeams || metric || defaultMetric(ranked, kind);
-    if (!metric) return null;
-    const order = metric.direction === "asc" ? 1 : -1;
-    const rows = ranked.rows.filter((row) => finite(row.stats?.[metric.key]))
-      .sort((a, b) => order * (a.stats[metric.key] - b.stats[metric.key]));
-    if (!rows.length) return null;
-    let rank = 1;
-    const lines = rows.slice(0, 5).map((row, index) => {
-      if (index && rows[index - 1].stats[metric.key] !== row.stats[metric.key]) rank = index + 1;
-      return `${rank}. ${row.name} — ${showMetric(row.stats[metric.key], metric)}`;
-    });
-    return reply(`${sportName(sport)} ${metric.label.toLowerCase()} leaders in the published season snapshot (updated ${dateStamp(feed.as_of)}).\n${lines.join("\n")}`, {sport, links: source});
-  }
-  if (!candidate) return null;
-  const {row} = candidate;
-  const heading = `${row.name}${row.team ? ` (${row.team})` : ""}`;
-  if (/\b(record|standings)\b/.test(question) && kind === "teams" && finite(row.stats?.wins) && finite(row.stats?.losses)) {
-    const ties = row.stats.ties > 0 ? `–${row.stats.ties}` : "";
-    return reply(`The published season record for ${heading} is ${row.stats.wins}–${row.stats.losses}${ties}, updated ${dateStamp(feed.as_of)}.`,
-      {sport, subject: row.name, links: source});
-  }
-  const metrics = metric ? [metric] : group.metrics.filter(({key}) => finite(row.stats?.[key])).slice(0, 5);
-  if (!metrics.length || (metric && !finite(row.stats?.[metric.key]))) {
-    return reply(`${heading} is in the season snapshot. The published stats do not include a value${metric ? ` for ${metric.label.toLowerCase()}` : ""}.`,
-      {sport, subject: row.name, links: source});
-  }
-  const facts = metrics.map((stat) => {
-    const value = row.stats[stat.key];
-    const populated = group.rows.filter((other) => finite(other.stats?.[stat.key]));
-    const rank = 1 + populated.filter((other) => (stat.direction === "asc" ? other.stats[stat.key] < value : other.stats[stat.key] > value)).length;
-    return `• ${stat.label} — ${showMetric(value, stat)} (rank ${rank} of ${populated.length})`;
-  });
-  return reply(`${heading} in the published season stats (updated ${dateStamp(feed.as_of)}).\n${facts.join("\n")}`,
-    {sport, subject: row.name, links: source});
-}
-
 function scoreFor(game) {
   return game.rows?.map(({actual}) => actual).find((score) => finite(score?.away) && finite(score?.home));
 }
 
-function archiveDate(question, now) {
-  if (/\byesterday\b/.test(question)) return dateKey(now - DAY);
-  if (/\btoday\b/.test(question)) return dateKey(now);
+function requestedDate(question, now) {
+  const shift = /\b(yesterday|last night)\b/.test(question) ? -1 : /\btomorrow\b/.test(question) ? 1 : 0;
+  if (shift) return new Date(stamp(dateKey(now)) + shift * DAY).toISOString().slice(0, 10);
+  if (/\b(today|tonight)\b/.test(question)) return dateKey(now);
   const iso = /\b(20\d{2}) (\d{2}) (\d{2})\b/.exec(question);
   return iso ? `${iso[1]}-${iso[2]}-${iso[3]}` : "";
 }
 
-function archiveSubject(query) {
+function afterSport(query) {
   let subject = query;
   for (const [, words] of sportWords) subject = subject.replace(words, " ");
-  return subject.replace(/\b(20\d{2} \d{2} \d{2}|today|yesterday|last night|who|won|win|beat|what|was|were|the|final|score|scores|result|results|game|games|latest|recent|last|did|for|of|all|sports|show|tell|me|this|in|at|on|and)\b/g, " ")
-    .trim();
+  return subject;
 }
+
+function archiveSubject(query) {
+  return afterSport(query).replace(/\b(20\d{2} \d{2} \d{2}|today|tonight|tomorrow|yesterday|last night|who|won|win|winnings?|beat|lose|lost|what|was|were|the|final|scored?|scores|result|results|game|games|latest|recent|last|did|for|of|all|sports|show|tell|me|this|matchup|in|at|on|and)\b/g, " ").trim();
+}
+
+function pickSubject(query) {
+  return afterSport(query).replace(/\b(20\d{2} \d{2} \d{2}|passing yards|rushing yards|receiving yards|anything|worth|any|best|biggest|top|strongest|good|favorite|favored|take|like|value|edge|edges|pick|picks|bet|bets|betting|play|plays|prop|props|sports|sportsbook|market|lines|line|spread|spreads|total|totals|over|under|points|rebounds|assists|steals|blocks|touchdowns?|moneyline|straight up|cover|covers|today|tonight|tomorrow|current|what|whats|s|now|is|are|the|game|games|matchup|which|have|has|should|can|could|would|please|give|get|some|few|tell|think|i|you|we|do|on|in|or|for|of|to|an|a|all|across|sport|sporting|show|me|this|entire|slate|anywhere)\b/g, " ")
+    .replace(/\b\d+\b/g, " ").trim();
+}
+
+function upcoming(game, now) {
+  return finite(stamp(game.start)) && !hasStarted(game, now) && !/cancel|postpon|^ppd$/i.test(game.status ?? "");
+}
+
+function weekKey(value) {
+  const date = new Date(`${value}T12:00:00Z`);
+  if (!finite(date.getTime()) || date.toISOString().slice(0, 10) !== value) return null;
+  date.setUTCDate(date.getUTCDate() + 4 - (date.getUTCDay() || 7));
+  const year = date.getUTCFullYear();
+  const week = Math.ceil(((date - Date.UTC(year, 0, 1, 12)) / DAY + 1) / 7);
+  return `${year}-W${String(week).padStart(2, "0")}`;
+}
+
+const PLAYER_BOX_FIELDS = [
+  ["passing_yards", /\bpassing yards\b/, "passing yards"], ["rushing_yards", /\brushing yards\b/, "rushing yards"],
+  ["receiving_yards", /\breceiving yards\b/, "receiving yards"], ["receptions", /\breceptions\b/, "receptions"],
+  ["points", /\b(points|pts|ppg|scored?)\b/, "points"], ["assists", /\b(assists|ast|apg)\b/, "assists"],
+  ["rebounds", /\b(rebounds|reb|rpg)\b/, "rebounds"], ["threes", /\b(threes|3s|3 pointers|three pointers)\b/, "made threes"],
+  ["steals", /\bsteals\b/, "steals"], ["blocks", /\bblocks\b/, "blocks"],
+];
 
 function modelHealth(index, scope) {
   const labels = [];
@@ -205,6 +164,63 @@ function modelHealth(index, scope) {
   }
   return labels.length ? `Published model versus Polymarket midpoint results. Lower errors are better.\n${labels.join("\n")}`
     : "Matched model-versus-market performance is not available in the published results yet.";
+}
+
+function settledSummary(index, scope, sport) {
+  const lines = [];
+  for (const id of scope) {
+    const sportRows = index.summary.filter((row) => row.sport === id);
+    const pieces = [];
+    for (const [category, label] of [["game_lines", "game lines"], ["player_props", "props"]]) {
+      const rows = sportRows.filter((row) => row.category === category);
+      if (!rows.length) continue;
+      const wins = rows.reduce((sum, row) => sum + (row.wins ?? 0), 0);
+      const losses = rows.reduce((sum, row) => sum + (row.losses ?? 0), 0);
+      pieces.push(`${label} ${wins}–${losses}${wins + losses ? ` (${pct(wins / (wins + losses))})` : ""}`);
+    }
+    if (pieces.length) lines.push(`• ${sportName(id)} — ${pieces.join(" · ")}`);
+  }
+  return reply(lines.length ? `Settled qualified picks in the published results ledger (wins–losses).\n${lines.join("\n")}`
+    : "The published results ledger has no settled qualified picks for that scope.", {sport, links: resultsLinks(scope)});
+}
+
+function scorecardProgress(index, scope, ensemble, sport) {
+  const rows = ensemble ? index.line_ensemble : index.shadow;
+  const markets = [["moneyline", "ML"], ["spread", "spread"], ["total", "total"]];
+  const lines = scope.map((id) => {
+    const cells = markets.map(([family, label]) => {
+      const row = rows?.find((item) => item.sport === id && item.family === family);
+      if (!finite(row?.gate_games) || !finite(row?.min_games)) return `${label} count unpublished`;
+      const status = typeof row.status === "string" ? `, ${row.status.replaceAll("_", " ")}` : "";
+      return `${label} ${row.gate_games}/${row.min_games}${status}`;
+    });
+    return `• ${sportName(id)} — ${cells.join(" · ")}`;
+  });
+  return reply(`${ensemble ? "Quote-blind ensemble" : "Active shadow"} scorecard, matched games by market.\n${lines.join("\n")}`,
+    {sport, links: resultsLinks(scope)});
+}
+
+function pregameAnswer(game, now, fresh) {
+  const projection = game.projection ?? {};
+  const details = {sport: game.sport, gameId: game.id, links: [gameLink(game)]};
+  if (!fresh || hasStarted(game, now) || !freshest(game, now) || !freezeView(game, now).eligible
+      || !isProbability(projection.home_win) || !isProbability(projection.away_win)) {
+    return reply("A fresh pregame forecast for that matchup is unavailable.", details);
+  }
+  const moneyline = game.markets?.find((market) => market.main !== false && marketFamily(market) === "winner");
+  const probabilities = ["away", "home"].map((side) => {
+    const quote = moneyline?.sides?.find(({key}) => key === side)?.face;
+    return `${game[side].name}: ${pct(projection[`${side}_win`])} model${isProbability(quote) ? ` · ${pct(quote)} Polymarket` : ""}`;
+  });
+  const predicted = finite(projection.away) && finite(projection.home)
+    ? `Projected score: ${game.away.abbr || game.away.name} ${decimal(projection.away)}, ${game.home.abbr || game.home.name} ${decimal(projection.home)}.` : "";
+  const total = game.markets?.find((market) => market.main !== false && marketFamily(market) === "total")?.line;
+  const spread = game.markets?.find((market) => market.main !== false && marketFamily(market) === "spread");
+  const lines = [finite(total) ? `Polymarket total ${decimal(total)}` : "",
+    ...(spread?.sides ?? []).filter((side) => finite(side.line) || finite(spread.home_line ?? spread.line))
+      .map((side) => selection(spread, side))].filter(Boolean).join(" · ");
+  return reply([`${game.away.name} at ${game.home.name} · ${timeLabel(game.start)}`, ...probabilities, predicted, lines]
+    .filter(Boolean).join("\n"), details);
 }
 
 export function createWayumsinAnswers({load = loadFeed} = {}) {
@@ -221,18 +237,26 @@ export function createWayumsinAnswers({load = loadFeed} = {}) {
     }
   }
 
-  async function recentResults(index, sports, query, now, selected, targeted) {
-    const date = archiveDate(query, now);
-    const files = sports.flatMap((sport) => (index.archives?.[sport] ?? []).slice(0, 3)
-      .filter(({path}) => new RegExp(`^data/results/${sport.toLowerCase()}/\\d{4}-W\\d{2}\\.json$`).test(path))
+  const searchSeason = createSeasonSearch(fetchFeed, reply);
+
+  async function archivedGames(index, sports, date) {
+    const week = date && weekKey(date);
+    const files = sports.flatMap((sport) => (index.archives?.[sport] ?? [])
+      .filter(({path}) => new RegExp(`^data/results/${sport.toLowerCase()}/\\d{4}-W\\d{2}\\.json$`).test(path)
+        && (!week || path.endsWith(`/${week}.json`)))
+      .slice(0, 3)
       .map(({path}) => ({path, sport})));
     const outcomes = await Promise.allSettled(files.map(async ({path, sport}) => {
       const data = await fetchFeed(path);
       if (data?.schema !== 1 || data.sport !== sport || !Array.isArray(data.games)) return [];
       return data.games.map((game) => ({...game, sport}));
     }));
-    const matches = outcomes.flatMap((outcome) => outcome.status === "fulfilled" ? outcome.value : [])
-      .filter((game) => scoreFor(game) && (!date || dateKey(game.start) === date))
+    return outcomes.flatMap((outcome) => outcome.status === "fulfilled" ? outcome.value : [])
+      .filter((game) => !date || dateKey(game.start) === date);
+  }
+
+  async function recentResults(index, sports, query, date, selected, targeted) {
+    const matches = (await archivedGames(index, sports, date)).filter((game) => scoreFor(game))
       .map((game) => ({game, score: (selected && game.id === selected.id && game.sport === selected.sport ? 1000 : 0)
         + nameScore(query, game.away, true) + nameScore(query, game.home, true)}));
     matches.sort((a, b) => b.score - a.score || stamp(b.game.start) - stamp(a.game.start));
@@ -241,146 +265,224 @@ export function createWayumsinAnswers({load = loadFeed} = {}) {
     const rows = matches.filter(({score}) => top === 0 || score > 0).slice(0, top ? 1 : 5);
     const scores = rows.map(({game}) => {
       const score = scoreFor(game);
+      if (rows.length === 1 && score.away !== score.home) {
+        const winner = score.away > score.home ? "away" : "home";
+        const loser = winner === "away" ? "home" : "away";
+        return `${game[winner].name} beat ${game[loser].name} ${score[winner]}–${score[loser]} (${dateStamp(game.start)}).`;
+      }
       return `• ${game.away.name} ${score.away}, ${game.home.name} ${score.home} (${dateStamp(game.start)})`;
     });
     return reply(`Published final ${rows.length === 1 ? "score" : "scores"}.\n${scores.join("\n")}`,
-      {sport: rows.length === 1 ? rows[0].game.sport : undefined, links: resultsLinks([...new Set(rows.map(({game}) => game.sport))])});
+      {sport: rows.length === 1 ? rows[0].game.sport : undefined, gameId: rows.length === 1 ? rows[0].game.id : undefined,
+        links: resultsLinks([...new Set(rows.map(({game}) => game.sport))])});
   }
 
-  async function answer(question, context = {}, {previous} = {}) {
-    const query = normalize(question);
+  async function dailyPerformance(index, sports, date, sport) {
+    const tally = new Map();
+    for (const game of await archivedGames(index, sports, date)) {
+      for (const row of game.rows ?? []) {
+        if (row.record_kind !== "play" || !["WIN", "LOSS"].includes(row.grade)) continue;
+        const label = `${sportName(game.sport)} ${row.category === "player_props" ? "props" : "game lines"}`;
+        const counts = tally.get(label) ?? [0, 0];
+        counts[row.grade === "WIN" ? 0 : 1]++;
+        tally.set(label, counts);
+      }
+    }
+    const lines = [...tally].map(([label, [wins, losses]]) => `• ${label}: ${wins}–${losses} (${pct(wins / (wins + losses))})`);
+    return reply(lines.length ? `Published qualified picks for games on ${dateStamp(date)} (wins–losses).\n${lines.join("\n")}`
+      : `The results archive has no settled wins or losses for qualifying picks on ${dateStamp(date)} in that scope.`,
+    {sport, links: resultsLinks(sports)});
+  }
+
+  async function recentPlayerStat(index, sports, query, date, metric) {
+    const rows = [];
+    const [family, , label] = metric;
+    for (const game of await archivedGames(index, sports.filter((id) => id === "NBA" || id === "NFL"), date)) {
+      const known = new Map();
+      for (const row of game.rows ?? []) {
+        if (row.category !== "player_props" || row.family !== family || !["WIN", "LOSS", "PUSH"].includes(row.grade)) continue;
+        const player = playerName(row);
+        const score = nameScore(query, {name: player});
+        const stat = finite(row.actual) ? row.actual : row.actual?.stat;
+        if (!score || !finite(stat)) continue;
+        if (!known.has(player)) known.set(player, {score, values: new Set()});
+        known.get(player).values.add(stat);
+      }
+      for (const [player, {score, values}] of known) {
+        if (values.size === 1) rows.push({game, score, player, value: [...values][0]});
+      }
+    }
+    rows.sort((a, b) => b.score - a.score || stamp(b.game.start) - stamp(a.game.start));
+    const best = rows[0];
+    if (!best) return null;
+    if (new Set(rows.filter((x) => x.score === best.score).map((x) => x.player)).size > 1) {
+      return reply("Several players match that name. Which full name should I check?", {matched: false});
+    }
+    const {game, player, value} = best;
+    return reply(`${player} recorded ${decimal(value)} ${label} for ${game.away.name} at ${game.home.name} on ${dateStamp(game.start)}. That is the latest matching stat in the published player-prop results.`,
+      {sport: game.sport, subject: player, links: resultsLinks([game.sport])});
+  }
+
+  async function answer(question, context = {}, {previous, interpretation} = {}) {
+    const query = normalize(question).replace(/\b(what|who|how) s\b/g, "$1 is");
     const now = finite(stamp(context.now)) ? stamp(context.now) : Date.now();
     const games = Array.isArray(context.slate?.games) ? context.slate.games.filter((game) => game.away?.name && game.home?.name) : [];
     const selected = context.gameId == null ? null : games.find((game) => game.sport === context.sport && String(game.id) === String(context.gameId));
     const explicit = sportWords.find(([, regex]) => regex.test(query))?.[0];
-    const followup = query.split(" ").length <= 5 || /\b(they|he|she|their|his|her|what about)\b/.test(query);
-    const performance = /\b(model (?:health|performance|accuracy|performing)|model (?:is )?doing|brier|log loss)\b/.test(query);
-    const archive = performance || /\b(results?|final scores?|who won|last game|beat|won yesterday|(?:model|picks|bets) win rate|hit rate|recorded picks|graded)\b/.test(query);
-    const ranked = /\b(leads?|leading|leaderboard|leaders|rankings?|top [1-9]|most|highest)\b/.test(query);
-    const stats = ranked || /\b(stats?|statistics|win (?:rate|percentage)|record|standings|averages?|per game|ppg|rpg|apg|mpg|passing yards|receiving yards|rushing yards|rebounds|assists|blocks|steals)\b/.test(query);
-    const bet = /\b(best|top|strongest|good) (?:\w+ ){0,3}(?:bet|bets|picks?|value|edges?|plays?|props?)\b|\b(should i bet|what should i bet|what should i play|what to bet|any bets|best bet|mental plays|strong plays)\b/.test(query);
-    const sports = [...new Set(games.filter((game) => nameScore(query, game.away, true) || nameScore(query, game.home, true)).map(({sport}) => sport))];
-    const sport = explicit ?? (sports.length === 1 ? sports[0] : undefined)
-      ?? (sportIds.has(context.sport) ? context.sport : undefined) ?? (followup && sportIds.has(previous?.sport) ? previous.sport : undefined);
+    const followup = /\b(he|she|they|them|their|his|her|that game|what about|how about|and the|why|what does that mean)\b/.test(query);
+    const intent = interpretation?.intent;
+    const date = requestedDate(query, now);
+    const today = dateKey(now);
+    const here = /\b(this game|this matchup|this match|this one|that game|same game)\b/.test(query);
     const allSports = !explicit && /\b(all sports|every sport|entire slate|all games|across sports)\b/.test(query);
+
+    const shadowProgress = /\b(shadow|ensemble|50 games|50 game gate|50 game threshold|50 matched)\b/.test(query);
+    const performance = shadowProgress || intent === "performance"
+      || /\b(?:brier|log loss|models? (?:health|performance|accuracy|performing)|model (?:is )?doing)\b/.test(query)
+      || (/\b(?:models?|picks|bets)\b/.test(query) && /\b(?:how (?:is|are|did|has|have)|win rate|hit rate|grading|graded|record|recorded)\b/.test(query));
+    const playerMetric = /\b(last game|last night|yesterday|did .+ (?:get|have|score|record))\b/.test(query)
+      ? PLAYER_BOX_FIELDS.find(([, mentions]) => mentions.test(query)) : undefined;
+    const archive = intent === "results" || playerMetric || /\b(results?|final scores?|who won|last game|beat|did .+ (?:win|lose)|what happened .+ (?:last night|yesterday)|won yesterday|scores? from|scores? yesterday|graded)\b/.test(query);
+    const bet = !performance && (intent === "picks" || /\b(best|top|strongest|good|highest edge) (?:\w+ ){0,4}(?:bet|bets|picks?|value|edges?|plays?|props?)\b|\b(should i (?:bet|take|play)|what to bet|anything worth betting|any bets|anything worth a bet|mental plays|strong plays|give me (?:a few |some )?picks|which side (?:do you|would you) like|(?:what do you like|do you like anything) (?:today|tonight))\b/.test(query));
+    const schedule = intent === "schedule" || /\b(schedule|slate|upcoming games|games (?:today|tonight|tomorrow)|games (?:are )?on|who (?:plays|is playing)|who (?:do|does) .+ play|what time .+ (?:play|start|kick|tip)|when .+ (?:play|start|kick|tip)|kickoff|tipoff)\b/.test(query);
+    const injuries = intent === "injuries" || /\b(injur(?:y|ies|ed)|availability|inactive|lineups?|roster|questionable|who is out|(?:is|will) .+ (?:play|playing|available|out|sit|starting)(?: today| tonight| tomorrow)?$)\b/.test(query);
+    const nuggets = /\b(broadcast nuggets?|nuggets?|historic(?:al)? angles?|trends? for this game)\b/.test(query);
+    const matchupQuery = intent === "matchup" || /\b(favored|favourite|favorite|projection|predict|forecast|win chance|win probability|matchup|winner|who wins|who will win|odds|spread|total|projected score|model (?:and|vs) (?:the )?(?:market|polymarket)|what does (?:the )?(?:model|market|polymarket) (?:say|think|have)|vs|versus)\b/.test(query);
+
+    const candidates = games.map((game) => ({
+      game, score: nameScore(query, game.away, true) + nameScore(query, game.home, true),
+      player: (bet || injuries || schedule) && upcoming(game, now) ? playerMatch(game, query) : 0,
+    })).filter(({score, player}) => score || player);
+    const sports = [...new Set(candidates.map(({game}) => game.sport))];
+    const hintedSport = sportIds.has(interpretation?.sport) ? interpretation.sport : undefined;
+    const sport = explicit ?? (sports.length === 1 ? sports[0] : undefined)
+      ?? (sportIds.has(context.sport) ? context.sport : undefined)
+      ?? (followup && sportIds.has(previous?.sport) ? previous.sport : undefined) ?? hintedSport;
     const scoped = sport && !allSports ? games.filter((game) => game.sport === sport) : games;
-    const here = !allSports && /\b(this game|this matchup|this match|this one)\b/.test(query) ? selected : null;
-    const teamGames = scoped.map((game) => ({game, score: nameScore(query, game.away, true) + nameScore(query, game.home, true)}))
-      .filter(({score}) => score > 0).sort((a, b) => b.score - a.score || stamp(a.game.start) - stamp(b.game.start));
-    const isSlateFresh = !context.slateFailed && stamp(context.slate?.generated_at) <= now
+    const named = candidates.filter(({game}) => !sport || allSports || game.sport === sport)
+      .sort((a, b) => (b.score + b.player) - (a.score + a.player) || stamp(a.game.start) - stamp(b.game.start));
+    const targeted = named.length > 0;
+    const fromThread = followup && previous?.gameId
+      ? scoped.find((game) => String(game.id) === String(previous.gameId)) : null;
+    const active = named.find(({game}) => upcoming(game, now) && (!date || dateKey(game.start) === date))?.game;
+    const matchup = (here ? selected : null) ?? active ?? (targeted ? null : selected ?? fromThread);
+    const fresh = !context.slateFailed && stamp(context.slate?.generated_at) <= now
       && stamp(context.slate?.generated_at) >= now - FRESH_FOR;
 
-    if (bet) {
-      if (!isSlateFresh) return reply("The published slate is unavailable or out of date. I’ll wait for a fresh update before ranking picks.", {sport});
-      const mode = /\b(props?|player props)\b/.test(query) ? "props" : /\b(spreads?|cover)\b/.test(query) ? "spread"
-        : /\b(totals?|over under)\b/.test(query) ? "total" : /\b(game lines|lines)\b/.test(query) ? "lines" : "all";
-      if (/\b(moneyline|straight up|winner)\b/.test(query)) {
-        return reply("Mental Models tracks straight-up winner forecasts separately from qualified picks. Ask who’s favored in a specific matchup for the model’s win probabilities.", {sport});
-      }
-      const named = here ? [here] : teamGames.length ? teamGames.map(({game}) => game) : scoped;
-      const shortlist = recommend(named, now, mode, query).slice(0, /\b(bets|picks|props|plays|top 3)\b/.test(query) ? 3 : 1);
-      if (!shortlist.length) return reply("No fresh published picks qualify for that request on today’s slate.", {sport});
-      const picks = shortlist.map(({game, market, side}) => {
-        const edge = `${new Intl.NumberFormat("en-US", {maximumFractionDigits: 1}).format(side.edge * 100)} pp`;
-        const quote = side.execution?.quoted_at ? ` · quote ${timeLabel(side.execution.quoted_at)}` : "";
-        return `• ${game.away.name} at ${game.home.name} — ${selection(market, side)} (${normalizedTier(side.tier)}). Model ${pct(side.model)} · Polymarket ${pct(side.face)} · edge +${edge}${quote}.`;
-      });
-      return reply(`Highest published model edge${shortlist.length > 1 ? "s" : ""} among qualifying picks for today. Slate updated ${timeLabel(context.slate.generated_at)}.\n${picks.join("\n")}`,
-        {sport, links: shortlist.map(({game, props}) => gameLink(game, props ? "props" : "lines"))});
+    if (/^(?:why (?:that|this) (?:bet|pick|play|one)|how so|what does (?:that|this) mean)$/.test(query)
+        && previous?.facts?.startsWith("Highest published model edge")) {
+      return reply("That pick ranked first by published edge, the gap between the model probability and the Polymarket probability for the same side. The spread or total on the linked matchup shows what needs to happen for it to win.",
+        {sport: previous.sport, gameId: previous.gameId, links: previous.links});
     }
 
-    if (archive) {
+    if (bet) {
+      if (!fresh) return reply("I need a fresh slate to rank qualifying picks. The latest published update is unavailable or out of date.", {sport});
+      if (date && date !== today) return reply("Wayumsin ranks qualifying picks from today’s published slate. A current pregame quote for the requested date is needed.", {sport});
+      const mode = /\b(props?|player props)\b/.test(query) || named.some(({player}) => player > 0) ? "props"
+        : /\b(spreads?|covers?)\b/.test(query) ? "spread" : /\b(totals?|over under)\b/.test(query) ? "total"
+        : /\b(game lines|lines)\b/.test(query) ? "lines" : "all";
+      if (/\b(moneyline|straight up|winner)\b/.test(query)) {
+        return matchup ? pregameAnswer(matchup, now, fresh)
+          : reply("Straight-up forecasts are separate from qualifying spread and total picks. Which matchup’s win probabilities would you like?", {sport});
+      }
+      if (!here && !targeted && pickSubject(query)) {
+        return reply("I couldn’t match that team, player, or market to today’s slate. Try a team, player, or league name from today’s games.", {sport});
+      }
+      const targets = (here || (!targeted && fromThread)) && matchup ? [matchup] : targeted ? named.map(({game}) => game) : scoped;
+      const picks = recommend(targets, now, mode, query).slice(0, /\b(bets|picks|props|plays|top 3)\b/.test(query) ? 3 : 1);
+      if (!picks.length) return reply("Today’s published slate has no fresh qualifying picks for that request.", {sport});
+      const rows = picks.map(({game, market, side}) => {
+        const edge = new Intl.NumberFormat("en-US", {maximumFractionDigits: 1}).format(side.edge * 100);
+        const quote = side.execution?.quoted_at ? ` · quote ${timeLabel(side.execution.quoted_at)}` : "";
+        return `• ${game.away.name} at ${game.home.name} — ${selection(market, side)} (${normalizedTier(side.tier)}). Model ${pct(side.model)} · Polymarket ${pct(side.face)} · edge +${edge} pp${quote}.`;
+      });
+      return reply(`Highest published model edge${picks.length > 1 ? "s" : ""} among qualifying picks for today. Slate updated ${timeLabel(context.slate.generated_at)}.\n${rows.join("\n")}`,
+        {sport: sport ?? (picks.length === 1 ? picks[0].game.sport : undefined),
+          gameId: picks.length === 1 ? picks[0].game.id : undefined,
+          links: picks.map(({game, props}) => gameLink(game, props ? "props" : "lines"))});
+    }
+
+    if (performance || archive) {
       const scope = sport && !allSports ? [sport] : [...sportIds];
       try {
         const index = await fetchFeed("data/results.json");
         if (index?.schema !== 1 || !Array.isArray(index.summary)) throw new Error("Invalid results index");
-        if (performance) return reply(modelHealth(index, scope), {sport, links: resultsLinks(scope)});
-        const subject = /\b(results?|final scores?|who won|beat|last game)\b/.test(query) && archiveSubject(query);
-        if (teamGames.length || selected || subject || /\b(final scores?|who won|beat|last game|yesterday|today)\b/.test(query) || archiveDate(query, now)) {
-          return await recentResults(index, scope, query, now, teamGames.length || subject ? null : selected,
-            Boolean(teamGames.length || selected || subject))
-            ?? reply("I don’t see a verified final for that matchup in the recent results archive.", {sport, links: resultsLinks(scope)});
+        if (performance) {
+          if (shadowProgress) return scorecardProgress(index, scope, /\bensemble\b/.test(query), sport);
+          if (date) return dailyPerformance(index, scope, date, sport);
+          if (/\b(win rate|record|hit rate|graded|settled)\b/.test(query)) return settledSummary(index, scope, sport);
+          return reply(modelHealth(index, scope), {sport, links: resultsLinks(scope)});
         }
-        const lines = [];
-        for (const id of scope) {
-          const gameRows = index.summary.filter((row) => row.sport === id && row.category === "game_lines");
-          const propRows = index.summary.filter((row) => row.sport === id && row.category === "player_props");
-          const summarize = (rows, name) => {
-            const wins = rows.reduce((sum, row) => sum + (row.wins ?? 0), 0);
-            const losses = rows.reduce((sum, row) => sum + (row.losses ?? 0), 0);
-            return rows.length ? `${name} ${wins}–${losses}${wins + losses ? ` (${pct(wins / (wins + losses))})` : ""}` : "";
-          };
-          const groups = [summarize(gameRows, "game lines"), summarize(propRows, "props")].filter(Boolean);
-          if (groups.length) lines.push(`• ${sportName(id)} — ${groups.join(" · ")}`);
+        if (playerMetric) {
+          const requestedPlayer = followup && previous?.subject && (!sport || !previous.sport || previous.sport === sport)
+            ? `${query} ${normalize(previous.subject)}` : query;
+          const player = await recentPlayerStat(index, scope, requestedPlayer, date, playerMetric);
+          if (player) return player;
+          if (!named.some(({score}) => score > 0)) {
+            return reply("I couldn’t verify that player’s game stat in the published player-prop results. Try a full name and the stat you want.", {sport});
+          }
         }
-        return reply(lines.length ? `Settled qualified picks in the published results ledger (wins–losses).\n${lines.join("\n")}`
-          : "I don’t see any settled qualified picks for that sport in the published results ledger.", {sport, links: resultsLinks(scope)});
+        const subject = /\b(results?|final scores?|who won|beat|last game|did .+ (?:win|lose)|scores? from|scores? yesterday)\b/.test(query)
+          ? archiveSubject(query) : "";
+        if (targeted || selected || subject || date || /\b(final scores?|who won|beat|last game)\b/.test(query)) {
+          return await recentResults(index, scope, query, date, targeted || subject ? null : selected ?? fromThread,
+            Boolean(targeted || selected || subject))
+            ?? reply("I don’t see a verified final for that request in the published results archive.", {sport, links: resultsLinks(scope)});
+        }
+        return settledSummary(index, scope, sport);
       } catch {
         return reply("The published results feed is unavailable right now.", {sport});
       }
     }
 
-    if (stats) {
-      if (!sport) return reply("Which sport? I can pull season stats for NFL, NBA, college football, and both college basketball leagues.");
-      try {
-        const feed = await fetchFeed(`data/stats/${sport.toLowerCase()}.json`);
-        if (feed?.schema !== 1 || feed.sport !== sport || ![feed.players, feed.teams].every((part) => Array.isArray(part?.rows) && Array.isArray(part.metrics))) {
-          throw new Error("Invalid stats feed");
-        }
-        const players = /\b(players?|qb|quarterbacks?)\b/.test(query);
-        const teams = !players && /\b(teams?|defenses?|offenses?|standings|record)\b/.test(query);
-        const options = {sport, leaders: ranked, players, teams};
-        return seasonReply(feed, query, options)
-          ?? (followup && previous?.subject ? seasonReply(feed, `${query} ${normalize(previous.subject)}`, options) : null)
-          ?? reply(`Which ${sportName(sport)} team, player, or stat would you like to look up?`, {sport});
-      } catch {
-        return reply(`The published ${sportName(sport)} season-stats snapshot is unavailable right now.`, {sport});
-      }
-    }
-
-    if (/\b(schedule|slate|upcoming games|games tonight|games today|who plays|who is playing|whos playing)\b/.test(query)) {
-      if (!isSlateFresh) return reply("The published schedule is unavailable or out of date right now.", {sport});
-      const scheduled = scoped.filter((game) => scheduledForToday(game, now))
+    if (schedule) {
+      if (!fresh) return reply("The published schedule is unavailable or out of date right now.", {sport});
+      const day = date || today;
+      const scheduled = (targeted ? named.map(({game}) => game) : scoped)
+        .filter((game) => dateKey(game.start) === day && upcoming(game, now))
         .sort((a, b) => stamp(a.start) - stamp(b.start));
-      const gamesToShow = scheduled.slice(0, 5);
-      const today = gamesToShow.map((game) => `• ${game.away.name} at ${game.home.name} — ${timeLabel(game.start)}`);
-      return reply(today.length ? `Today’s published schedule${scheduled.length > 5 ? `, next 5 of ${scheduled.length}` : ""}.\n${today.join("\n")}`
-        : "There are no upcoming games for that request on today’s published schedule.", {sport, links: gamesToShow.map((game) => gameLink(game))});
+      if (!scheduled.length) {
+        const publishedDay = scoped.some((game) => dateKey(game.start) === day);
+        return reply(!publishedDay && date && day !== today
+          ? `I don’t have a published slate for ${dateStamp(day)} in that scope yet.`
+          : `I don’t see an upcoming game matching that request in the ${dateStamp(day)} slate.`, {sport});
+      }
+      const shown = scheduled.slice(0, 5);
+      const scopeLabel = sportName(sport) || "All sports";
+      return reply(`${scopeLabel} schedule for ${dateStamp(day)}${scheduled.length > 5 ? `, next 5 of ${scheduled.length}` : ""}.\n${shown.map((game) => `• ${game.away.name} at ${game.home.name} — ${timeLabel(game.start)}`).join("\n")}`,
+        {sport: sport ?? (shown.length === 1 ? shown[0].sport : undefined), gameId: shown.length === 1 ? shown[0].id : undefined,
+          links: shown.map((game) => gameLink(game))});
     }
 
-    const matchup = teamGames.find(({game}) => !hasStarted(game, now))?.game ?? selected;
-    if (/\b(injury|injuries|availability|injured|inactive|lineup|roster|questionable|who is out)\b/.test(query)) {
-      if (!matchup) return reply("Which matchup should I check for availability reports?", {sport});
-      const links = [gameLink(matchup, "injuries")];
-      if (!isSlateFresh || hasStarted(matchup, now) || !freshest(matchup, now)) {
-        return reply("A fresh pregame availability report for that matchup is unavailable.", {sport: matchup.sport, links});
+    if (injuries) {
+      if (!matchup) return reply("I couldn’t match that player or team to a pregame availability report. Which matchup or league should I check?", {sport});
+      const meta = {sport: matchup.sport, gameId: matchup.id, links: [gameLink(matchup, "injuries")]};
+      if (!fresh || hasStarted(matchup, now) || !freshest(matchup, now)) {
+        return reply("A fresh pregame availability report for that matchup is unavailable.", meta);
       }
       const reports = (matchup.injuries ?? []).filter((row) => row.name && row.status && row.source && finite(stamp(row.reported_at)) && stamp(row.reported_at) <= now);
-      const match = reports.filter((row) => nameScore(query, row));
-      const shown = (match.length ? match : reports).slice(0, 8);
-      const claims = shown.map((row) => `• ${row.name} — ${row.status}${row.team ? ` (${row.team})` : ""}, reported ${dateStamp(row.reported_at)} at ${timeLabel(row.reported_at)}.`);
-      return reply(claims.length ? `Published availability reports for ${matchup.away.name} at ${matchup.home.name}.\n${claims.join("\n")}`
-        : "The site does not have a verified pregame availability report for this matchup.", {sport: matchup.sport, links});
+      const matches = reports.filter((row) => nameScore(query, row));
+      const asksPlayer = /\b(?:is|will) .+ (?:play|playing|available|out|sit|starting)\b/.test(query)
+        && playerMatch(matchup, query) > 0;
+      const shown = (matches.length || asksPlayer ? matches : reports).slice(0, 8);
+      return reply(shown.length ? `Published availability for ${matchup.away.name} at ${matchup.home.name}.\n${shown.map((row) => `• ${row.name} — ${row.status}, reported ${dateStamp(row.reported_at)} at ${timeLabel(row.reported_at)}.`).join("\n")}`
+        : "The site has no verified pregame availability report that answers that question.", meta);
     }
-    if (/\b(favored|favourite|favorite|projection|predict|forecast|win chance|win probability|matchup|winner|who wins|odds|spread|total)\b/.test(query) && matchup) {
-      const projection = matchup.projection ?? {};
-      if (!isSlateFresh || hasStarted(matchup, now) || !freshest(matchup, now) || !freezeView(matchup, now).eligible || !finite(projection.home_win) || !finite(projection.away_win)) {
-        return reply("A fresh pregame forecast for that matchup is unavailable.", {sport: matchup.sport, links: [gameLink(matchup)]});
-      }
-      const moneyline = matchup.markets?.find((item) => marketFamily(item) === "winner");
-      const prices = ["away", "home"].map((side) => {
-        const quote = moneyline?.sides?.find(({key}) => key === side)?.face;
-        return `${matchup[side].name} ${pct(projection[`${side}_win`])} model${isProbability(quote) ? ` · ${pct(quote)} Polymarket` : ""}`;
-      });
-      const total = matchup.markets?.find((item) => marketFamily(item) === "total")?.line;
-      const spread = matchup.markets?.find((item) => marketFamily(item) === "spread");
-      const lines = [finite(total) ? `Polymarket total ${decimal(total)}` : "",
-        ...(spread?.sides ?? []).flatMap((side) => finite(side.line) ? [selection(spread, side)] : [])].filter(Boolean);
-      const spreadOrTotal = lines.length ? `\n${lines.join(" · ")}` : "";
-      return reply(`${matchup.away.name} at ${matchup.home.name}, ${timeLabel(matchup.start)}.\n${prices.join("\n")}${spreadOrTotal}`,
-        {sport: matchup.sport, links: [gameLink(matchup)]});
+
+    if (nuggets && matchup) {
+      const rows = (matchup.nuggets ?? []).filter(({text, source}) => text && source);
+      return reply(rows.length ? `Published Broadcast Nuggets for ${matchup.away.name} at ${matchup.home.name}.\n${rows.slice(0, 4).map(({text, source}) => `• ${text} (${source})`).join("\n")}`
+        : "No verified Broadcast Nuggets are published for that matchup.", {sport: matchup.sport, gameId: matchup.id, links: [gameLink(matchup, "nuggets")]});
     }
-    return reply("I couldn’t find that in the published site data. Ask me about today’s qualifying picks, a matchup, season stats, or recent results.", {sport, matched: false});
+
+    if (intent === "stats" || (wantsSeasonStats(query) && (!matchupQuery || !/\b(this game|today|tonight|odds|spread|win chance|win probability)\b/.test(query)))) {
+      return await searchSeason(query, {sport, explicitSport: explicit, previous})
+        ?? reply("Which team, player, or stat should I look up?", {sport, matched: false});
+    }
+    if (matchupQuery) {
+      return matchup ? pregameAnswer(matchup, now, fresh) : reply("Which matchup should I check? Include a team name or open its matchup page.", {sport, matched: false});
+    }
+    return reply("I couldn’t match that wording to the published data. Try a player and stat, a team and game date, or a league and market.", {sport, matched: false});
   }
 
   return answer;

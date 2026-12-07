@@ -419,10 +419,17 @@ def _feed_files(state):
             index["archives"][sport].append({"path": path, "version": digest(bundle),
                                               "entries": sum(len(game["rows"]) for game in archive_games)})
     yield "data/results.json", index
+    entities = {}
     for sport in SPORTS:
         stats = read_json(stats_path(state, sport))
         if valid_stats(stats, sport):
+            teams = {row["name"]: row.get("abbr") or "" for row in stats["teams"]["rows"]
+                     if isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"]}
+            players = {row["name"] for row in stats["players"]["rows"]
+                       if isinstance(row, dict) and isinstance(row.get("name"), str) and row["name"]}
+            entities[sport] = {"teams": sorted(teams.items()), "players": sorted(players)}
             yield f"data/stats/{sport.lower()}.json", stats
+    yield "data/stats/entities.json", {"schema": SCHEMA, "sports": entities}
 
 
 def _site_files():
