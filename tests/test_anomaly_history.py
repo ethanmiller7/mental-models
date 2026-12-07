@@ -75,6 +75,22 @@ class HistoricalAnomalyTests(unittest.TestCase):
         self.assertNotIn("schedule:home:long-travel", no_coordinates)
         self.assertNotIn("schedule:home:eastward-clock", no_coordinates)
 
+    def test_nfl_monday_night_uses_eastern_kickoff_and_matching_home_road_role(self):
+        kickoff = "2026-12-08T01:15:00Z"  # Monday evening in the United States.
+        today = {**self.game("NFL", season_type=2), "start": kickoff}
+        rows = [{**self.final(7 * i, sport="NFL", home_points=17, away_points=24, game_type="REG"),
+                 "start": stamp(datetime.fromisoformat(kickoff) - timedelta(weeks=i))}
+                for i in range(1, 7)]
+        monday = "schedule:away:monday-night:away"
+        self.assertEqual(self.notes(today, rows)[monday]["successes"], 6)
+        self.assertNotIn(monday, self.notes(today, [{**rows[0], "score": {"home": 24, "away": 24}}, *rows[1:]]))
+        for ineligible in ({"neutral": True}, {"season_type": 3}, {"season_type": None},
+                           {"start": "2026-12-07T22:00:00Z"}):
+            with self.subTest(ineligible=ineligible):
+                self.assertNotIn(monday, self.notes({**today, **ineligible}, rows))
+        mixed = [{**rows[0], "game_type": "WC"}, {**rows[1], "away": self.other, "home": self.away}, *rows[2:]]
+        self.assertNotIn(monday, self.notes(today, mixed))
+
     def test_period_scores_must_match_finals_before_game_script_counts(self):
         points = {"home": [20, 20, 30, 38], "away": [30, 25, 18, 25]}
         rows = [self.final(i, home_points=108, away_points=98, period_scores=points) for i in range(1, 7)]
