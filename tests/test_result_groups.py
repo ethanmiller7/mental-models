@@ -6,6 +6,7 @@ import unittest
 from pipeline.common import SPORTS, read_json, stamp
 from pipeline.ledger.journal import Journal
 from pipeline.publish import publish
+from results_fixtures import official_game
 
 
 def market(id_, family, sides, *, category="game_lines", main=True):
@@ -32,7 +33,7 @@ class ResultGroupTests(unittest.TestCase):
         game = {"id": id_, "sport": sport, "status": "upcoming", "start": stamp(start),
                 "projection": {"home_win": .58, "away_win": .42}, "markets": list(markets),
                 "away": {"id": "away", "name": "Away"}, "home": {"id": "home", "name": "Home"}}
-        self.journal.save_candidate(game, game, start - timedelta(minutes=18))
+        self.journal.save_candidate(game, official_game(game), start - timedelta(minutes=18))
         self.assertEqual(self.journal.freeze(game, start)["status"], "FROZEN")
         for market_id, sides in grades.items():
             self.journal.record_market_grade(game, {"market_id": market_id, "sides": {

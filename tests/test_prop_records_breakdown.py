@@ -8,6 +8,7 @@ from pipeline.ledger.journal import Journal
 from pipeline.publish import publish
 from pipeline.publish.prop_records import prop_records
 from pipeline.sources.polymarket import PROP_TYPES
+from results_fixtures import official_game
 
 
 def counts(**values):
@@ -38,7 +39,7 @@ class PropRecordsBreakdownTests(unittest.TestCase):
 
     def freeze(self, identifier, sport, start, markets, grades):
         game = self.game(identifier, sport, start, markets)
-        self.journal.save_candidate(game, game, start - timedelta(minutes=18))
+        self.journal.save_candidate(game, official_game(game), start - timedelta(minutes=18))
         self.journal.freeze(game, start)
         for market_id, (favorite, opposite) in grades.items():
             self.journal.record_market_grade(game, {"market_id": market_id, "sides": {
@@ -98,10 +99,10 @@ class PropRecordsBreakdownTests(unittest.TestCase):
         self.assertEqual(nba["by_tier"]["PLAY"], counts())
         self.assertEqual(records["NFL"]["by_tier"]["PLAY"], counts(losses=1))
         paths = [archive["path"] for archive in index["archives"]["NBA"]]
-        self.assertEqual(len(paths), 3)
-        self.assertEqual(nba["archive_paths"], paths[:2])
+        self.assertEqual(len(paths), 2)
+        self.assertEqual(nba["archive_paths"], paths)
         by_family = {stat["family"]: stat for stat in nba["stats"]}
-        self.assertEqual(by_family["points"]["archive_paths"], paths[:2])
+        self.assertEqual(by_family["points"]["archive_paths"], paths)
         self.assertEqual(by_family["points"]["archive_paths_by_tier"]["PASS"], [paths[1]])
         self.assertEqual(by_family["points"]["archive_paths_by_tier"]["CAUTION"], [paths[0]])
         self.assertEqual(by_family["assists"]["total"], counts(voids=1))

@@ -11,6 +11,7 @@ from pipeline.models.nfl_starter_shadow import VERSION
 from pipeline.models.prop_shadow import VERSION as PROP_VERSION
 from pipeline.publish import publish
 from pipeline.stages import Pipeline, _forecast_view
+from results_fixtures import official_game
 
 
 class NFLStarterIntegrationTests(unittest.TestCase):
@@ -86,9 +87,11 @@ class NFLStarterIntegrationTests(unittest.TestCase):
         active = {"version": ACTIVE_VERSION, "captured_at": as_of,
                   "markets": {"attempts": {**paired, "challenger": .54},
                               "void": {**paired, "challenger": .54}}}
-        live = {**self.game, "projection": {"home_win": .50},
-                "markets": [self.market, {**self.market, "id": "mismatch"}, {**self.market, "id": "void"}],
-                "prop_shadow": legacy, "nfl_starter_shadow": starter, "nfl_active_shadow": active}
+        live = official_game({
+            **self.game, "projection": {"home_win": .50},
+            "markets": [self.market, {**self.market, "id": "mismatch"}, {**self.market, "id": "void"}],
+            "prop_shadow": legacy, "nfl_starter_shadow": starter, "nfl_active_shadow": active,
+        })
         self.journal.save_candidate(self.game, live, self.current)
         self.journal.freeze(self.game, self.cutoff)
         frozen_path = self.journal.path("frozen", self.game)

@@ -16,9 +16,11 @@ from pipeline.ledger.news_movement import news_movement
 from pipeline.ledger.observations import observation_summary
 from pipeline.ledger.paper import after_cost_details, after_cost_paper_rows, paper_rows, paper_summary
 from pipeline.ledger.prop_calibration import PROP_VERSIONS
+from pipeline.models.joint_score import OFFICIAL_SCORE_VERSION
 from pipeline.models.nba_minutes_shadow import nba_minutes_scorecard
 from pipeline.models.nfl_active_shadow import FAMILIES as NFL_ACTIVE_FAMILIES, VERSION as NFL_ACTIVE_SHADOW_VERSION
 from pipeline.models.nfl_starter_shadow import VERSION as NFL_STARTER_SHADOW_VERSION
+from pipeline.models.official_props import VERSION as OFFICIAL_PROP_VERSION
 from pipeline.models.postgame_rarity import postgame_rarity
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
@@ -29,6 +31,8 @@ from pipeline.stats import stats_path, valid_stats
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
 SCHEMA = 1
+RESULT_MODEL_VERSIONS = {"game_lines": OFFICIAL_SCORE_VERSION, "player_props": OFFICIAL_PROP_VERSION}
+RESULT_ARCHIVE_VERSION = digest(RESULT_MODEL_VERSIONS)[:12]
 GAME_FIELDS = (
     "id", "sport", "start", "actual_start", "status", "projection", "visuals", "weather",
     "injuries", "injury_coverage", "captured_at", "observed_at", "freeze", "pregame_inputs",
@@ -72,6 +76,11 @@ def _matchup_team(team, scheduled_team=None, *, prefer_schedule=False):
     return _fields(team, (*TEAM_FIELDS, *MATCHUP_TEAM_FIELDS))
 
 
+def _sides_use_model(market, version):
+    sides = market.get("sides") or ()
+    return bool(sides) and all((side.get("forecasts") or {}).get("model_version") == version for side in sides)
+
+
 def _market(market, captured, cutoff, depth, selections, *, sport, pregame=False):
     sides = []
     market_id = str(market["id"])
@@ -97,6 +106,8 @@ def _market(market, captured, cutoff, depth, selections, *, sport, pregame=False
                 published["research_probability"] = estimate
         sides.append(published)
     published_market = dict(_fields(market, MARKET_FIELDS), sides=sides)
+    if market.get("category") == "game_lines" and _sides_use_model(market, OFFICIAL_SCORE_VERSION):
+        published_market["model_version"] = OFFICIAL_SCORE_VERSION
     if legacy_prop:
         published_market["prop_status"] = "calibration_pending"
     return published_market
@@ -159,7 +170,30 @@ def _week(value):
 
 
 def _archive_path(sport, week):
-    return f"data/results/{sport.lower()}/{week}.json"
+    return f"data/results/{sport.lower()}/{RESULT_ARCHIVE_VERSION}/{week}.json"
+
+
+def _current_result(frozen):
+    """Keep only official forecasts in the public Results cohort."""
+    if frozen["status"] != "FROZEN":
+        return None
+    game = frozen["game"]
+    official_game = game.get("model_version") == OFFICIAL_SCORE_VERSION
+    markets = []
+    for market in game.get("markets", ()):
+        category = market.get("category")
+        version = RESULT_MODEL_VERSIONS.get(category)
+        belongs = (official_game if category == "game_lines" else
+                   game["sport"] in {"NBA", "NFL"} and market.get("model_version") == OFFICIAL_PROP_VERSION)
+        if version and belongs and _sides_use_model(market, version):
+            markets.append(market)
+    if not official_game and not markets:
+        return None
+    result = {**game, "markets": markets}
+    if not official_game:
+        for field in ("projection", "independent_projection", "model_version", "model_members"):
+            result.pop(field, None)
+    return {**frozen, "game": result}
 
 
 def _score_pair(score):
@@ -406,8 +440,12 @@ def _feed_files(state):
         games.append(published)
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
                               "sources": slate.get("sources", {}), "nugget_coverage": nugget_coverage}
-    archives, index = _archive(journal, frozen_records, observations, actual_starts)
-    index["observations"] = observation_summary(observations, frozen_records)
+    results = [current for frozen in frozen_records if (current := _current_result(frozen)) is not None]
+    result_games = {(*_key(row), row["scheduled_start"]) for row in results}
+    result_observations = [row for row in observations if (*_key(row), row["scheduled_start"]) in result_games]
+    archives, index = _archive(journal, results, result_observations, actual_starts)
+    index["model_versions"] = RESULT_MODEL_VERSIONS
+    index["observations"] = observation_summary(result_observations, results)
     index["archives"] = {sport: [] for sport in SPORTS}
     for sport in SPORTS:
         for week, archive_games in sorted(archives[sport].items(), reverse=True):
@@ -458,9 +496,19 @@ def publish(state, site):
         target = site / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_bytes(content)
+    published_archives = set()
     for relative, data in _feed_files(state):
         target = site / relative
         write_json(target, data)
+        if relative.startswith("data/results/"):
+            published_archives.add(target)
+    for sport in SPORTS:
+        archive_dir = site / "data" / "results" / sport.lower()
+        for path in archive_dir.rglob("*.json"):
+            prefix = path.parent.relative_to(archive_dir).parts
+            if (not prefix or len(prefix) == 1 and re.fullmatch(r"[0-9a-f]{12}", prefix[0])) and re.fullmatch(
+                    r"\d{4}-W\d{2}\.json", path.name) and path.is_file() and path not in published_archives:
+                path.unlink()
     for directory in (site / "js").glob("bundle-*"):
         if directory.name != bundle.name and directory.is_dir() and re.fullmatch(r"bundle-[0-9a-f]{16}", directory.name):
             shutil.rmtree(directory)
