@@ -4,14 +4,15 @@ import {
 } from "./data.mjs";
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
 import {resultsShell, selectedResultRecords, updateResults} from "./results.mjs";
-import {createStatsView} from "./stats.mjs";
 import {homePage} from "./home.mjs";
+import {mountWayumsin} from "./wayumsin.mjs";
+import {createWayumsinAnswers} from "./wayumsin-answers.mjs";
+import {createBrowserAssistant, explainSiteTerm} from "./wayumsin-ai.mjs";
 
 const SLOT = 300_000;
 const STALE_AFTER = 35 * 60_000;
 const content = document.querySelector("#content");
 const view = document.querySelector("#view");
-const statsView = createStatsView(view);
 const sports = document.querySelector("#sports");
 const sportStrip = sports.closest(".sport-strip");
 const brand = document.querySelector("#brand");
@@ -86,12 +87,11 @@ function renderNav() {
   if (home) brand.setAttribute("aria-current", "page");
   else brand.removeAttribute("aria-current");
   for (const link of sports.querySelectorAll("[data-sport]")) {
-    link.href = routeLink(link.dataset.sport, route.view === "stats" ? "stats" : "today");
     if (link.dataset.sport === route.sport) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   if (home) return;
-  views.innerHTML = [["today", "Today’s Games"], ["results", "Results"], ["stats", "Stats"]].map(([id, label]) =>
+  views.innerHTML = [["today", "Today’s Games"], ["results", "Results"]].map(([id, label]) =>
     `<a class="view-link" href="${routeLink(route.sport, id)}"${route.view === id ? ' aria-current="page"' : ""}>${label}</a>`).join("");
 }
 
@@ -211,22 +211,18 @@ function render() {
   setStatus(now);
   const home = route.view === "home";
   const game = selectedGame();
-  const title = {home: "Mental Models", results: "Results", game: "Matchup", stats: "Stats"}[route.view] ?? "Today’s Games";
+  const title = {home: "Mental Models", results: "Results", game: "Matchup"}[route.view] ?? "Today’s Games";
   content.dataset.view = route.view;
   heading.textContent = title;
   dateLine.textContent = home ? dateLabel(now)
     : route.view === "today" ? `${sportName(route.sport)} · ${dateLabel(now)}` : sportName(route.sport);
   document.title = home ? title : `${route.sport} ${title} | Mental Models`;
-  if (route.view !== "stats") view.setAttribute("aria-busy", String(!slate && !slateFailed && !home && route.view !== "results"));
+  view.setAttribute("aria-busy", String(!slate && !slateFailed && !home && route.view !== "results"));
 
   if (home) {
     replaceView(homePage(slate, now, slateFailed));
   } else if (route.view === "results") {
     renderResults(now);
-  } else if (route.view === "stats") {
-    renderedResults = null;
-    renderedHtml = "";
-    statsView.show(route.sport);
   } else if (!slate && !slateFailed) {
     replaceView(empty("Loading today’s data"));
   } else if (!slate) {
@@ -365,12 +361,21 @@ document.addEventListener("error", (event) => {
   if (event.target.nextElementSibling) event.target.nextElementSibling.hidden = false;
 }, true);
 
+const answerFromSite = createWayumsinAnswers();
+const wayumsin = mountWayumsin({
+  getContext: () => ({sport: route.sport, gameId: route.id, slate, slateFailed, now: Date.now()}),
+  answer: async (question, context, thread) => explainSiteTerm(question) ?? answerFromSite(question, context, thread),
+  createAI: createBrowserAssistant,
+});
+
 function changeRoute() {
   route = readRoute(location.hash);
+  if (route.legacyStats) history.replaceState(null, "", routeLink(route.sport, "today"));
   clearTimeout(searchTimer);
   renderNav();
   render();
   announcement.textContent = route.view === "home" ? "Mental Models home" : `${sportName(route.sport)} ${heading.textContent}`;
+  if (route.legacyStats) wayumsin.open({question: `Show ${route.sport} team leaders`});
   if (route.view === "results") void loadResults(route.sport);
   else void fetchMatchupDetail();
 }
@@ -469,7 +474,6 @@ view.addEventListener("click", (event) => {
 function poll() {
   if (document.hidden) return;
   render();
-  if (route.view === "stats") void statsView.refresh(route.sport);
   if (Date.now() - lastFetch < SLOT) return;
   void fetchSlate();
   if (route.view === "results") void loadResults(route.sport, {refresh: true});
