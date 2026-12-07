@@ -2,8 +2,9 @@
 
 from collections import defaultdict
 from datetime import timedelta
+import re
 
-from pipeline.common import day, instant
+from pipeline.common import day, instant, stamp
 from pipeline.models.ratings import number
 from pipeline.models.settings import SPORTS
 
@@ -141,6 +142,20 @@ def _recent_form(game, previous, cutoff, add):
         add(rows, f"{text}.", 30)
 
 
+def _pregame_records(game, cutoff):
+    source = game.get("source")
+    if not source or game.get("status") != "upcoming" or cutoff >= instant(game["start"]):
+        return []
+    away, home = game["away"], game["home"]
+    records = [team.get("record") for team in (away, home)]
+    if any(not isinstance(record, str) or not re.fullmatch(r"[0-9]+-[0-9]+(?:-[0-9]+)?", record)
+           for record in records) or not any(int(part) for record in records for part in record.split("-")):
+        return []
+    away_record, home_record = (record.replace("-", "–") for record in records)
+    return [{"text": f"{away['name']} and {home['name']} enter with records of {away_record} and {home_record}.",
+             "rank": 20, "source": source, "as_of": stamp(cutoff)}]
+
+
 def build_nuggets(game, history, conditions, as_of):
     current = teams(game)
     cutoff = min(instant(as_of), instant(game["start"]))
@@ -215,6 +230,8 @@ def build_nuggets(game, history, conditions, as_of):
                 61)
     if not notes:
         _recent_form(game, previous, cutoff, add)
+    if not notes:
+        return _pregame_records(game, cutoff)
     output, seen = [], set()
     for note in sorted(notes, key=lambda item: (-item["rank"], -item["n"], item["text"])):
         if note["text"] not in seen:
