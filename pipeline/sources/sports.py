@@ -110,9 +110,26 @@ def _status(status_type):
     return "upcoming"
 
 
-def _team_side(competitor, status):
+def _overall_record(competitor):
+    records = competitor.get("records")
+    if not isinstance(records, list):
+        return None
+    for record in records:
+        if not isinstance(record, dict):
+            continue
+        if record.get("type") != "total" and str(record.get("name")).lower() != "overall":
+            continue
+        summary = record.get("summary")
+        if isinstance(summary, str) and re.fullmatch(r"[0-9]+-[0-9]+(?:-[0-9]+)?", summary.strip()):
+            return summary.strip()
+    return None
+
+
+def _team_side(competitor, status, *, college):
     team = competitor.get("team") or {}
     logos = team.get("logos") or []
+    rank_data = competitor.get("curatedRank")
+    rank = number(rank_data.get("current")) if college and isinstance(rank_data, dict) else None
     return {
         "id": str(team.get("id") or competitor.get("id") or ""),
         "name": team.get("displayName") or team.get("name") or "",
@@ -120,7 +137,9 @@ def _team_side(competitor, status):
         "location": team.get("location"),
         "abbr": team.get("abbreviation"),
         "logo": team.get("logo") or (logos[0].get("href") if logos else None),
-        "conference_id": str((competitor.get("curatedRank") or {}).get("current", "")) or None,
+        "conference_id": str(competitor.get("conferenceId") or "") or None,
+        "record": _overall_record(competitor),
+        "rank": rank if type(rank) is int and 1 <= rank <= 25 else None,
         "score": number(competitor.get("score")) if status in {"live", "final"} else None,
     }
 
@@ -135,15 +154,11 @@ def _scoreboard_event(sport, event):
         return None
     status = _status((competition.get("status") or event.get("status") or {}).get("type") or {})
     sides = {
-        row["homeAway"]: _team_side(row, status)
+        row["homeAway"]: _team_side(row, status, college=sport in {"CFB", "CBB", "WCBB"})
         for row in competition.get("competitors", []) if row.get("homeAway") in {"home", "away"}
     }
     if set(sides) != {"home", "away"} or not all(team["id"] and team["name"] for team in sides.values()):
         return None
-    for competitor in competition.get("competitors", []):
-        side = sides.get(competitor.get("homeAway"))
-        if side is not None:
-            side["conference_id"] = str(competitor.get("conferenceId") or "") or None
     venue = competition.get("venue") or {}
     address = venue.get("address") or {}
     week = event.get("week")

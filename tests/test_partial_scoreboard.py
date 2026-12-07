@@ -3,9 +3,10 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 import unittest
 
-from pipeline.common import read_json, stamp
+from pipeline.common import SPORTS, read_json, stamp, write_json
 from pipeline.ledger.journal import Journal
-from pipeline.sources.sports import SportsSources
+from pipeline.publish import publish
+from pipeline.sources.sports import SportsSources, _scoreboard_event
 from pipeline.stages import Pipeline
 
 
@@ -52,6 +53,38 @@ class PartialScoreboardTests(unittest.TestCase):
         stage = Pipeline(root, sports=SportsSources(source, root / 'cache', {}), clock=lambda: when)
         stage.refresh(forecast_upcoming=False)
         return read_json(stage.slate_path)
+
+    def test_matchup_teams_publish_overall_records_and_college_top_25(self):
+        scheduled = event("matchup", CLOCK + timedelta(hours=4))
+        away, home = scheduled["competitions"][0]["competitors"]
+        away.update(records=[
+            {"type": "road", "summary": "1-2"},
+            {"type": "total", "summary": "4-5-1"},
+            {"type": "vsconf", "summary": "2-2"},
+        ], curatedRank={"current": 25}, conferenceId="23")
+        home.update(records=[{"type": "home", "summary": "3-2"},
+                             {"name": "overall", "summary": "invalid"}], curatedRank={"current": 99})
+        normalized = [_scoreboard_event(sport, scheduled) for sport in SPORTS]
+        self.assertTrue(all(game["away"]["conference_id"] == "23" for game in normalized))
+
+        with TemporaryDirectory() as temporary:
+            directory = Path(temporary)
+            state, site = directory / "state", directory / "site"
+            write_json(state / "working" / "slate.json", {"games": normalized})
+
+            publish(state, site)
+
+            games = read_json(site / "data" / "slate.json")["games"]
+            self.assertEqual(len(games), 5)
+            for game in games:
+                with self.subTest(sport=game["sport"]):
+                    self.assertEqual(game["away"]["record"], "4-5-1")
+                    if game["sport"] in {"CFB", "CBB", "WCBB"}:
+                        self.assertEqual(game["away"]["rank"], 25)
+                    else:
+                        self.assertNotIn("rank", game["away"])
+                    self.assertNotIn("record", game["home"])
+                    self.assertNotIn("rank", game["home"])
 
     def test_secondary_feed_failure_does_not_delete_published_fixture(self):
         source = Scoreboards()

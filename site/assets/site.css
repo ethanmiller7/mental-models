@@ -89,6 +89,8 @@ h3 { font-size: 1rem; font-weight: 690; }
 .team { display: flex; align-items: center; gap: 9px; min-width: 0; }
 .team-name { display: block; font-weight: 680; font-size: .9rem; overflow-wrap: anywhere; }
 .team-role { display: block; font-size: .69rem; color: var(--dim); margin-top: 2px; }
+.team-rank { color: var(--purple-bright); font-size: .84em; font-weight: 750; white-space: nowrap; }
+.team-record { color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .team-logo, .team-fallback { display: inline-grid; flex: none; width: 30px; height: 30px; object-fit: contain; place-items: center; }
 .team-fallback { background: #221c2c; color: #e5cbff; border: 1px solid #392d48; border-radius: 7px; font-size: .61rem; font-weight: 800; }
 .game-number { text-align: center; font-size: .86rem; font-weight: 650; }

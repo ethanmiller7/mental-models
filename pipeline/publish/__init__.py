@@ -30,6 +30,7 @@ GAME_FIELDS = (
     "injuries", "injury_coverage", "nuggets", "captured_at", "observed_at", "freeze",
 )
 TEAM_FIELDS = ("id", "name", "abbr", "abbreviation", "logo", "logo_url")
+MATCHUP_TEAM_FIELDS = ("record", "rank")
 MARKET_FIELDS = (
     "id", "slug", "url", "label", "family", "category", "player", "player_name", "main",
     "line", "home_line", "threshold", "rules", "settlement_rules", "description", "prop_status",
@@ -49,6 +50,15 @@ def _fields(record, keys):
 
 def _team(team):
     return _fields(team, TEAM_FIELDS) if isinstance(team, dict) else team
+
+
+def _matchup_team(team, scheduled_team=None):
+    if not isinstance(team, dict):
+        return team
+    # Older frozen receipts can pick up display metadata while the game is still upcoming.
+    if isinstance(scheduled_team, dict) and team.get("id") == scheduled_team.get("id"):
+        team = {**_fields(scheduled_team, MATCHUP_TEAM_FIELDS), **team}
+    return _fields(team, (*TEAM_FIELDS, *MATCHUP_TEAM_FIELDS))
 
 
 def _market(market, captured, cutoff, depth, selections, *, sport, pregame=False):
@@ -102,7 +112,8 @@ def _game(game, frozen):
     markets = [market for market in prepared.get("markets", []) if market.get("main") is not False]
     selections = (prepared.get("after_cost") or {}).get("entries", {})
     pregame = prepared.get("status") == "upcoming"
-    published = dict(_fields(prepared, GAME_FIELDS), away=_team(prepared["away"]), home=_team(prepared["home"]),
+    teams = {side: _matchup_team(prepared[side], game[side] if pregame else None) for side in ("away", "home")}
+    published = dict(_fields(prepared, GAME_FIELDS), **teams,
                      markets=[_market(market, captured, cutoff, depth, selections, sport=prepared["sport"], pregame=pregame)
                               for market in markets])
     details = {}

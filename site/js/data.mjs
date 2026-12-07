@@ -159,8 +159,13 @@ export function teamImage(team, extraClass = "team-logo") {
   return mark ? `<img class="${extraClass}" src="${mark}" alt="" loading="lazy" decoding="async" data-mark>${fallback}` : fallback;
 }
 
-export function teamLabel(team, role = "") {
-  return `<span class="team">${teamImage(team)}<span><span class="team-name">${safe(team?.name ?? team ?? DASH)}</span>${role ? `<span class="team-role">${safe(role)}</span>` : ""}</span></span>`;
+export function teamLabel(team, role = "", {record, rank} = {}) {
+  const ranking = Number.isInteger(rank) && rank >= 1 && rank <= 25
+    ? `<span class="team-rank"><span class="sr-only">Rank </span><span aria-hidden="true">#</span>${rank}</span> ` : "";
+  const overall = typeof record === "string" && record.trim()
+    ? `<span class="team-record"><span class="sr-only">Overall record </span>${safe(record)}</span>` : "";
+  const details = [safe(role), overall].filter(Boolean).join(' <span aria-hidden="true">·</span> ');
+  return `<span class="team">${teamImage(team)}<span><span class="team-name">${ranking}${safe(team?.name ?? team ?? DASH)}</span>${details ? `<span class="team-role">${details}</span>` : ""}</span></span>`;
 }
 
 export function dateStamp(value) {

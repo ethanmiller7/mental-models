@@ -9,6 +9,7 @@ import {bindScoreMap, scoreMap} from "./score-map.mjs";
 
 const EMPTY_MARKETS = "Polymarket US has no verified main lines for this matchup yet.";
 const CONTRACT_SOURCE = "https://gateway.polymarket.us/v1/market/slug";
+const collegeSports = new Set(["CFB", "CBB", "WCBB"]);
 
 export function empty(title, detail = "") {
   return `<div class="empty"><h2>${safe(title)}</h2>${detail ? `<p>${safe(detail)}</p>` : ""}</div>`;
@@ -16,6 +17,10 @@ export function empty(title, detail = "") {
 
 const propPlayer = (market) => market.player?.name ?? market.player_name ?? (typeof market.player === "string" ? market.player : "");
 const displayNumber = (text, className = "") => `<span class="game-number ${className}">${text}</span>`;
+
+function matchupTeamLabel(team, role, sport) {
+  return teamLabel(team, role, {record: team?.record, rank: collegeSports.has(sport) ? team?.rank : undefined});
+}
 
 function winnerChances(game, market, projection) {
   const sides = market?.sides ?? [];
@@ -74,7 +79,7 @@ export function gameCard(game, now) {
       <span class="column-label">Team</span>
       <span class="column-label win-pair"><span class="win-pair-heading">Win chance</span><span>Model</span><span>Polymarket</span></span>
       <span class="column-label" title="Average points scored across the simulations">Avg.<br>Score</span>
-      ${chances.map(({team, model, market}, i) => `${teamLabel(team, i === 0 ? "Away" : "Home")}
+      ${chances.map(({team, model, market}, i) => `${matchupTeamLabel(team, i === 0 ? "Away" : "Home", game.sport)}
         <span class="win-pair">${displayNumber(pct(model), "model")}${displayNumber(marketWinChance(market), "market")}</span>
         ${displayNumber(decimal(i === 0 ? score?.away : score?.home))}`).join("")}
     </div>
@@ -495,8 +500,8 @@ export function gameHub(game, route, now, hasProps) {
     html: `<a class="back-link" href="${routeLink(route.sport, "today")}">← Today’s Games</a>
       <section class="panel detail-banner" aria-label="Matchup">
         <div class="detail-versus">
-          ${teamLabel(game.away, "Away")}<div class="detail-time">${timeLabel(game.start)}
-          ${visible.label ? `<br>${safe(visible.label)}` : ""}</div>${teamLabel(game.home, "Home")}
+          ${matchupTeamLabel(game.away, "Away", game.sport)}<div class="detail-time">${timeLabel(game.start)}
+          ${visible.label ? `<br>${safe(visible.label)}` : ""}</div>${matchupTeamLabel(game.home, "Home", game.sport)}
         </div>
         ${reportWeather(game.weather)}
       </section>
