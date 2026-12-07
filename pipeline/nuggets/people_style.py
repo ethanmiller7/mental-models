@@ -281,6 +281,23 @@ def _split_participation(history, team, person, sport):
     return absent[:28 if sport in FOOTBALL else 40], active[:45]
 
 
+def _key_injury_role(report, active, team, sport):
+    if report.get("starter") is True and (sport in FOOTBALL or report.get("high_usage") is True):
+        return True
+    recent = [box for row, _ in active[:12] if (box := _player_box(row, team, report))]
+    lineup = [box["starter"] for box in recent if type(box.get("starter")) is bool]
+    if len(lineup) < 8 or sum(lineup) / len(lineup) < .7:
+        return False
+    if sport in FOOTBALL:
+        return True
+    def average(stat):
+        values = [value for box in recent if (value := number((box.get("stats") or {}).get(stat))) is not None and value >= 0]
+        return mean(values) if len(values) >= 8 else 0.
+
+    return (average("minutes") >= (24 if sport == "NBA" else 22)
+            and (average("field_goals_attempted") >= 8 or average("points") >= 10 or average("assists") >= 4))
+
+
 def _injury_ripple(game, history, conditions, captured):
     football = game["sport"] in FOOTBALL
     for team, report in _current_absences(game, conditions, captured):
@@ -288,7 +305,7 @@ def _injury_ripple(game, history, conditions, captured):
         club = next(game[side]["name"] for side in SIDES if _key(game[side]) == team)
         key = f"{team}:{_person_id(report) or _name(name)}"
         absent, active = _split_participation(history, team, report, game["sport"])
-        if len(absent) < 5 or len(active) < 10:
+        if len(absent) < 5 or len(active) < 10 or not _key_injury_role(report, active, team, game["sport"]):
             continue
         missed_wins = [(row, int(_points(row, side) > _points(row, _opposite(side)))) for row, side in absent]
         played_wins = [(row, int(_points(row, side) > _points(row, _opposite(side)))) for row, side in active]
@@ -308,7 +325,9 @@ def _injury_ripple(game, history, conditions, captured):
         a_recent = [row for row in history if _side(row, team) is not None][:8]
         candidates = {_person_id(box): box for row in reversed(a_recent) for box in _players(row, team)
                       if box.get("participated") is True and _person_id(box) and box.get("name") and not _same_person(report, box)}
+        jumps = []
         for teammate_id, teammate in sorted(candidates.items()):
+            split_notes = []
             def values(entries, metric):
                 return [(row, value) for row, _ in entries if (box := _player_box(row, team, teammate))
                         and box.get("participated") is True and (value := number((box.get("stats") or {}).get(metric))) is not None
@@ -316,14 +335,18 @@ def _injury_ripple(game, history, conditions, captured):
 
             for metric in (("targets",) if football else ("points", "rebounds", "assists")):
                 missed, played = values(absent, metric), values(active, metric)
-                if len(missed) < 5 or len(played) < 10:
+                if (len(missed) < 5 or len(played) < 10
+                        or mean(value for _, value in missed) <= mean(value for _, value in played)):
                     continue
                 unit, minimum = PERSONAL_METRICS[metric]
                 note = _change("injury", f"{key}:{teammate_id}:{metric}", missed, played, minimum,
                                lambda value, typical, _: f"{teammate['name']} averaged {value:.1f} {unit} per game "
                                f"in {len(missed)} games {name} missed, compared with {typical:.1f} when {name} played.", source=source)
                 if note:
-                    yield note
+                    split_notes.append(note)
+            if split_notes:
+                jumps.append(max(split_notes, key=lambda item: item["effect"]))
+        yield from sorted(jumps, key=lambda item: (-item["effect"], item["key"]))[:2]
 
 
 def _official_assignment(game, conditions, captured):

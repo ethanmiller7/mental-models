@@ -28,7 +28,7 @@ Autopilot restores the warehouse after it persists forecasts and grading. The is
 | Weather and environment | Verified roof and kickoff-hour NWS forecast. Historical observations, player or coach identities, surface, and measured venue facts must match the specific condition. |
 | Compound | Two or three known conditions for today and every historical game in the split. Each sample has at least five games. |
 | Players and quarterbacks | Confirmed starters and explicit player/team IDs. Former-team notes use dated participation and prior results. |
-| Injury ripple | Verified Out or Doubtful status today and explicit historical absence records. Teammate and unit effects use the same games and measured stat. |
+| Injury ripple | Verified Out or Doubtful status today, a documented starter role, and explicit historical absence records. Basketball also requires substantial minutes and opportunity. Teammate increases use the same games and measured stat, with at most two teammates per absence. |
 | Schedule | Actual dates, rest, and venue sequence. Geography, time zones, rivalries, rankings, and postseason context require evidence. |
 | Game script | Exact scores, period totals that reconcile to the final, and verified overtime when the specific stat needs them. |
 | Officials | Named pregame crew or lead referee with verified historical assignments. Totals splits require recorded historical totals. |
