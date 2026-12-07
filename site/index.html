@@ -14,7 +14,15 @@
   <link rel="stylesheet" href="./assets/calibration.css">
   <link rel="stylesheet" href="./assets/results.css">
   <link rel="stylesheet" href="./assets/stats.css">
-  <script type="module" src="./js/app.mjs"></script>
+  <script id="dashboard-script" type="module" src="./js/app.mjs"></script>
+  <script>
+    document.getElementById("dashboard-script").addEventListener("error", function () {
+      const fallback = document.createElement("script");
+      fallback.type = "module";
+      fallback.src = "./js/app.mjs";
+      if (fallback.src !== this.src) document.head.append(fallback);
+    }, {once: true});
+  </script>
 </head>
 <body>
   <a class="skip-link" href="#content">Skip to content</a>
