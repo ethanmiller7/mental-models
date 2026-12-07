@@ -327,6 +327,7 @@ def ledger_rows(frozen, grades, closing):
                 record_kind = "play"
             if market["family"] == "moneyline" and market.get("main") is not False and side["key"] == winner:
                 record_kind = "winner"
+            forecasts = side.get("forecasts", {})
             output.append({**base, "id": f"{game['id']}:{identifier}:{side['key']}",
                            "market_id": identifier, "primary": index == 0,
                            "record_kind": record_kind,
@@ -334,7 +335,8 @@ def ledger_rows(frozen, grades, closing):
                            "market": market["label"], "contract": side.get("label") or market["label"],
                            "player": market.get("player_name"), "model": side.get("model"),
                            "face": side.get("face"), "entry_price": price, "edge": side.get("edge"),
-                           "tier": side.get("tier"), "forecasts": side.get("forecasts", {}),
+                           "tier": side.get("tier"), "forecasts": forecasts,
+                           **({"model_version": forecasts["model_version"]} if forecasts.get("model_version") else {}),
                            "actual": actual_grade.get("actual", payload.get("actual")),
                            "grade": grade, "payout": payout, "roi": entry_return, "clv": delta,
                            "grade_source": actual_grade.get("source"),

@@ -204,7 +204,8 @@ def _ensemble_market(ensemble, market, sides, live_sides, variants):
             **side_candidates[primary], "side_candidates": side_candidates}
 
 
-def forecast_shadow(game, markets, conditions, history, calibration, captured, ratings, live_forecast):
+def forecast_shadow(game, markets, conditions, history, calibration, captured, ratings, live_forecast,
+                    *, record_ensemble=True):
     """Freeze separate changes and the original joint challenger at the same quote."""
     if ratings is None or not live_forecast:
         return None
@@ -235,11 +236,13 @@ def forecast_shadow(game, markets, conditions, history, calibration, captured, r
                                for name, inputs in sorted(variant_inputs.items())},
                   "evidence": {name: inputs["evidence"] for name, inputs in variant_inputs.items() if "evidence" in inputs},
                   "markets": {}}
-    training = live_forecast.get("training", {})
-    base_evidence = {key: training[key] for key in ("games", "pace_games", "teams", "efficiency_rating") if key in training}
-    ensemble = _line_ensemble(ratings.sport, captured, variant_inputs, base_evidence, pace, adjusted_pace)
     legacy = {"version": VERSION, "pace": pace_changed, "availability": available_changed,
-              "markets": {}, "experiment": experiment, "ensemble": ensemble}
+              "markets": {}, "experiment": experiment}
+    if record_ensemble:
+        training = live_forecast.get("training", {})
+        base_evidence = {key: training[key] for key in ("games", "pace_games", "teams", "efficiency_rating") if key in training}
+        ensemble = _line_ensemble(ratings.sport, captured, variant_inputs, base_evidence, pace, adjusted_pace)
+        legacy["ensemble"] = ensemble
     if not markets:
         return legacy
 
@@ -279,8 +282,8 @@ def forecast_shadow(game, markets, conditions, history, calibration, captured, r
             if all(_probability(value) for value in scores.values()):
                 row["variants"][name] = scores
         experiment["markets"][market_id] = row
-        if estimate := _ensemble_market(ensemble, market, sides, live_sides, variants):
-            ensemble["markets"][market_id] = estimate
+        if record_ensemble and (estimate := _ensemble_market(ensemble, market, sides, live_sides, variants)):
+            legacy["ensemble"]["markets"][market_id] = estimate
         candidate = probabilities.get(market_id, {}).get(side, {}).get("blend")
         if _probability(candidate):
             legacy["markets"][market_id] = {**primary, "challenger": candidate,

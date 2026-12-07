@@ -27,6 +27,8 @@ The slate shows games for the current Central Time date. Results includes the fr
 ## Data and forecasts
 
 - The site displays projected scores and winner probabilities alongside Polymarket US main lines.
+- Official game lines combine a sports-only simulator, a drive or possession efficiency fit, and a separate margin and total fit. Weights are learned per sport from chronological forecasts of historical games and regularized toward an even blend. The available members share one joint distribution for scores and all main lines. Polymarket prices enter the comparison after the distribution has been computed.
+- Official pro props blend the sports-only player simulation, similar-role histories, and fitted workload forecasts where the data and contract support them. Specialist weights are learned by prop category. Member coverage depends on the player's history and the settlement terms.
 - Matchup cards display overall team records when ESPN supplies them. Upcoming men's and women's college basketball matchups use the AP Top 25, with the matchup scoreboard rank when the poll feed is unavailable. Recent completed matchups use the team details saved for that game.
 - The projected total is the mean combined score across simulations. The Over and Under probabilities come from each simulated score compared with the Polymarket line.
 - Interactive Visuals shows how simulated final scores settle the main lines, adds a marker for a verified final score, and charts the pregame model and Polymarket observations collected since the chart was introduced.
@@ -44,7 +46,7 @@ The slate shows games for the current Central Time date. Results includes the fr
 - Pregame coverage shows the quote and availability observations collected near 60, 30, 15, and 5 minutes before start. Each observation has its actual recorded time. Late observations supplement the 15-minute freeze.
 - After-cost paper results track one side per qualifying exact contract, including moneylines when available. The paper rule compares expected settlement payout with the buy price and standard app/web fee, with a one-cent buffer. Quote-only estimates and entries with verified order size have separate returns. Earlier paper selections remain in their historical report.
 
-The models refresh their team and player inputs as verified results arrive. Each weekly calibration audit uses at least 50 earlier settled games and a fresh set of 20 later games per sport and market family. An update has to improve Brier score by more than the paired game-level uncertainty margin and improve log loss against both the frozen forecasts and the Polymarket midpoint. Passing coefficients apply to future forecasts. The audit keeps a record of which games it has already evaluated.
+The official ensemble refreshes team and player inputs as verified results arrive. Frozen forecasts carry model versions for grading. The weekly calibration audit still maintains legacy market-adjusted comparison coefficients from their matching receipts. Official ensemble weights come from the point-in-time sports data fits.
 
 ## Archive and operation
 

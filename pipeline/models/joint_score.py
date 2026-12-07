@@ -1,9 +1,13 @@
 import hashlib
+from dataclasses import replace
 
 import numpy as np
 from scipy.optimize import minimize
 from scipy.special import expit, logit, logsumexp
 
+from .official_scores import (
+    fit_score_specialists, fit_score_weights, score_member_weights, score_specialist_draws, score_validation_probs,
+)
 from .ratings import (
     InsufficientHistory, apply_rating_snapshot, fit_ratings, identity, matchup_means, number,
     sport_name, timestamp, weighted_strength_rows,
@@ -11,6 +15,7 @@ from .ratings import (
 from .scenarios import sample_availability, weather_shift
 
 DRAWS = 12_288
+OFFICIAL_SCORE_VERSION = "independent-joint-ensemble-v1"
 _SCORING = np.asarray([0, 2, 3, 6, 7, 8])
 _SCORE_MAP_AXIS_LIMIT = 18
 _SCORE_MAP_MASS_SCALE = 1_000_000
@@ -61,7 +66,7 @@ def _football_ot(rng, ascore, hscore, expected, ratings, game):
     if not len(ties):
         return
     postseason = str(game.get("season_type") or game.get("seasonType") or "").lower() in {"3", "postseason", "post", "playoffs"}
-    tie_probability = 0 if ratings.sport == "CFB" or postseason else min(.32, ratings.tie_rate / (len(ties) / DRAWS))
+    tie_probability = 0 if ratings.sport == "CFB" or postseason else min(.32, ratings.tie_rate / (len(ties) / len(ascore)))
     resolved = ties[rng.random(len(ties)) >= tie_probability]
     chance_home = expit((expected[resolved, 1] - expected[resolved, 0]) / 13)
     home_wins = rng.random(len(resolved)) < chance_home
@@ -77,14 +82,14 @@ def _football_ot(rng, ascore, hscore, expected, ratings, game):
     hscore[resolved] += extra_loser + margin * home_wins
 
 
-def _football_scores(rng, means, effects, pace, ratings, game):
-    pace_shock = rng.normal(0, 1.12 if ratings.sport == "NFL" else 1.35, DRAWS)
+def _football_scores(rng, means, effects, pace, ratings, game, *, draws=DRAWS):
+    pace_shock = rng.normal(0, 1.12 if ratings.sport == "NFL" else 1.35, draws)
     shared_drives = np.clip(np.rint(pace + pace_shock), 6, 19).astype(int)
-    drive_delta = rng.choice([-1, 0, 1], size=DRAWS, p=[.20, .60, .20])
+    drive_delta = rng.choice([-1, 0, 1], size=draws, p=[.20, .60, .20])
     drives = np.column_stack([shared_drives, shared_drives + drive_delta])
     pace_factor = shared_drives / pace
     residuals, sds = _adjusted_residuals(game, ratings)
-    chosen = rng.choice(len(residuals), DRAWS, p=ratings.residual_weights / np.sum(ratings.residual_weights))
+    chosen = rng.choice(len(residuals), draws, p=ratings.residual_weights / np.sum(ratings.residual_weights))
     # Drives already supply most of the football variance. A restrained
     # residual shock preserves common game and team efficiencies.
     deviation = residuals[chosen] * np.clip((sds - 8.0) / 13, .13, .58)
@@ -99,9 +104,9 @@ def _football_scores(rng, means, effects, pace, ratings, game):
     return away, home, pace_factor, regulation, {"touchdowns": {"away": away_tds, "home": home_tds}}
 
 
-def _basketball_scores(rng, means, effects, pace, ratings, game):
+def _basketball_scores(rng, means, effects, pace, ratings, game, *, draws=DRAWS):
     residuals, _ = _adjusted_residuals(game, ratings)
-    chosen = rng.choice(len(residuals), DRAWS, p=ratings.residual_weights / np.sum(ratings.residual_weights))
+    chosen = rng.choice(len(residuals), draws, p=ratings.residual_weights / np.sum(ratings.residual_weights))
     residual = residuals[chosen] * .92
     # The common residual carries observed pace and shooting covariance.
     paces = np.clip(pace * (1 + .36 * np.sum(residual, axis=1) / max(1, sum(means))), pace * .72, pace * 1.32)
@@ -111,13 +116,13 @@ def _basketball_scores(rng, means, effects, pace, ratings, game):
     adjustment = np.where(late_state < 4, .78, np.where(late_state > 22, -.80, 0.))
     adjustment -= np.mean(adjustment)
     expected = means + effects + residual + adjustment[:, None]
-    score = np.maximum(0, np.rint(expected + rng.uniform(-.5, .5, (DRAWS, 2)))).astype(int)
+    score = np.maximum(0, np.rint(expected + rng.uniform(-.5, .5, (draws, 2)))).astype(int)
     away, home = score[:, 0].copy(), score[:, 1].copy()
     regulation = (away.copy(), home.copy())
     # This is a short overtime scoring model conditioned on the teams' expected
     # efficiencies. College overtime is five minutes of a forty-minute game.
     duration = 48 if ratings.sport == "NBA" else 40
-    ot_periods = np.zeros(DRAWS, dtype=np.int8)
+    ot_periods = np.zeros(draws, dtype=np.int8)
     for _ in range(8):
         ties = np.flatnonzero(away == home)
         if not len(ties):
@@ -237,6 +242,50 @@ def _build_joint_market_tilt(markets, away, home, regulation, sport, calibration
     return weights, output
 
 
+def _official_markets(markets, sport, base, ensemble, weights, calibration):
+    output = {}
+    for market in markets:
+        if market.get("family") not in {"moneyline", "spread", "total"}:
+            continue
+        identifier = str(market.get("id") or market.get("slug"))
+        rows = {}
+        for side in market.get("sides", ()):
+            result = _settlement_column(market, side, *ensemble, sport)
+            if result is None:
+                continue
+            settle, exact = result
+            base_result = _settlement_column(market, side, *base, sport)
+            raw = number(side.get("face"))
+            parameters = calibration.get(market["family"]) or {}
+            corrected = (_calibrated_prob(raw, raw, parameters)[0] if raw is not None and 0 <= raw <= 1
+                         and isinstance(parameters, dict) else raw)
+            rows[side["key"]] = {
+                "raw": raw, "recalibrated": corrected,
+                "independent": float(np.mean(base_result[0])) if base_result is not None else None,
+                "blend": float(np.clip(weights @ settle, 0, 1)),
+                "push": float(np.clip(weights @ exact, 0, 1)),
+                "win": float(np.clip(weights @ (settle == 1), 0, 1)),
+                "model_version": OFFICIAL_SCORE_VERSION,
+            }
+        if rows:
+            output[identifier] = rows
+    return output
+
+
+def _official_distribution(game, specialists, rng, effects, base):
+    pools = {"sports_simulator": base}
+    if specialists is not None:
+        pools.update(score_specialist_draws(game, specialists, rng, len(base[0]), effects=effects))
+    shares = (score_member_weights(specialists, pools) if len(pools) > 1
+              else {"sports_simulator": 1.})
+    members = [(pools[name], weight) for name, weight in shares.items() if weight > 0]
+    away = np.concatenate([pool[0] for pool, _ in members])
+    home = np.concatenate([pool[1] for pool, _ in members])
+    regulation = tuple(np.concatenate([pool[2][side] for pool, _ in members]) for side in range(2))
+    weights = np.concatenate([np.full(len(pool[0]), weight / len(pool[0])) for pool, weight in members])
+    return (away, home, regulation), weights / weights.sum(), shares
+
+
 def _histogram(values, weights):
     unique, reverse = np.unique(values, return_inverse=True)
     counts = np.bincount(reverse, weights=weights)
@@ -304,7 +353,39 @@ def prepare_ratings(games, history, as_of):
     return fit_ratings(games[0], history, cutoff, exclude_game_ids=[game["id"] for game in games])
 
 
-def forecast_game(game, history, markets, conditions, as_of, calibration=None, *, ratings=None):
+def prepare_official_score_blend(games, history, as_of):
+    specialists = fit_score_specialists(games, history, as_of)
+    if specialists is None or not specialists.validation:
+        return specialists
+    validation = specialists.validation
+    # Reuse a ratings fit across the historical block. Every game being
+    # scored here is still in the future relative to that baseline fit.
+    while validation:
+        try:
+            ratings = prepare_ratings([row.game for row in validation], history, validation[0].as_of)
+        except InsufficientHistory:
+            validation = validation[len(validation) // 2 + 1:]
+        else:
+            break
+    if not validation:
+        return specialists
+    draws = 512
+    simulator = _football_scores if ratings.rules.football else _basketball_scores
+    rng = np.random.default_rng(183)
+    positions = np.linspace(0, len(validation) - 1, min(24, len(validation)), dtype=int)
+    evidence = []
+    for index in positions:
+        row = validation[index]
+        means, pace = matchup_means(row.game, ratings)
+        away, home, *_ = simulator(rng, means, np.zeros((draws, 2)), pace, ratings, row.game, draws=draws)
+        base = score_validation_probs(away, home, row.margin_lines, row.total_lines)
+        evidence.append(replace(row, predictions={**row.predictions, "sports_simulator": base}))
+    weights = fit_score_weights(evidence, specialists.weights)
+    return replace(specialists, weights=weights)
+
+
+def forecast_game(game, history, markets, conditions, as_of, calibration=None, *, ratings=None,
+                  official=False, specialists=None):
     """Fit inputs available as of this run and return coherent contract forecasts."""
     cutoff = min(timestamp(as_of), timestamp(game["start"]))
     if (ratings is None or ratings.sport != sport_name(game["sport"])
@@ -320,8 +401,19 @@ def forecast_game(game, history, markets, conditions, as_of, calibration=None, *
     effects = injury_effect + weather_effect
     simulator = _football_scores if ratings.rules.football else _basketball_scores
     away, home, pace_factor, regulation, extras = simulator(rng, means, effects, pace, ratings, game)
-    weights, values = _build_joint_market_tilt(markets or [], away, home, regulation, ratings.sport, calibration or {})
     independent_weights = np.full(DRAWS, 1 / DRAWS)
+    base = (away, home, regulation)
+    independent_scores = _weighted_score_summary(away, home, independent_weights)
+    if official:
+        # Keep this sports-only simulation as the existing prop model's input.
+        # The official game distribution combines the complete joint draws.
+        ensemble, weights, members = _official_distribution(game, specialists, rng, effects, base)
+        values = _official_markets(markets or [], ratings.sport, base, ensemble, weights, calibration or {})
+        simulation_weights = independent_weights
+        away, home, regulation = ensemble
+    else:
+        weights, values = _build_joint_market_tilt(markets or [], away, home, regulation, ratings.sport, calibration or {})
+        simulation_weights = weights
     scores = {"away": away, "home": home, "margin": home - away, "total": home + away}
     team_strength = weighted_strength_rows(game, ratings, means + np.mean(effects, axis=0))
     visuals = {key: _histogram(draw, weights) for key, draw in scores.items()}
@@ -332,7 +424,7 @@ def forecast_game(game, history, markets, conditions, as_of, calibration=None, *
     visuals["matchup"] = [row for row in team_strength if row["label"] not in primary_labels or row["label"] == "Tempo"]
     return {
         "projected": _weighted_score_summary(away, home, weights),
-        "independent_projected": _weighted_score_summary(away, home, independent_weights),
+        "independent_projected": independent_scores,
         "win": {name: float(np.dot(weights, outcome)) for name, outcome in
                 (("away", away > home), ("home", home > away), ("tie", home == away))},
         "markets": values,
@@ -341,9 +433,10 @@ def forecast_game(game, history, markets, conditions, as_of, calibration=None, *
                      "fit_as_of": ratings.context_as_of.isoformat(),
                      "pace_games": ratings.pace_games, "pace_estimate": pace, "weather_applied": weather_applied,
                      "efficiency_rating": rating_evidence,
-                     "injury_tags": injury_tags, "draws": DRAWS, "effective_draws": float(1 / (weights @ weights)),
+                     "injury_tags": injury_tags, "draws": len(weights), "effective_draws": float(1 / (weights @ weights)),
                      "teams": {side: ratings.sample_counts.get(identity(game[side]), 0) for side in ("away", "home")}},
-        "simulation": {"away": away.tolist(), "home": home.tolist(), "weights": weights.tolist(),
+        **({"model_version": OFFICIAL_SCORE_VERSION, "model_members": members} if official else {}),
+        "simulation": {"away": base[0].tolist(), "home": base[1].tolist(), "weights": simulation_weights.tolist(),
                        "pace_factor": pace_factor.tolist(),
                        "participation": {key: value.tolist() for key, value in participation.items()},
                        **{key: ({side: value.tolist() for side, value in data.items()} if isinstance(data, dict)
