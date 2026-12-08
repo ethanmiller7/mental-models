@@ -41,3 +41,14 @@ class PregameTravelTests(unittest.TestCase):
         game = {**self.game(), "schedule_observed_at": "2026-12-08T21:30:00Z"}
         travel = self.travel(game, [self.prior("A", "New York", "NY"), self.prior("H", "Chicago", "IL")])
         self.assertEqual(travel["status"], "missing")
+
+    def test_prior_season_is_not_used_for_current_rest_or_travel(self):
+        game = {**self.game(), "season": 2027}
+        old_game = {**self.prior("A", "New York", "NY", start="2025-12-12T23:00:00Z"), "season": 2026}
+        current_game = {**self.prior("H", "Chicago", "IL"), "season": 2027}
+        checks = build_pregame_inputs(game, [old_game, current_game], {}, self.captured)["checks"]
+        self.assertEqual(checks["travel"]["status"], "partial")
+        self.assertEqual(checks["travel"]["teams"], ["home"])
+        self.assertEqual(checks["travel"]["venues"]["home"]["previous_start"], current_game["start"])
+        self.assertEqual(checks["rest"]["rest_days"], {"home": 2})
+        self.assertEqual(checks["team_history"]["archived_games"], {"away": 1, "home": 1})

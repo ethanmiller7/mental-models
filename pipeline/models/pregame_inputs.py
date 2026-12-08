@@ -219,7 +219,12 @@ def _travel_venue(game, captured):
 
 
 def _rest_and_travel(game, start, records, captured):
-    recent = {side: records[side][0] if records[side] else None for side in SIDES}
+    season = number(game.get("season"))
+    season_records = {
+        side: [record for record in records[side] if season is None or number(record[2].get("season")) == season]
+        for side in SIDES
+    }
+    recent = {side: rows[0] if rows else None for side, rows in season_records.items()}
     known = {side: number((game.get(side) or {}).get("rest_days")) for side in SIDES}
     rest = {}
     for side in SIDES:
@@ -234,16 +239,18 @@ def _rest_and_travel(game, start, records, captured):
     locations = {}
     if venue:
         for side in SIDES:
-            if not recent[side] or (len(records[side]) > 1 and records[side][1][1] == recent[side][1]):
+            rows = season_records[side]
+            if not rows or (len(rows) > 1 and rows[1][1] == rows[0][1]):
                 continue
             prior = recent[side][2]
             if prior_venue := _travel_venue(prior, captured):
-                locations[side] = {"previous_game_id": str(prior["id"]), "previous": prior_venue, "current": venue}
+                locations[side] = {"previous_game_id": str(prior["id"]), "previous_start": stamp(rows[0][1]),
+                                   "previous": prior_venue, "current": venue}
     travel_status = _counts_status(tuple(side in locations for side in SIDES))
     travel_detail = {
-        "verified": "Prior and current game venue locations are recorded for both teams.",
-        "partial": "Prior and current game venue locations are recorded for one team.",
-        "missing": "No team has a sourced location for both its prior and current game venue.",
+        "verified": "Prior and current game venue locations are recorded for both teams this season.",
+        "partial": "Prior and current game venue locations are recorded for one team this season.",
+        "missing": "No team has a sourced location for both its prior and current game venue this season.",
     }[travel_status]
     travel_venues = [pair[end] for pair in locations.values() for end in ("previous", "current")]
     travel_sources = [venue["source"] for venue in travel_venues]
@@ -251,7 +258,8 @@ def _rest_and_travel(game, start, records, captured):
                           default=None)
     return (
         _check(_counts_status(tuple(side in rest for side in SIDES)),
-               "Rest interval evidence is available for the listed teams." if rest else "Rest intervals are not established.",
+               "Rest inputs use eligible records from the current season." if rest else
+               "Rest intervals could not be established from this season's archive.",
                sources=sources, observed=observed, rest_days=rest),
         _check(travel_status, travel_detail, sources=travel_sources, observed=travel_observed,
                teams=list(locations), venues=locations),
