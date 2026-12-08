@@ -7,7 +7,7 @@ import {resultsShell, selectedResultRecords, updateResults} from "./results.mjs"
 import {homePage} from "./home.mjs";
 
 const SLOT = 300_000;
-const STALE_AFTER = 35 * 60_000;
+const STALE_AFTER = 25 * 60_000;
 const content = document.querySelector("#content");
 const view = document.querySelector("#view");
 const sports = document.querySelector("#sports");
@@ -60,7 +60,10 @@ function filteredManifests(sport, filters) {
 }
 
 function setStatus(now) {
-  const checked = slate?.generated_at;
+  const updated = slate?.generated_at;
+  const broadCheck = slate?.checked_at;
+  const useBroadCheck = validDate(broadCheck) && (!validDate(updated) || new Date(broadCheck) > new Date(updated));
+  const checked = useBroadCheck ? broadCheck : updated;
   if (slateFailed) {
     feedStatus.textContent = slate ? "Update delayed" : "Schedule unavailable";
     statusDot.dataset.state = "stale";
@@ -72,7 +75,8 @@ function setStatus(now) {
     return;
   }
   const delayed = now - new Date(checked).getTime() >= STALE_AFTER;
-  feedStatus.textContent = `${delayed ? "Last checked" : "Updated"} ${timeLabel(checked)}`;
+  const status = delayed ? "Last checked" : useBroadCheck ? "Checked" : "Updated";
+  feedStatus.textContent = `${status} ${timeLabel(checked)}`;
   statusDot.dataset.state = delayed ? "stale" : "fresh";
   feedStatus.title = `${dateLabel(checked)} · ${timeLabel(checked)}`;
 }

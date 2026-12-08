@@ -6,6 +6,7 @@ on:
     paths:
       - '.github/workflows/pregame-capture.yml'
       - 'pipeline/pregame_backup.py'
+      - '.github/workflows/refresh-watchdog.sh'
   schedule:
     # Stagger this dedicated runner from the broad-refresh cron.
     - cron: '4,19,34,49 * * * *'
@@ -24,6 +25,24 @@ env:
   OMP_NUM_THREADS: '1'
 
 jobs:
+  refresh-watchdog:
+    if: >-
+      github.event.repository.private == false &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Start a catch-up refresh if the published feed is overdue
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/refresh-watchdog.sh
+
   capture:
     if: >-
       github.event.repository.private == false &&
