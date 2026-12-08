@@ -1,34 +1,65 @@
 .movement-panel .section-title { gap: 10px; }
 .movement-picker { min-width: 0; }
 .movement-picker select { max-width: 100%; }
-.movement-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; margin: 12px 0 16px; }
-.movement-stat { display: grid; gap: 5px; padding: 10px 12px; border: 1px solid var(--stroke-subtle); border-radius: 8px; background: var(--surface-raised); }
+.movement-stats {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+  margin: 14px 0 18px;
+}
+.movement-stat {
+  display: grid;
+  gap: 4px;
+  min-width: 0;
+  padding: 11px 13px;
+  border: 1px solid var(--stroke);
+  border-radius: 11px;
+  background: var(--surface-raised);
+  background: linear-gradient(145deg, color-mix(in srgb, var(--movement-color) 9%, var(--surface)), var(--surface));
+}
 .movement-stat span, .movement-stat small { color: var(--muted); font-size: .72rem; }
 .movement-stat span { display: flex; align-items: center; gap: 7px; }
-.movement-stat span::before { content: ""; width: 16px; border-top: 2px solid var(--movement-color); }
+.movement-stat span::before { content: ""; flex: 0 0 16px; border-top: 2px solid var(--movement-color); }
 .movement-stat.movement-polymarket span::before { border-top-style: dashed; }
-.movement-stat strong { color: var(--movement-color); font-size: 1.18rem; font-variant-numeric: tabular-nums; }
+.movement-stat strong {
+  color: var(--movement-color);
+  font-family: var(--font-display, inherit);
+  font-size: clamp(1.26rem, 3vw, 1.57rem);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.04em;
+  line-height: 1.15;
+}
 .movement-model { --movement-color: var(--purple-bright); }
 .movement-polymarket { --movement-color: var(--green); }
-.movement-plot { display: grid; grid-template-columns: 2.65rem minmax(0, 1fr); gap: 5px; }
-.movement-y, .movement-x { display: flex; justify-content: space-between; color: var(--muted); font-size: .72rem; font-variant-numeric: tabular-nums; }
+.movement-plot {
+  display: grid;
+  grid-template-columns: 2.65rem minmax(0, 1fr);
+  gap: 7px;
+  padding: 12px;
+  border: 1px solid var(--stroke-subtle);
+  border-radius: 12px;
+  background: linear-gradient(180deg, #161021, #0e0b15);
+}
+.movement-y, .movement-x { display: flex; justify-content: space-between; color: var(--dim); font-size: .72rem; font-variant-numeric: tabular-nums; }
 .movement-y { flex-direction: column; padding: 2px 0; }
 .movement-x { grid-column: 2; }
 .movement-chart { display: block; width: 100%; height: clamp(125px, 25vw, 200px); overflow: visible; }
 .movement-chart :is(path, line, circle) { vector-effect: non-scaling-stroke; }
-.movement-chart path { fill: none; stroke: var(--movement-color); stroke-width: 2; stroke-linejoin: round; }
+.movement-chart path { fill: none; stroke: var(--movement-color); stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .movement-chart .movement-polymarket path { stroke-dasharray: 5 4; }
 .movement-chart circle { fill: var(--surface); stroke: var(--movement-color); stroke-width: 1.5; }
 .movement-chart .movement-model circle { fill: var(--movement-color); }
 .movement-gridline { stroke: var(--stroke); }
 .movement-cutoff { stroke: var(--amber); stroke-dasharray: 3 4; }
-.movement-cutoff-note { margin: 10px 0; color: var(--amber); font-size: .74rem; }
-.movement-details summary { padding: 7px 0; color: var(--muted); cursor: pointer; font-size: .8rem; }
+.movement-cutoff-note { margin: 10px 0; color: var(--amber); font-size: .74rem; font-variant-numeric: tabular-nums; }
+.movement-details summary { width: fit-content; padding: 7px 0; color: var(--purple-bright); cursor: pointer; font-size: .8rem; }
+.movement-details summary:hover { color: var(--text); }
 .movement-details table { margin-top: 6px; }
 .movement-details :is(th, td):not(:first-child) { text-align: right; }
 
 @media (max-width: 480px) {
   .movement-panel .section-title { align-items: flex-start; flex-direction: column; }
-  .movement-plot { grid-template-columns: 2.35rem minmax(0, 1fr); }
+  .movement-plot { grid-template-columns: 2.05rem minmax(0, 1fr); gap: 4px; padding: 9px 8px; }
+  .movement-stat { padding: 9px 8px; }
   .movement-y, .movement-x { font-size: .66rem; }
 }
