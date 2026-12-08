@@ -51,6 +51,7 @@ jobs:
     outputs:
       changed: ${{ steps.release.outputs.changed }}
       digest: ${{ steps.release.outputs.digest }}
+      artifact_name: ${{ steps.release.outputs.artifact_name }}
     steps:
       - uses: actions/checkout@v6
       - uses: actions/setup-python@v6
@@ -257,6 +258,7 @@ jobs:
         run: |
           digest="$(python .github/workflows/site_digest.py dist)"
           printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+          printf 'artifact_name=github-pages-%s\n' "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
           if [[ -f "$BUNDLE/.published-sha256" && "$digest" == "$(< "$BUNDLE/.published-sha256")" ]]; then
             echo 'changed=false' >> "$GITHUB_OUTPUT"
           else
@@ -267,6 +269,7 @@ jobs:
       - uses: actions/upload-pages-artifact@v4
         if: steps.release.outputs.changed == 'true'
         with:
+          name: ${{ steps.release.outputs.artifact_name }}
           path: dist
           retention-days: 1
 
@@ -284,6 +287,8 @@ jobs:
     steps:
       - uses: actions/deploy-pages@v4
         id: deployment
+        with:
+          artifact_name: ${{ needs.generate.outputs.artifact_name }}
 
   checkpoint:
     needs: [generate, deploy]
@@ -297,7 +302,7 @@ jobs:
         uses: actions/download-artifact@v5
         continue-on-error: true
         with:
-          name: github-pages
+          name: ${{ needs.generate.outputs.artifact_name }}
           path: ${{ runner.temp }}/deployed-pages
       - name: Record the successful Pages deployment
         env:
