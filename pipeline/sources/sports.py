@@ -349,8 +349,9 @@ class SportsSources:
         payload = self.client.get_json(f"{ESPN}/{SPORT_PATHS[sport]}/scoreboard", params=params)
         if not isinstance(payload, dict) or not isinstance(payload.get("events"), list):
             raise ValueError(f"{sport} schedule response contained no event list")
-        self._scoreboards[key] = payload
-        return payload
+        snapshot = payload, datetime.now(timezone.utc).isoformat()
+        self._scoreboards[key] = snapshot
+        return snapshot
 
     def schedule(self, sport, date: date):
         """Return Central calendar day games using the provider's Eastern day boundaries."""
@@ -371,14 +372,15 @@ class SportsSources:
             raise RuntimeError(f"{sport} schedule unavailable for {date}")
         games = {}
         for key in keys:
-            for event in dates.get(key, {}).get("events", []):
+            payload, observed_at = dates.get(key, ({}, None))
+            for event in payload.get("events", []):
                 try:
                     game = _scoreboard_event(sport, event)
                 except (ValueError, TypeError) as exc:
                     LOG.warning("%s game skipped: %s", sport, exc)
                     continue
                 if game and datetime.fromisoformat(game["start"]).astimezone(CENTRAL).date() == date:
-                    games.setdefault(game["id"], game)
+                    games.setdefault(game["id"], {**game, "schedule_observed_at": observed_at})
         if sport in {"CBB", "WCBB"}:
             upcoming = [game for game in games.values() if game["status"] == "upcoming" and game["season"] is not None]
             if upcoming:

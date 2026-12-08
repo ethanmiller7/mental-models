@@ -13,7 +13,7 @@ class PregameInputsTests(unittest.TestCase):
         return {
             "id": "current", "sport": sport, "start": self.start, "status": "upcoming",
             "away": {"id": "A"}, "home": {"id": "H"}, "venue": {"id": "venue", "lat": 40, "lon": -80},
-            "source": "https://schedule.example",
+            "source": "https://schedule.example", "schedule_observed_at": stamp(self.captured),
         }
 
     def history(self, sport, identifier, *, start=None, **fields):
@@ -22,10 +22,12 @@ class PregameInputsTests(unittest.TestCase):
                 "score": {"away": 100, "home": 99}, **fields}
 
     def market(self, identifier, family, *, category="game_lines", **fields):
+        keys = {"moneyline": ("home", "away"), "spread": ("home", "away"), "total": ("over", "under")}
+        first, second = keys.get(family, ("yes", "no"))
         return {
             "id": identifier, "family": family, "category": category,
             "quoted_at": stamp(self.captured), "quote": {"status": "two_sided"},
-            "sides": [{"key": "one", "face": .52}, {"key": "other", "face": .48}], **fields,
+            "sides": [{"key": first, "face": .52}, {"key": second, "face": .48}], **fields,
         }
 
     def checklist(self, game, history=(), conditions=None, **kwargs):
@@ -120,8 +122,33 @@ class PregameInputsTests(unittest.TestCase):
         self.assertEqual(complete["weather"]["forecast_for"], self.start)
         missed = self.checklist(game, conditions={"weather": {**outdoor, "forecast_for": "2026-12-06T17:00:00Z"}})
         self.assertEqual(missed["weather"]["status"], "stale")
-        indoor = self.checklist(game, conditions={"weather": {"roof": "Closed", "roof_source": "https://team.example"}})
+        indoor = self.checklist(game, conditions={"weather": {"roof": "Closed", "roof_source": "https://team.example",
+                                                                    "observed_at": stamp(self.captured)}})
         self.assertEqual(indoor["weather"]["status"], "not_applicable")
+
+    def test_schedule_checks_require_a_source_observed_before_capture(self):
+        game = self.game("CBB")
+        for observation, expected in ((None, "partial"), (self.start, "conflicting")):
+            checks = self.checklist({**game, "schedule_observed_at": observation})
+            self.assertEqual(checks["schedule"]["status"], expected)
+            self.assertEqual(checks["venue"]["status"], expected)
+
+    def test_an_official_report_can_cover_a_game_without_player_exceptions(self):
+        official = {"state": "official", "source": "https://availability.example",
+                    "reported_at": stamp(self.captured), "covered_team_ids": ["A", "H"]}
+        checks = self.checklist(self.game("NBA"), conditions={"injury_coverage": official})
+        self.assertEqual(checks["availability"]["status"], "verified")
+        self.assertEqual(checks["availability"]["dated_reports"], 0)
+        for partial in ({**official, "covered_team_ids": ["H"]}, {**official, "reported_at": None}):
+            checks = self.checklist(self.game("NBA"), conditions={"injury_coverage": partial})
+            self.assertEqual(checks["availability"]["status"], "partial")
+
+    def test_ambiguous_main_lines_are_conflicting_regardless_of_order(self):
+        offers = [self.market("original", "spread", line=-3), self.market("alternate", "spread", line=-3.5)]
+        for markets in (offers, offers[::-1]):
+            quotes = self.checklist(self.game("NFL"), markets=markets)["quotes"]
+            self.assertEqual(quotes["status"], "conflicting")
+            self.assertEqual(quotes["markets"]["spread"]["market_ids"], ["alternate", "original"])
 
     def test_exact_main_quotes_and_nfl_role_counts(self):
         game = self.game("NFL")
