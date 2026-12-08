@@ -9,7 +9,7 @@ from .ratings import _location, _team_pace, identity, number, score_pair, sport_
 from .settings import SPORTS
 
 SIDES = ("away", "home")
-LINE_FAMILIES = ("moneyline", "spread", "total")
+LINE_FAMILIES = {"moneyline": {"home", "away"}, "spread": {"home", "away"}, "total": {"over", "under"}}
 FINAL_STATUSES = {"final", "completed", "status_final", "status_final_overtime"}
 OFFICIALLY_IN = {"active", "available"}
 OFFICIALLY_OUT = {"out", "inactive"}
@@ -37,21 +37,25 @@ def _counts_status(counts):
     return "verified" if present == len(counts) else "partial" if present else "missing"
 
 
-def _fixture_checks(game, start):
+def _fixture_checks(game, start, captured):
     source = game.get("source")
-    away, home = (identity(game.get(side)) for side in SIDES)
-    if start and game.get("id") and away and home and away != home:
-        schedule = _check(
-            "verified" if source else "partial", "Scheduled opponents and start recorded.",
-            sources=(source,), observed=_time(game.get("observed_at")), scheduled_start=stamp(start),
-        )
+    seen = _time(game.get("schedule_observed_at"))
+    team_ids = [(game.get(side) or {}).get("id") for side in SIDES]
+    has_fixture = bool(start and game.get("id") and all(team_ids) and str(team_ids[0]) != str(team_ids[1]))
+    if seen is not None and seen > captured:
+        status, detail = "conflicting", "The schedule was recorded after the forecast capture."
+    elif source and seen is not None:
+        status, detail = "verified", "Scheduled opponents and start were checked against the scoreboard."
     else:
-        schedule = _check("missing", "Scheduled opponents or start could not be verified.", sources=(source,))
+        status, detail = "partial", "Scheduled opponents and start were recorded with incomplete source timing."
+    schedule = (_check(status, detail, sources=(source,), observed=seen, scheduled_start=stamp(start))
+                if has_fixture else _check("missing", "Scheduled opponents or start could not be verified."))
     venue = game.get("venue") or {}
-    if venue.get("name") or venue.get("id"):
-        venue_check = _check("verified" if source else "partial", "Scheduled venue recorded.", sources=(source,))
+    if has_fixture and (venue.get("name") or venue.get("id")):
+        venue_detail = "Scheduled venue was checked against the scoreboard." if status == "verified" else detail
+        venue_check = _check(status, venue_detail, sources=(source,), observed=seen, venue=venue.get("name"))
     else:
-        venue_check = _check("missing", "No venue name or identifier was recorded.", sources=(source,))
+        venue_check = _check("missing", "No venue was recorded for the identified fixture.")
     return schedule, venue_check
 
 
@@ -191,7 +195,30 @@ def _pace_and_efficiency(game, records, rules, conditions, captured, training):
                         archived_games=counts)
 
 
-def _rest_and_travel(game, start, records):
+def _travel_venue(game, captured):
+    venue = game.get("venue") or {}
+    if not isinstance(venue, dict):
+        return None
+    source = venue.get("source") or game.get("details_source") or game.get("source")
+    if not isinstance(source, str) or not source.strip():
+        return None
+    reported = venue.get("observed_at") or game.get("schedule_observed_at") or game.get("observed_at")
+    observed = _time(reported) if reported else None
+    if reported and (observed is None or observed > captured):
+        return None
+    location = {key: venue[key] for key in ("id", "name", "city", "state", "country") if venue.get(key)}
+    if not (location.get("id") or location.get("name")):
+        return None
+    if (point := _location(game)) is not None and -90 <= point[0] <= 90 and -180 <= point[1] <= 180:
+        location["coordinates"] = list(point)
+    if "coordinates" not in location and not (location.get("city") and location.get("state")):
+        return None
+    if observed is not None:
+        location["observed_at"] = stamp(observed)
+    return {**location, "source": source}
+
+
+def _rest_and_travel(game, start, records, captured):
     recent = {side: records[side][0] if records[side] else None for side in SIDES}
     known = {side: number((game.get(side) or {}).get("rest_days")) for side in SIDES}
     rest = {}
@@ -200,26 +227,43 @@ def _rest_and_travel(game, start, records):
             rest[side] = known[side]
         elif start and recent[side]:
             rest[side] = round((start - recent[side][1]).total_seconds() / 86400, 2)
-    venue_known = _location(game) is not None
-    travel = [side for side in SIDES if venue_known and recent[side] and _location(recent[side][2]) is not None]
     previous = {side: [record] if record else [] for side, record in recent.items()}
     sources, observed = _history_evidence(previous)
     sources.append(game.get("source"))
+    venue = _travel_venue(game, captured)
+    locations = {}
+    if venue:
+        for side in SIDES:
+            if not recent[side] or (len(records[side]) > 1 and records[side][1][1] == recent[side][1]):
+                continue
+            prior = recent[side][2]
+            if prior_venue := _travel_venue(prior, captured):
+                locations[side] = {"previous_game_id": str(prior["id"]), "previous": prior_venue, "current": venue}
+    travel_status = _counts_status(tuple(side in locations for side in SIDES))
+    travel_detail = {
+        "verified": "Prior and current game venue locations are recorded for both teams.",
+        "partial": "Prior and current game venue locations are recorded for one team.",
+        "missing": "No team has a sourced location for both its prior and current game venue.",
+    }[travel_status]
+    travel_venues = [pair[end] for pair in locations.values() for end in ("previous", "current")]
+    travel_sources = [venue["source"] for venue in travel_venues]
+    travel_observed = max((_time(venue["observed_at"]) for venue in travel_venues if "observed_at" in venue),
+                          default=None)
     return (
         _check(_counts_status(tuple(side in rest for side in SIDES)),
                "Rest interval evidence is available for the listed teams." if rest else "Rest intervals are not established.",
                sources=sources, observed=observed, rest_days=rest),
-        _check(_counts_status(tuple(side in travel for side in SIDES)),
-               "Current and previous venue coordinates are recorded for the listed teams."
-               if travel else "No complete current and previous venue coordinate pair was recorded.",
-               sources=sources, observed=observed, teams=travel),
+        _check(travel_status, travel_detail, sources=travel_sources, observed=travel_observed,
+               teams=list(locations), venues=locations),
     )
 
 
 def _availability(game, conditions, captured):
     coverage = conditions.get("injury_coverage") or {}
     source = coverage.get("source")
-    teams = {identity(game.get(side)) for side in SIDES} - {""}
+    teams = {identity((game.get(side) or {}).get("id")) for side in SIDES} - {""}
+    covered = {identity(team) for team in (coverage.get("covered_team_ids") or ())} & teams
+    official_time = _time(coverage.get("observed_at") or coverage.get("reported_at"))
     reports = [report for report in conditions.get("injuries") or () if report.get("source")
                and identity(report.get("team_id")) in teams and (report.get("id") or report.get("name"))]
     verified = {}
@@ -241,17 +285,21 @@ def _availability(game, conditions, captured):
             previous[1].add(state)
     sources = [source, *(report.get("source") for report in reports)]
     observed = max((record[0] for record in verified.values()), default=None)
+    if official_time is not None and official_time <= captured:
+        observed = max(observed or official_time, official_time)
     conflict = any(states & OFFICIALLY_IN and states & OFFICIALLY_OUT for _, states in verified.values())
-    if conflict or (later and not verified and not untimed):
+    if conflict or (official_time is not None and official_time > captured) or (later and not verified and not untimed):
         status, detail = "conflicting", "Availability records disagree or were first seen after capture."
-    elif coverage.get("state") == "official" and source:
-        status, detail = "verified", "An official matchup report was recorded. Unlisted players are unconfirmed."
-    elif verified or untimed or coverage.get("state") == "partial":
-        status, detail = "partial", "Some availability reports are present. Other players remain unconfirmed."
+    elif (coverage.get("state") == "official" and source and official_time is not None
+          and len(teams) == 2 and covered == teams and not later):
+        status, detail = "verified", "A timely official report covers both teams. Unlisted players remain unconfirmed."
+    elif verified or untimed or covered or coverage.get("state") in {"partial", "official"}:
+        status, detail = "partial", "The available evidence does not establish timely official coverage for both teams."
     else:
-        status, detail = "missing", "No verified availability report was recorded. Player status remains unknown."
+        status, detail = "missing", coverage.get("message") or "No verified availability report was recorded."
+        detail += " Player status remains unknown."
     return _check(status, detail, sources=sources, observed=observed, dated_reports=len(verified),
-                  untimed_reports=untimed, post_capture_reports=later)
+                  covered_teams=len(covered), untimed_reports=untimed, post_capture_reports=later)
 
 
 def _weather_and_roof(game, start, conditions, captured):
@@ -272,7 +320,8 @@ def _weather_and_roof(game, start, conditions, captured):
     if conflicting:
         roof = _check("conflicting", "Roof sources disagree or the report was first seen after capture.", sources=(roof_source,))
     elif roof_state in {"closed", *outdoor_states}:
-        roof = _check("verified" if roof_source else "partial", f"Roof status recorded as {roof_state}.",
+        roof_verified = roof_source and seen is not None
+        roof = _check("verified" if roof_verified else "partial", f"Roof status recorded as {roof_state}.",
                       sources=(roof_source,), observed=seen)
     else:
         roof = _check("missing", "No open, outdoor or closed roof state was verified.", sources=(roof_source,))
@@ -282,7 +331,7 @@ def _weather_and_roof(game, start, conditions, captured):
         weather_times["forecast_at"] = stamp(issued)
     if target:
         weather_times["forecast_for"] = stamp(target)
-    if conflicting or (issued and issued > captured):
+    if conflicting or (issued and issued > (seen or captured)):
         status, detail = "conflicting", "Weather or roof information conflicts with the pregame capture."
     elif roof_state == "closed" and roof["status"] == "verified":
         status, detail = "not_applicable", "The venue was reported closed to outdoor conditions."
@@ -291,7 +340,8 @@ def _weather_and_roof(game, start, conditions, captured):
     else:
         wind, rain, gust, temperature = [number(weather.get(key)) for key in
                                         ("wind_mph", "precip_probability", "gust_mph", "temperature_f")]
-        if source and target and wind is not None and wind >= 0 and rain is not None and 0 <= rain <= 1:
+        if (source and start and target and seen and issued and wind is not None
+                and wind >= 0 and rain is not None and 0 <= rain <= 1):
             status, detail = "verified", "Kickoff-hour wind and precipitation forecasts were recorded."
         elif any(value is not None for value in (wind, rain, gust, temperature)):
             status, detail = "partial", "Only some verifiable kickoff weather details were recorded."
@@ -312,27 +362,36 @@ def _market_evidence(markets, captured):
         quoted = _time(market.get("quoted_at"))
         sides = market.get("sides") or []
         prices = [number(side.get("face")) for side in sides]
-        complete = len(sides) == 2 and len({side.get("key") for side in sides if side.get("key")}) == 2 and all(
+        keys = {side.get("key") for side in sides}
+        line = number(market.get("line"))
+        exact_terms = (category != "game_lines" or (keys == LINE_FAMILIES.get(family) and
+                       (family == "moneyline" or line is not None)))
+        complete = len(sides) == 2 and len(keys - {None, ""}) == 2 and exact_terms and all(
             price is not None and 0 <= price <= 1 for price in prices)
         quote_status = (market.get("quote") or {}).get("status")
         status = ("conflicting" if quote_status == "crossed" or (quoted and quoted > captured) else
                   "stale" if quoted and captured - quoted > timedelta(minutes=10) else
-                  "verified" if complete and quoted else "partial" if complete or quote_status == "one_sided" else
-                  "missing")
+                  "verified" if complete and quoted and quote_status == "two_sided" else
+                  "partial" if sides or quote_status == "one_sided" else "missing")
         entry = {"market_id": str(market["id"]), "status": status}
         if quote_status:
             entry["provider_status"] = quote_status
         if quoted is not None:
             entry["quoted_at"] = stamp(quoted)
-        if (line := number(market.get("line"))) is not None:
+        if line is not None:
             entry["line"] = line
         if category == "game_lines" and family in LINE_FAMILIES:
-            lines[family] = entry
+            previous = lines.get(family)
+            if previous is None:
+                lines[family] = entry
+            elif previous != entry:
+                ids = previous.get("market_ids") or [previous["market_id"]]
+                lines[family] = {"status": "conflicting", "market_ids": sorted(set(ids + [entry["market_id"]]))}
         elif category == "player_props":
             prop_quotes[entry["market_id"]] = status
     states = {entry["status"] for entry in lines.values()}
     if "conflicting" in states:
-        status, detail = "conflicting", "An exact game-line quote had crossed prices or a time after capture."
+        status, detail = "conflicting", "A game line had inconsistent terms, crossed prices, or a time after capture."
     elif states == {"stale"}:
         status, detail = "stale", "The matched game-line quotes were more than 10 minutes old."
     elif len(lines) == len(LINE_FAMILIES) and states == {"verified"}:
@@ -351,11 +410,11 @@ def _player_roles(game, props, prop_quotes, nfl_roles, captured):
     entries = {key: (props or {}).get(key) or {} for key in prop_quotes}
     supported = sum(bool(value.get("sides")) and (number(value.get("training_games")) or 0) > 0
                     for value in entries.values())
-    status = "verified" if supported and supported == len(entries) else "partial" if supported else "missing"
-    detail = ("Player projection and training evidence are available for the counted prop markets."
-              if supported else "No offered prop market had both a player projection and a recorded training sample."
-              if entries else "No exact prop markets were returned.")
-    evidence = {"offered_markets": len(entries), "priced_markets": sum(value == "verified" for value in prop_quotes.values()),
+    priced = sum(value == "verified" for value in prop_quotes.values())
+    status = "verified" if supported and supported == priced == len(entries) else "partial" if supported else "missing"
+    detail = (f"{supported} of {len(entries)} offered props have projection history. "
+              f"{priced} have verified quotes." if entries else "No exact prop markets were returned.")
+    evidence = {"offered_markets": len(entries), "priced_markets": priced,
                 "markets_with_projection_history": supported}
     missing = Counter(value["reason"] for value in entries.values() if value.get("reason"))
     if missing:
@@ -363,7 +422,7 @@ def _player_roles(game, props, prop_quotes, nfl_roles, captured):
     if game["sport"] == "NBA":
         return _check(status, detail, **evidence)
     roles = nfl_roles or {}
-    role_counts = {}
+    role_counts, role_teams = {}, {}
     role_sources = []
     role_times = []
     team_ids = {identity(game.get(side)) for side in SIDES}
@@ -386,10 +445,15 @@ def _player_roles(game, props, prop_quotes, nfl_roles, captured):
                 role_sources.append(report["source"])
                 role_times.append(observed)
         role_counts[label] = len(qualified)
-    if any(role_counts.values()) and status == "missing":
-        status, detail = "partial", "Official NFL role reports were recorded. Prop projection evidence is unavailable."
+        role_teams[label] = len({team for team, _ in qualified})
+    if status == "verified" and any(count < 2 for count in role_teams.values()):
+        status = "partial"
+    elif any(role_counts.values()) and status == "missing":
+        status = "partial"
+    detail += (f" Official NFL reports cover {role_counts['starters']} starter confirmations "
+               f"and {role_counts['actives']} active-player confirmations.")
     return _check(status, detail, sources=role_sources, observed=max(role_times, default=None),
-                  official_reports=role_counts, **evidence)
+                  official_reports=role_counts, official_report_teams=role_teams, **evidence)
 
 
 def build_pregame_inputs(game, history, conditions, captured, *, markets=None, training=None, props=None, nfl_roles=None):
@@ -400,9 +464,9 @@ def build_pregame_inputs(game, history, conditions, captured, *, markets=None, t
     start = _time(game.get("start"))
     rules = SPORTS[game["sport"]]
     histories = _match_histories(game, history, rules, min(captured, start) if start else captured)
-    schedule, venue = _fixture_checks(game, start)
+    schedule, venue = _fixture_checks(game, start, captured)
     pace, efficiency = _pace_and_efficiency(game, histories, rules, conditions, captured, training)
-    rest, travel = _rest_and_travel(game, start, histories)
+    rest, travel = _rest_and_travel(game, start, histories, captured)
     quotes, prop_quotes = _market_evidence(markets, captured)
     return {
         "captured_at": stamp(captured),

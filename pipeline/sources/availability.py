@@ -84,8 +84,8 @@ def _entry(name, status, team, source, reported_at, *, player_id=None, position=
     }
 
 
-def _coverage(state, message, source=None):
-    return {"state": state, "message": message, "source": source}
+def _coverage(state, message, source=None, **evidence):
+    return {"state": state, "message": message, "source": source, **evidence}
 
 
 def _nba_pdf_links(html, cutoff):
@@ -142,10 +142,11 @@ def _nba_report(text, game, source, published):
             rows.append(record)
     if not present:
         return None
-    complete = len(present - pending) == 2
+    covered = present - pending
+    complete = len(covered) == 2
     coverage = _coverage("official" if complete else "partial",
                          "NBA injury report" if complete else "NBA injury report is available for part of this matchup.",
-                         source)
+                         source, reported_at=stamp(published), covered_team_ids=sorted(covered))
     return rows, coverage
 
 
@@ -260,16 +261,22 @@ class Availability:
         source = f"{ESPN_NFL}?event={game['id']}"
         rows = {}
         teams = {str(game[side]["id"]): game[side] for side in ("away", "home")}
-        available = False
+        covered = set()
+        observed = None
         try:
             official = self._text(NFL_URL)
+            observed = stamp(now())
             title = re.search(r"<title>[^<]*Week\s+(\d+)\s+of the\s+(\d{4})\s+Season", official, re.I)
             if title and int(title.group(1)) == game.get("week") and int(title.group(2)) == game.get("season"):
                 for name, table in NFL_TABLE.findall(official):
-                    team = next((team for team in teams.values() if name_key(team["name"]).endswith(name_key(name))), None)
-                    if team is None:
+                    heading = name_key(_plain(name))
+                    matches = [team for team in teams.values() if heading and heading in {
+                        name_key(team["name"]), name_key(team["name"].split()[-1]),
+                    }]
+                    if len(matches) != 1:
                         continue
-                    available = True
+                    team, = matches
+                    covered.add(str(team["id"]))
                     for row in re.findall(r"<tr\b[^>]*>(.*?)</tr>", table, re.S):
                         fields = [_plain(value) for value in re.findall(r"<td\b[^>]*>(.*?)</td>", row, re.S)]
                         if len(fields) == 5:
@@ -307,12 +314,14 @@ class Availability:
                     rows[item["team_id"], name_key(item["name"])] = item
             except (SourceError, OSError, ValueError):
                 pass
+        complete = covered == set(teams)
         return list(rows.values()), _coverage(
-            "official" if available else "partial" if rows else "pending",
-            "NFL injury report and available game-day designations." if available else
-            "Recent availability reports sourced to this matchup." if rows else
+            "official" if complete else "partial" if covered or rows else "pending",
+            "NFL week injury report covers both teams." if complete else
+            "Availability reports cover part of this matchup." if covered or rows else
             "No verified game availability reports are available yet.",
-            NFL_URL if available else source,
+            NFL_URL if covered else source,
+            observed_at=observed if covered else None, covered_team_ids=sorted(covered),
         )
 
     def for_game(self, game):
@@ -367,6 +376,8 @@ class Availability:
                     item = _entry(player, row.get("status"), game[side], source, stamp(posted))
                     if item:
                         injuries.append(item)
-            return injuries, _coverage("official", "Official conference availability report.", source)
+            return injuries, _coverage("official", "Official conference availability report.", source,
+                                       reported_at=stamp(posted),
+                                       covered_team_ids=sorted(str(game[side]["id"]) for side in rosters))
         source = reports[0][2] if len(reports) == 1 else None
         return [], _coverage("pending", "No official conference availability report has been verified for this matchup.", source)

@@ -387,18 +387,38 @@ function nuggetsTab(game) {
   </ul></section>`;
 }
 
-function inputChecklist(receipt) {
+function inputChecklist(receipt, sport) {
   const checks = Object.entries(receipt?.checks ?? {});
   if (!checks.length) return empty("No pregame checklist");
   const label = (key) => key.replaceAll("_", " ").replace(/^./, (letter) => letter.toUpperCase());
-  const checkLabels = {quotes: "Polymarket quotes", player_roles: "Player roles"};
+  const checkLabels = {quotes: "Polymarket quotes", player_roles: sport === "NFL" ? "Props and roster reports" : "Prop inputs",
+    travel: "Travel context"};
+  const evidence = (key, check) => {
+    const notes = [];
+    if (validDate(check.observed_at)) notes.push(`Recorded ${dateStamp(check.observed_at)} at ${timeLabel(check.observed_at)}.`);
+    if (key === "quotes" && check.markets) {
+      notes.push(...["moneyline", "spread", "total"].map((family) => {
+        const quote = check.markets[family];
+        const line = finite(quote?.line) ? ` (${decimal(quote.line)})` : "";
+        return `${label(family)}${line} · ${label(quote?.status ?? "missing")}`;
+      }));
+    }
+    if (key === "travel" && check.venues) {
+      const place = (venue) => [venue?.city, venue?.state].filter(Boolean).join(", ") || venue?.name || DASH;
+      for (const side of ["away", "home"]) {
+        const pair = check.venues[side];
+        if (pair) notes.push(`${label(side)} · ${place(pair.previous)} → ${place(pair.current)}`);
+      }
+    }
+    return notes.length ? `<p class="inline-note">${notes.map(safe).join(" • ")}</p>` : "";
+  };
   return `<section class="panel"><div class="section-title"><h2>Pregame input checklist</h2></div>
     <p class="inline-note">Coverage recorded ${dateStamp(receipt.captured_at)} at ${timeLabel(receipt.captured_at)}.</p>
     <div class="scroll-table"><table><thead><tr>
       <th scope="col">Input</th><th scope="col">Status</th><th scope="col">Evidence</th>
     </tr></thead><tbody>${checks.map(([key, check]) => `<tr>
       <th scope="row">${safe(checkLabels[key] ?? label(key))}</th><td>${safe(label(check.status ?? "unknown"))}</td>
-      <td>${safe(check.detail ?? "")}${(check.sources ?? []).map((source) => ` ${sourceLink(source)}`).join("")}</td>
+      <td>${safe(check.detail ?? "")}${(check.sources ?? []).map((source) => ` ${sourceLink(source)}`).join("")}${evidence(key, check)}</td>
     </tr>`).join("")}</tbody></table></div></section>`;
 }
 
@@ -543,7 +563,7 @@ export function gameHub(game, route, now, hasProps) {
     visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),
     nuggets: () => nuggetsTab(game),
     injuries: () => injuriesTab(game, visible.eligible),
-    inputs: () => inputChecklist(game.pregame_inputs),
+    inputs: () => inputChecklist(game.pregame_inputs, game.sport),
   };
   return {
     tab, markets,

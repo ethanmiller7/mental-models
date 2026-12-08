@@ -200,6 +200,7 @@ class Weather:
             precip = _number((period.get("probabilityOfPrecipitation") or {}).get("value"))
             weather.update({
                 "source": url, "forecast_at": (forecast or {}).get("updateTime"),
+                "observed_at": stamp(now()),
                 "forecast_for": period["startTime"], "summary": period.get("shortForecast"),
                 "temperature_f": temperature, "wind_mph": _wind(period.get("windSpeed")),
                 "precip_probability": precip / 100 if precip is not None else None,
