@@ -138,9 +138,10 @@ h3 { font-size: 1rem; font-weight: 690; }
 }
 .game-card:is(:hover, :focus-visible) .card-arrow { transform: translateX(2px) rotate(45deg); }
 .card-teams { padding: 2px var(--card-inset); }
-.card-team-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 9px; min-height: 62px; padding: 10px 0; }
+.card-team-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 9px; min-height: 62px; padding: 8px 0; }
 .card-team-row + .card-team-row { border-top: 1px solid var(--stroke-subtle); }
 .card-team-row .team-name { font-size: .94rem; }
+.card-probabilities { display: grid; justify-items: end; gap: 2px; }
 .card-win {
   min-width: 66px;
   padding: 5px 8px;
@@ -157,6 +158,13 @@ h3 { font-size: 1rem; font-weight: 690; }
 }
 .card-win-lead { border-color: #b77df33d; background: #a855f71b; color: #f2deff; }
 .card-win-unavailable { color: var(--dim); }
+.card-market {
+  margin-inline-end: 9px;
+  color: var(--dim);
+  font-size: .7rem;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
 .badge { display: inline-flex; align-items: center; border: 1px solid; border-radius: 6px; color: #c5bfd0; background: #b6b1c20b; border-color: #b6b1c22e; padding: 4px 6px; font-size: .67rem; font-weight: 760; letter-spacing: .026em; white-space: nowrap; }
 .badge.mental { color: #e5c7ff; background: #a855f725; border-color: #a855f766; box-shadow: 0 0 11px #a855f727; }
 .badge.strong { color: #9aedbe; background: #12744440; border-color: #4ae69752; }

@@ -67,18 +67,23 @@ export function gameCard(game, now) {
   const homeName = game.home?.name || game.home;
   const higher = finite(home.model) && finite(away.model) && pct(home.model) !== pct(away.model)
     ? Math.max(home.model, away.model) : null;
-  const accessibility = rows.map(({team, model}) => `${team?.name || team}: ${finite(model) ? pct(model) : "unavailable"}`).join(", ");
+  const accessibility = rows.map(({team, model, market}) =>
+    `${team?.name || team}, model ${finite(model) ? pct(model) : "unavailable"}${finite(market) ? `, Polymarket ${pct(market)}` : ""}`
+  ).join(". ");
   return `<a class="card game-card" href="${routeLink(game.sport, "game", game.id)}"
-      aria-label="${safe(awayName)} at ${safe(homeName)}. Model win chances, ${safe(accessibility)}. Open matchup">
+      aria-label="${safe(awayName)} at ${safe(homeName)}. Win chances. ${safe(accessibility)}. Open matchup">
     <div class="card-head">
       <span class="card-schedule"><time class="card-clock" datetime="${safe(game.start)}">${timeLabel(game.start)}</time>
         ${frozen.label ? `<span class="freeze-state">${safe(frozen.label)}</span>` : ""}</span>
       <span class="card-win-label">Model Win %<span class="card-arrow" aria-hidden="true"></span></span>
     </div>
     <div class="card-teams">
-      ${rows.map(({team, model, role}) => `<div class="card-team-row">
+      ${rows.map(({team, model, market, role}) => `<div class="card-team-row">
         ${matchupTeamLabel(team, role, game.sport)}
-        <span class="card-win${model === higher && finite(model) ? " card-win-lead" : ""}${finite(model) ? "" : " card-win-unavailable"}">${pct(model)}</span>
+        <span class="card-probabilities">
+          <span class="card-win${model === higher && finite(model) ? " card-win-lead" : ""}${finite(model) ? "" : " card-win-unavailable"}">${pct(model)}</span>
+          ${finite(market) ? `<span class="card-market">Polymarket ${pct(market)}</span>` : ""}
+        </span>
       </div>`).join("")}
     </div>
   </a>`;
