@@ -31,7 +31,7 @@ from pipeline.sources.polymarket import Polymarket
 
 LOG = logging.getLogger(__name__)
 PREGAME_WINDOW = timedelta(minutes=65)
-BROAD_REFRESH_MAX_AGE = timedelta(minutes=20)
+BROAD_REFRESH_MAX_AGE = timedelta(minutes=15)
 PREGAME_GUARD_WAIT = timedelta(minutes=8)
 GRADE_BATCH = 40
 GRADE_RETRY = timedelta(minutes=20)
@@ -565,7 +565,7 @@ class Pipeline:
         self.journal.trim_working(started)
         self._save_slate(previous, games, date, sources)
         if not active_only and forecast_upcoming and any(schedule is not None for schedule in schedules.values()):
-            write_json(self.broad_refresh_path, {"started_at": stamp(started)})
+            write_json(self.broad_refresh_path, {"started_at": stamp(started), "checked_at": stamp(self.clock())})
         LOG.info("Refreshed %d upcoming projections from %d scheduled games", updated_count, len(games))
         research = []
         for key, (offered, quoted_at, conditions, conditions_at) in quotes.items():

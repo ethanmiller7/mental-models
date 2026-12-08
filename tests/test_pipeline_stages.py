@@ -78,14 +78,15 @@ class PipelineStageTest(unittest.TestCase):
             stage.refresh(active_only=True)
             self.assertEqual(read_json(candidate)["captured_at"], stamp(first_check))
 
-            self.clock = first_check + timedelta(minutes=19)
+            self.clock = first_check + timedelta(minutes=14)
             stage.grade()
             self.assertEqual(read_json(stage.broad_refresh_path)["started_at"], stamp(first_check))
 
-            self.clock = first_check + timedelta(minutes=21)
+            self.clock = first_check + timedelta(minutes=15)
             stage.refresh(active_only=True)
             self.assertEqual(read_json(candidate)["captured_at"], stamp(self.clock))
-            self.assertEqual(read_json(stage.broad_refresh_path)["started_at"], stamp(self.clock))
+            self.assertEqual(read_json(stage.broad_refresh_path),
+                             {"started_at": stamp(self.clock), "checked_at": stamp(self.clock)})
             self.assertIsNone(stage.journal.at("frozen", self.game()))
 
     def test_records_final_lines_and_resolves_missing_settlement_without_edits(self):

@@ -438,7 +438,10 @@ def _feed_files(state):
                                     **({"news": True} if details.get("news_movement") else {})}
             yield path, {**bundle, "version": version}
         games.append(published)
+    broad_refresh = read_json(state / "working" / "broad_refresh.json", {})
+    yield "data/refresh.json", {"schema": SCHEMA, **_fields(broad_refresh, ("started_at", "checked_at"))}
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
+                              "checked_at": broad_refresh.get("checked_at"),
                               "sources": slate.get("sources", {}), "nugget_coverage": nugget_coverage}
     results = [current for frozen in frozen_records if (current := _current_result(frozen)) is not None]
     result_games = {(*_key(row), row["scheduled_start"]) for row in results}
