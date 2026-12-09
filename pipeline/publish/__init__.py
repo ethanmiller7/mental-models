@@ -11,6 +11,7 @@ from pathlib import Path
 from pipeline.common import COLLEGE_BASKETBALL, MATCHUP_TEAM_FIELDS, SPORTS, day, digest, instant, json_bytes, read_json, write_json
 from pipeline.ledger.disagreements import disagreement_entries, disagreement_scorecard
 from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
+from pipeline.ledger.large_gaps import large_gap_entries, large_gap_scorecard
 from pipeline.ledger.metrics import GRADE_KEYS, health, model_winner_side, summary
 from pipeline.ledger.news_movement import news_movement
 from pipeline.ledger.observations import observation_summary
@@ -301,6 +302,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
     execution_rows = []
     after_cost_rows = []
     disagreement_rows = []
+    gap_rows = []
     shadow_entries = []
     prop_trials = []
     minutes_trials = []
@@ -331,6 +333,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
         _mark_prop_skips(frozen, game_rows)
         rows.extend(game_rows)
         disagreement_rows.extend(disagreement_entries(frozen, grades))
+        gap_rows.extend(large_gap_entries(frozen, grades))
         execution_rows.extend(paper_rows(frozen, grades, last_quote))
         game_key_at_start = (*_key(frozen), frozen["scheduled_start"])
         after_cost_rows.extend(after_cost_paper_rows(frozen, grades, last_quote,
@@ -378,6 +381,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
     return archives, {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics,
                       "prop_records": prop_records(frozen_rows), "line_records": line_records, "result_signals": result_signals,
                       "game_line_tracks": line_tracks, "disagreements": disagreement_scorecard(disagreement_rows),
+                      "large_gaps": large_gap_scorecard(gap_rows),
                       "shadow": shadow_scorecard(shadow_entries), "shadow_experiments": shadow_experiments(shadow_entries),
                       "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
                       "after_cost": paper_summary(after_cost_rows, stress=True)}
