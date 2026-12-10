@@ -60,14 +60,26 @@ def _parallel(items, operation, workers=6):
         return {future[task]: task.result() for task in as_completed(future)}
 
 
-def _enriched_history(team_games, players, recent):
+def _enriched_history(team_games, players, recent, *, prefer_verified=False):
     boxes = defaultdict(list)
     for player in players or ():
         if player.get("game_id"):
             boxes[str(player["game_id"])].append(player)
     games = {str(game["id"]): game for game in team_games or ()}
     for game in recent:
-        games.setdefault(str(game["id"]), game)
+        identifier = str(game["id"])
+        games.setdefault(identifier, game)
+        if prefer_verified and game.get("players"):
+            prior = games[identifier]
+            same_teams = all(str(game[side]["id"]) == str(prior[side]["id"]) for side in ("away", "home"))
+            if same_teams and instant(game["start"]) == instant(prior["start"]):
+                rows = {(str(row.get("team_id")), str(row.get("id"))): row for row in boxes[identifier]}
+                for row in game["players"]:
+                    key = str(row.get("team_id")), str(row.get("id"))
+                    archive = rows.get(key, {})
+                    rows[key] = {**archive, **row, "stats": {**(archive.get("stats") or {}), **(row.get("stats") or {})}}
+                boxes[identifier] = list(rows.values())
+                games[identifier] = {**prior, **game}
     return [{**game, "players": boxes.get(identifier) or game.get("players", [])}
             for identifier, game in games.items()]
 
@@ -75,14 +87,17 @@ def _enriched_history(team_games, players, recent):
 def _injuries(conditions, tags):
     output = []
     for injury in conditions.get("injuries") or ():
-        keys = (identity(injury.get(field)) for field in ("id", "player_id", "name"))
-        applied = next((tags[key] for key in keys if key in tags), {})
+        team = identity(injury.get("team_id") or injury.get("team"))
+        keys = tuple(identity(injury.get(field)) for field in ("id", "player_id", "name"))
+        match_keys = tuple((team, key) for key in keys if key) + keys
+        applied = next((tags[key] for key in match_keys if key in tags), {})
         probability = applied.get("play_probability", injury.get("play_probability"))
         impact = applied.get("has_estimated_score_impact", False)
         tag = None
         if impact and probability is not None:
             tag = "Factored into model" if probability in {0, 1} else "Uncertain — model blends scenarios"
-        output.append({**injury, "probability": probability, "factored": impact, "tag": tag})
+        output.append({**injury, "probability": probability, "factored": impact, "tag": tag,
+                       **({"score_impact": applied["score_impact"]} if applied.get("score_impact") else {})})
     return output
 
 
@@ -258,11 +273,11 @@ class Pipeline:
 
     def _history(self, sport, date, tracked):
         team_games = _source(f"{sport} game history", self.sports.history, sport, date)
-        players = (_source(f"{sport} player history", self.sports.player_history, sport, date)
-                   if sport in {"NBA", "NFL"} else [])
+        player_source = getattr(self.sports, "player_history", None)
+        players = _source(f"{sport} player history", player_source, sport, date) if callable(player_source) else []
         recent = [record for game in tracked if game["sport"] == sport
                   and (record := self.journal.at("verified_finals", game)) is not None]
-        history = _enriched_history(team_games, players, recent)
+        history = _enriched_history(team_games, players, recent, prefer_verified=sport in {"CFB", *COLLEGE_BASKETBALL})
         prop_source = getattr(self.sports, "prop_player_history", None) if sport == "NFL" else None
         prop_players = _source("NFL prop participation history", prop_source, sport, date) if prop_source else None
         prop_history = _enriched_history(team_games, prop_players, recent) if prop_players else None

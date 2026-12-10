@@ -1,44 +1,24 @@
 """Publication-time-verified league and conference player availability."""
 
 from datetime import datetime, timedelta
-from functools import lru_cache
+from functools import lru_cache, partial
 from html import unescape
-import json
 import re
-from urllib.error import HTTPError, URLError
-from urllib.request import Request, urlopen
+from threading import Lock
+from time import monotonic
 from zoneinfo import ZoneInfo
 
 from pipeline.common import SourceError, instant, now, stamp
 
+from .cfb_availability import cfp_availability
+from .college_availability import CONFERENCE_REPORTS, documented_player_name, load_conference_report, match_conference_report
 from .gamebooks import pdf_text
 
 EASTERN = ZoneInfo("America/New_York")
-CENTRAL = ZoneInfo("America/Chicago")
 NFL_URL = "https://www.nfl.com/injuries/"
 ESPN_NFL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary"
-CONFERENCE_API = "https://app.hdintelligence.com/api/get-publish-public"
-BIG_TEN_REPORT = "https://bigten.org/sports/2026/9/10/FB_Availability_Reports.aspx"
-BIG_12_REPORT = "https://big12sports.com/sports/2025/8/21/availability-reporting.aspx"
-CONFERENCE_REPORTS = {
-    "CFB": {
-        "8": ("SEC", "Football", "https://www.secsports.com/fbreports"),
-        "5": ("B10", "Football", BIG_TEN_REPORT),
-        "4": ("B12", "Football", BIG_12_REPORT),
-    },
-    "CBB": {
-        "23": ("SEC", "Men's Basketball", "https://www.secsports.com/mbbreports"),
-        "8": ("SEC", "Men's Basketball", "https://www.secsports.com/mbbreports"),
-        "7": ("B12", "Men's Basketball", BIG_12_REPORT),
-        "4": ("B12", "Men's Basketball", BIG_12_REPORT),
-    },
-    "WCBB": {
-        "23": ("SEC", "Women's Basketball", "https://www.secsports.com/wbbreports"),
-        "8": ("SEC", "Women's Basketball", "https://www.secsports.com/wbbreports"),
-        "7": ("B12", "Women's Basketball", BIG_12_REPORT),
-        "4": ("B12", "Women's Basketball", BIG_12_REPORT),
-    },
-}
+HALF_GAME_ABSENCES = {"out (1st half)", "out (first half)", "out - (1st half)"}
+CONFERENCE_CACHE_SECONDS = 90
 NBA_ALIASES = {"WSH": "WAS", "UTAH": "UTA", "NO": "NOP", "SA": "SAS", "NY": "NYK",
                "GS": "GSW", "BKN": "BKN", "BRK": "BKN", "PHO": "PHX"}
 STATUS = {
@@ -71,7 +51,7 @@ def _status(value):
     return name, STATUS.get(name.casefold())
 
 
-def _entry(name, status, team, source, reported_at, *, player_id=None, position=None, reason=None):
+def _entry(name, status, team, source, reported_at, *, player_id=None, position=None, reason=None, college=False):
     status, probabilities = _status(status)
     if not name or probabilities is None:
         return None
@@ -81,6 +61,7 @@ def _entry(name, status, team, source, reported_at, *, player_id=None, position=
         "team": team["name"], "status": status, "source": source, "reported_at": reported_at,
         "position": position, "reason": reason, "play_probability": play,
         "limited_probability": limited,
+        **({"participation_fraction": .5} if college and status.casefold() in HALF_GAME_ABSENCES else {}),
     }
 
 
@@ -189,53 +170,11 @@ def _nfl_inactives_url(game):
     return f"{base}week-{week}-{weekday}-night-inactives-{teams[0]}-at-{teams[1]}"
 
 
-def _conference_time(date, clock, zone):
-    tz = {"CT": CENTRAL, "ET": EASTERN, "MT": ZoneInfo("America/Denver"),
-          "PT": ZoneInfo("America/Los_Angeles")}.get(str(zone or "").upper())
-    if not date or not clock or tz is None:
-        return None
-    try:
-        return datetime.fromisoformat(f"{date}T{clock}").replace(tzinfo=tz)
-    except ValueError:
-        return None
-
-
-def _conference_game(data, game, cutoff):
-    start = instant(game["start"])
-    aliases = {
-        side: {name_key(game[side].get(key)) for key in ("name", "short_name", "location", "abbr")} - {""}
-        for side in ("away", "home")
-    }
-    matches = []
-    for raw in data.values():
-        if not isinstance(raw, dict):
-            continue
-        footer = raw.get("footer") or {}
-        zone = raw.get("conferenceTimeZone")
-        scheduled = _conference_time(footer.get("date"), footer.get("time"), zone)
-        posted = _conference_time(raw.get("publishDate"), raw.get("postedTime"), zone)
-        if (
-            not scheduled or not posted or abs(scheduled - start) > timedelta(minutes=30)
-            or posted > cutoff or not timedelta() <= start - posted <= timedelta(days=5)
-        ):
-            continue
-        teams = {}
-        for document in raw.get("games") or []:
-            names = {name_key(document.get(field)) for field in ("teamName", "teamDisplayName")} - {""}
-            for side, accepted in aliases.items():
-                if names & accepted and isinstance(document.get("rows"), list):
-                    teams[side] = document["rows"]
-        if set(teams) == {"away", "home"}:
-            matches.append((posted, teams))
-    if not matches:
-        return None
-    matches.sort(key=lambda pair: pair[0], reverse=True)
-    return matches[0]
-
-
 class Availability:
     def __init__(self, client):
         self.client = client
+        self._conference_locks = {feed: Lock() for sources in CONFERENCE_REPORTS.values() for feed in sources.values()}
+        self._conference_cache = {}
 
     @lru_cache(maxsize=4)
     def _text(self, url):
@@ -338,46 +277,69 @@ class Availability:
         rows.sort(key=lambda row: (row["team_id"], row["play_probability"], row["name"]))
         return {"injuries": rows, "injury_coverage": coverage}
 
-    @lru_cache(maxsize=8)
-    def _conference(self, conference, sport):
-        payload = json.dumps({"sport": sport, "organization": conference, "conference": conference}).encode()
-        # The conference embeds this public report view. This POST takes
-        # search parameters and reads the published report without an account.
-        request = Request(CONFERENCE_API, data=payload, headers={
-            "Content-Type": "application/json", "Accept": "application/json",
-            "Referer": "https://app.hdintelligence.com/", "Origin": "https://app.hdintelligence.com",
-            "User-Agent": "MentalModels/1.0 (public sports availability reports)",
-        })
-        try:
-            with urlopen(request, timeout=9) as response:
-                parsed = json.loads(response.read(8_000_001))
-            return parsed if isinstance(parsed, dict) else {}
-        except (HTTPError, URLError, TimeoutError, OSError, ValueError):
-            return {}
+    def _conference(self, feed):
+        with self._conference_locks[feed]:
+            cached = self._conference_cache.get(feed)
+            if cached and monotonic() - cached[0] < CONFERENCE_CACHE_SECONDS:
+                return cached[1]
+            try:
+                data = load_conference_report(feed)
+            except SourceError:
+                data = None
+            self._conference_cache[feed] = monotonic(), data
+            return data
 
     def _college(self, game, cutoff):
+        if game["sport"] == "CFB":
+            playoff = cfp_availability(self.client, game, cutoff, entry_factory=partial(_entry, college=True))
+            if playoff is not None:
+                return playoff
         conferences = CONFERENCE_REPORTS.get(game["sport"], {})
         memberships = {str(game[side].get("conference_id") or "") for side in ("away", "home")}
         reports = list(dict.fromkeys(conferences[member] for member in sorted(memberships) if member in conferences))
         if not reports and not memberships - {""}:
             reports = list(dict.fromkeys(conferences.values()))
-        for conference, sport, source in reports:
-            report = _conference_game(self._conference(conference, sport), game, cutoff)
+        if not reports:
+            return [], _coverage("unavailable", "No supported official conference feed covers this matchup.")
+        source = reports[0].source if len(reports) == 1 else None
+        failed = []
+        for feed in reports:
+            data = self._conference(feed)
+            if data is None:
+                failed.append(feed)
+                continue
+            report = match_conference_report(data, game, cutoff, feed.timezone)
             if report is None:
                 continue
             posted, rosters = report
             injuries = []
+            covered_team_ids = []
             for side, roster in rosters.items():
+                by_player = {}
+                conflicts = set()
+                complete = True
                 for row in roster:
-                    if not isinstance(row, dict) or str(row.get("status")).casefold() == "available":
+                    player = documented_player_name(row.get("name")) if isinstance(row, dict) else ""
+                    if (isinstance(row, dict) and not row.get("status")
+                            and player.casefold() in {"none", "none to report", "no players to report"}):
                         continue
-                    raw = str(row.get("name") or "").strip()
-                    player = re.sub(r"^(?:[A-Z][A-Z /-]{0,8}\s+)?#\d+\s+", "", raw)
-                    item = _entry(player, row.get("status"), game[side], source, stamp(posted))
-                    if item:
-                        injuries.append(item)
-            return injuries, _coverage("official", "Official conference availability report.", source,
-                                       reported_at=stamp(posted),
-                                       covered_team_ids=sorted(str(game[side]["id"]) for side in rosters))
-        source = reports[0][2] if len(reports) == 1 else None
+                    item = (_entry(player, row.get("status"), game[side], feed.source, stamp(posted), college=True)
+                            if any(char.isalpha() for char in player) else None)
+                    if item is None:
+                        complete = False
+                        continue
+                    key = name_key(player)
+                    if key in by_player and by_player[key]["status"].casefold() != item["status"].casefold():
+                        conflicts.add(key)
+                    by_player[key] = item
+                injuries.extend(item for key, item in by_player.items() if key not in conflicts)
+                if complete and not conflicts:
+                    covered_team_ids.append(str(game[side]["id"]))
+            official = len(covered_team_ids) == 2
+            return injuries, _coverage("official" if official else "partial",
+                                       "Official conference availability report." if official else
+                                       "Some entries could not be verified from the conference report.",
+                                       feed.source, reported_at=stamp(posted), covered_team_ids=sorted(covered_team_ids))
+        if len(failed) == len(reports):
+            return [], _coverage("unavailable", "The official conference availability feed is temporarily unavailable.", source)
         return [], _coverage("pending", "No official conference availability report has been verified for this matchup.", source)

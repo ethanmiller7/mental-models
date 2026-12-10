@@ -28,6 +28,7 @@ from pipeline.models.shadow import shadow_experiments, shadow_scorecard
 from pipeline.nuggets.miner import SlateMiner
 from pipeline.nuggets.presentation import load_nuggets, saved_nuggets
 from pipeline.publish.prop_records import game_line_and_signal_records, prop_records
+from pipeline.sources.availability import name_key
 from pipeline.stats import stats_path, valid_stats
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
@@ -163,6 +164,44 @@ def _game(game, frozen):
 
 def _key(record):
     return record["sport"], str(record["game_id"])
+
+
+def _college_availability_updates(game, frozen, observations):
+    if game["sport"] not in {"CFB", *COLLEGE_BASKETBALL} or not frozen or frozen["status"] != "FROZEN":
+        return []
+    captured = instant(frozen["captured_at"])
+    kickoff = instant(game["start"])
+    if game.get("actual_start"):
+        kickoff = min(kickoff, instant(game["actual_start"]))
+    teams = {str(game[side]["id"]): game[side]["name"] for side in ("away", "home")}
+    original = {(str(row.get("team_id")), name_key(row.get("name"))): row.get("status")
+                for row in frozen["game"].get("injuries", ())}
+    reports = defaultdict(list)
+    for observation in observations:
+        availability = observation.get("availability") or {}
+        if availability.get("status") not in {"official", "partial"}:
+            continue
+        for row in availability.get("reports", ()):
+            team, player = str(row.get("team_id")), name_key(row.get("player"))
+            if team not in teams or not player or not all(row.get(field) for field in ("source", "status", "seen_at", "published_at")):
+                continue
+            try:
+                seen, posted = instant(row["seen_at"]), instant(row["published_at"])
+            except (ValueError, OverflowError):
+                continue
+            if captured < seen < kickoff and posted <= seen:
+                reports[team, player].append((posted, row))
+    updates = []
+    for key, rows in sorted(reports.items()):
+        latest = max(posted for posted, _ in rows)
+        current = [row for posted, row in rows if posted == latest]
+        row = current[0]
+        status = row["status"].casefold()
+        if any(item["status"].casefold() != status for item in current) or str(original.get(key)).casefold() == status:
+            continue
+        updates.append({"name": row["player"], "team": teams[key[0]], "status": row["status"],
+                        "source": row["source"], "reported_at": row["published_at"]})
+    return updates
 
 
 def _week(value):
@@ -422,6 +461,8 @@ def _feed_files(state):
             coverage = nugget_coverage[game["sport"]]
             coverage[scan_status] = coverage.get(scan_status, 0) + 1
         game_observations = observations_by_game.get((*key, game["start"]), ())
+        if availability_updates := _college_availability_updates(game, frozen, game_observations):
+            published["injury_updates"] = availability_updates
         if news := news_movement(game, frozen, game_observations):
             details["news_movement"] = news
         if movement := journal.movement(game):

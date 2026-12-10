@@ -330,18 +330,50 @@ function injuryTag(item) {
   return fixed ? "Factored into model" : "Uncertain — model blends scenarios";
 }
 
+function injuryImpact(row) {
+  const impact = row.score_impact;
+  if (!impact || !finite(impact.team_points_if_in_vs_out) || !finite(impact.opponent_points_if_in_vs_out)) {
+    return safe(injuryTag(row));
+  }
+  const points = (value) => `${value >= .05 ? "+" : ""}${decimal(Math.abs(value) < .05 ? 0 : value)}`;
+  const methods = {
+    games_with_and_without_player: `${impact.games_played} games played · ${impact.games_missed} verified absences`,
+    rotation_replacement: `Rotation replacement · ${impact.games_played} games played`,
+    quarterback_replacement: `Quarterback replacement · ${impact.games_played} games played`,
+    rushing_replacement: `Rushing replacement · ${impact.games_played} games played`,
+    receiving_replacement: `Receiving replacement · ${impact.games_played} games played`,
+  };
+  const swing = Math.max(Math.abs(impact.team_points_if_in_vs_out), Math.abs(impact.opponent_points_if_in_vs_out));
+  const summary = swing < .05 ? "Under 0.1 point" :
+    `${points(impact.team_points_if_in_vs_out)} team pts · ${points(impact.opponent_points_if_in_vs_out)} opponent pts`;
+  return `<span class="injury-impact">${safe(summary)}</span>
+    <small class="injury-history">${safe(methods[impact.method] || injuryTag(row))}</small>`;
+}
+
 function injuriesTab(game, visible) {
   const rows = game.injuries ?? [];
+  const updates = game.injury_updates ?? [];
   const coverage = (typeof game.injury_coverage === "string" ? game.injury_coverage : game.injury_coverage?.message) || "";
-  if (!rows.length) return empty("No player availability entries", coverage || "No verified player availability entries are available for this matchup.");
+  const college = collegeSports.has(game.sport);
+  const official = game.injury_coverage?.state === "official";
+  const latest = college && updates.length ? `<section class="panel"><div class="section-title"><h2>Availability updates since the forecast</h2></div>
+    <p class="injury-head">These reports arrived after the saved forecast.</p>
+    <ul>${updates.map((row) => `<li>${safe(row.name)} · ${safe(row.team)} · <strong>${safe(row.status)}</strong> · ${safe(timeLabel(row.reported_at))} ${sourceLink(row.source)}</li>`).join("")}</ul>
+    </section>` : "";
+  if (!rows.length) return latest + empty(college && official ? "No players flagged on the official report" : "No player availability entries",
+    coverage || "No verified player availability entries are available for this matchup.");
   const note = coverage ? `<p class="injury-head">${safe(coverage)}</p>` : "";
-  return `<section class="panel"><div class="section-title"><h2>Player availability</h2></div>${note}
+  const modelColumn = college ? "Scoring impact if fully available vs. out" : "Model status";
+  const scored = college && visible && rows.some((row) => row.score_impact);
+  const impactNote = scored ? '<p class="injury-head">The forecast weighs these estimated scoring changes by each player’s reported availability.</p>' : "";
+  return `${latest}<section class="panel"><div class="section-title"><h2>Player availability</h2></div>${note}${impactNote}
     <div class="scroll-table"><table>
-      <thead><tr><th scope="col">Player</th><th scope="col">Team</th><th scope="col">Status</th><th scope="col">Chance to play</th><th scope="col">Model status</th><th scope="col">Source</th></tr></thead>
+      <thead><tr><th scope="col">Player</th><th scope="col">Team</th><th scope="col">Status</th><th scope="col">Chance to play</th><th scope="col">${safe(modelColumn)}</th><th scope="col">Source</th></tr></thead>
       <tbody>${rows.map((row) => `<tr>
         <td class="contract">${safe(row.name ?? row.player)}</td><td>${safe(row.team?.name ?? row.team?.abbr ?? row.team)}</td>
         <td>${safe(row.status)}</td><td>${pct(row.probability ?? row.play_probability)}</td>
-        <td>${safe(visible ? injuryTag(row) : "Freeze unavailable")}</td><td>${sourceLink(row.source ?? row.url)}</td>
+        <td>${visible ? (college ? injuryImpact(row) : safe(injuryTag(row))) : "Freeze unavailable"}</td>
+        <td>${sourceLink(row.source ?? row.url)}${college && validDate(row.reported_at) ? `<small class="injury-history">${safe(dateStamp(row.reported_at))} · ${safe(timeLabel(row.reported_at))}</small>` : ""}</td>
       </tr>`).join("")}</tbody>
     </table></div>
   </section>`;
