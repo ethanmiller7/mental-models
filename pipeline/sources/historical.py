@@ -24,6 +24,7 @@ BASKETBALL_RELEASES = {
     "CBB": ("mens_college_basketball", "mbb"),
     "WCBB": ("womens_college_basketball", "wbb"),
 }
+COLLEGE_PLAYER_SPORTS = {"CFB", "CBB", "WCBB"}
 # Franchise ID remains stable across present-day naming differences and relocations.
 NFL_TEAM_IDS = {
     "ARI": "22", "ATL": "1", "BAL": "33", "BUF": "2", "CAR": "29", "CHI": "3", "CIN": "4",
@@ -41,6 +42,19 @@ NBA_PLAYER_KEYS = {
     "free_throws_made": "free_throws_made", "free_throws_attempted": "free_throws_attempted",
     "offensive_rebounds": "offensive_rebounds", "defensive_rebounds": "defensive_rebounds",
     "plus_minus": "plus_minus",
+}
+COLLEGE_BASKETBALL_PLAYER_KEYS = {
+    key: NBA_PLAYER_KEYS[key] for key in (
+        "minutes", "points", "assists", "turnovers", "rebounds", "steals", "blocks",
+        "field_goals_attempted", "three_point_field_goals_attempted", "free_throws_attempted",
+    )
+}
+CFB_PLAYER_KEYS = {
+    "completions": "pass_completions", "pass_attempts": "pass_attempts",
+    "pass_yards": "passing_yards", "pass_td": "passing_tds", "interceptions": "interceptions",
+    "rush_attempts": "rushing_attempts", "rush_yards": "rushing_yards", "rush_td": "rushing_tds",
+    "receptions": "receptions", "rec_yards": "receiving_yards", "rec_td": "receiving_tds",
+    "tackles": "tackles", "sacks": "sacks", "fumbles_lost": "fumbles_lost",
 }
 NFL_PLAYER_KEYS = {
     "attempts": "pass_attempts", "completions": "pass_completions",
@@ -75,6 +89,42 @@ def _numbers(row, fields):
     from .sports import number
 
     return {dest: value for src, dest in fields.items() if (value := number(row.get(src))) is not None}
+
+
+def _college_fixture_index(games):
+    """Keep only unambiguous final fixtures with ordered ESPN team IDs."""
+    verified, ambiguous = {}, set()
+    for game in games:
+        key = str(game.get("id") or "")
+        away, home = (str((game.get(side) or {}).get("id") or "") for side in ("away", "home"))
+        if (not key or not away or not home or away == home or not game.get("start")
+                or game.get("status") != "final" or game.get("verified_final") is False):
+            continue
+        scores = game.get("score") or {}
+        away_points, home_points = scores.get("away"), scores.get("home")
+        if away_points is None or home_points is None:
+            continue
+        fixture = {"start": game["start"], "teams": {away: ("away", away_points), home: ("home", home_points)}}
+        if verified.setdefault(key, fixture) != fixture:
+            ambiguous.add(key)
+    return {key: value for key, value in verified.items() if key not in ambiguous}
+
+
+def _espn_athlete_id(value):
+    # ESPN also includes synthetic "Team" rows for team-only box events.
+    return value.isascii() and value.isdigit() and int(value) > 0
+
+
+def _complete_college_box(players, total_points):
+    if len(players) < 5 or any(player["stats"].get("points") is None for player in players):
+        return False
+    # Allow whole-minute rounding and overtime while detecting partial boxes.
+    minutes = sum(player["stats"]["minutes"] for player in players)
+    overtime = min(4, max(0, round((minutes - 200) / 25)))
+    if abs(minutes - (200 + 25 * overtime)) > 7:
+        return False
+    return (all(player["stats"]["minutes"] <= 40 + 5 * overtime + 1 for player in players)
+            and sum(player["stats"]["points"] for player in players) == total_points)
 
 
 def _json_cache(path, refresh, loader):
@@ -417,6 +467,114 @@ class Historical:
 
         return _json_cache(self.cache_dir / f"{sport}-{year}-players.json", refresh, refreshed) or []
 
+    @lru_cache(maxsize=8)
+    def _college_player_stats(self, sport, year, refresh):
+        if sport == "CFB":
+            release = "espn_cfb_player_box"
+            games = self._cfb_games(year, refresh)
+            read_boxes = self._cfb_event_boxes
+        else:
+            league, _ = BASKETBALL_RELEASES[sport]
+            release = f"espn_{league}_player_boxscores"
+            games = self._basketball_games(sport, year, refresh)
+            read_boxes = self._college_minute_boxes
+        filename = f"player_box_{year}.csv"
+        source = f"{SDV}/{release}/{filename}"
+
+        def refreshed():
+            fixtures = _college_fixture_index(games)
+            if not fixtures:
+                raise ValueError(f"{sport} {year} has no verified fixture joins")
+            rows = read_boxes(self._asset(release, filename), fixtures, source, year)
+            if not rows:
+                raise ValueError(f"{sport} {year} has no eligible player boxes")
+            return rows
+
+        return _json_cache(self.cache_dir / f"{sport}-{year}-player-boxes-v1.json", refresh, refreshed) or []
+
+    @staticmethod
+    def _college_minute_boxes(rows, fixtures, source, year):
+        from .sports import truth, utc
+
+        teams = defaultdict(dict)
+        ambiguous = set()
+        for raw in rows:
+            game_id, team, player = (str(raw.get(key) or "") for key in ("game_id", "team_id", "athlete_id"))
+            fixture = fixtures.get(game_id)
+            if (not fixture or not _espn_athlete_id(player) or team not in fixture["teams"]
+                    or (raw.get("season") and str(raw["season"]) != str(year))):
+                continue
+            expected_side, _ = fixture["teams"][team]
+            if raw.get("team_home_away") and raw["team_home_away"] != expected_side:
+                continue
+            try:
+                if utc(str(raw.get("game_date_time") or "")) != fixture["start"]:
+                    continue
+            except (TypeError, ValueError, OverflowError):
+                continue
+            stats = _numbers(raw, COLLEGE_BASKETBALL_PLAYER_KEYS)
+            if truth(raw.get("did_not_play")) or not (stats.get("minutes") or 0) > 0:
+                continue
+            if any(value < 0 for value in stats.values()):
+                ambiguous.add((game_id, team))
+                continue
+            player_row = {
+                "id": player, "team_id": team, "game_id": game_id, "start": fixture["start"],
+                "name": raw.get("athlete_display_name"), "position": raw.get("athlete_position_abbreviation"),
+                "stats": stats, "participated": True, "starter": truth(raw.get("starter")),
+                "source": source, "participation_scope": "complete_minutes_box",
+            }
+            seen = teams[game_id, team].setdefault(player, player_row)
+            if seen != player_row:
+                ambiguous.add((game_id, team))
+
+        output = []
+        for (game_id, team), players in teams.items():
+            _, points = fixtures[game_id]["teams"][team]
+            team_box = list(players.values())
+            if (game_id, team) not in ambiguous and _complete_college_box(team_box, points):
+                output.extend(team_box)
+        return output
+
+    @staticmethod
+    def _cfb_event_boxes(rows, fixtures, source, year):
+        # The public CFB release has one row per recorded box-score category.
+        # Missing categories and athletes say nothing about participation.
+        from pipeline.nuggets.archive_sources import Release, parse_player
+
+        release = Release("CFB", year, "player_box", source)
+        records, ambiguous = {}, set()
+        for raw in rows:
+            if raw.get("season") and str(raw["season"]) != str(year):
+                continue
+            parsed = parse_player(release, raw)
+            if not parsed:
+                continue
+            game_id, athlete = parsed
+            fixture = fixtures.get(game_id)
+            team = athlete["team_id"]
+            if (not fixture or team not in fixture["teams"] or not _espn_athlete_id(athlete["id"])
+                    or str(athlete.get("name") or "").strip().casefold() == "team"):
+                continue
+            stats = {CFB_PLAYER_KEYS[key]: value for key, value in athlete["stats"].items()
+                     if key in CFB_PLAYER_KEYS}
+            if not stats:
+                continue
+            key = game_id, team, athlete["id"]
+            row = records.setdefault(key, {
+                "id": athlete["id"], "team_id": team, "game_id": game_id, "start": fixture["start"],
+                "name": athlete.get("name"), "stats": {}, "source": source,
+                "participation_scope": "box_events",
+            })
+            if any(field in row["stats"] and row["stats"][field] != value for field, value in stats.items()):
+                ambiguous.add(key)
+                continue
+            row["stats"].update(stats)
+
+        volume = ("pass_attempts", "rushing_attempts", "receptions", "tackles", "sacks", "fumbles_lost")
+        return [{**row, "participated": True} for key, row in records.items() if key not in ambiguous
+                and any(row["stats"].get(field, 0) > 0 for field in volume)]
+
     def _label_nfl_qb_starts(self, rows):
         participants = defaultdict(set)
         for row in rows:
@@ -531,12 +689,13 @@ class Historical:
     def player_history(self, sport: str, before: date, *, with_participation=False):
         from .sports import CENTRAL
 
-        if sport not in {"NBA", "NFL"}:
+        if sport not in {"NBA", "NFL", *COLLEGE_PLAYER_SPORTS}:
             return []
         rows = []
+        provider = self._college_player_stats if sport in COLLEGE_PLAYER_SPORTS else self._player_stats
         for index, year in enumerate(self._years(sport, before, min(self.seasons, 2))):
             max_age = self.refresh if index == 0 else 45 * 86400
-            season_rows = self._player_stats(sport, year, max_age)
+            season_rows = provider(sport, year, max_age)
             if sport == "NFL" and with_participation:
                 season_rows = self._with_nfl_participation(season_rows, year, max_age)
             rows.extend(season_rows)

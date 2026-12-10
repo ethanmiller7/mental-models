@@ -150,7 +150,8 @@ def _probability(value):
 
 def _simulation(game, conditions, captured, ratings, means, pace, seed):
     rng = np.random.default_rng(seed)
-    injury, _, _ = sample_availability(game, conditions, ratings, rng, DRAWS, as_of=captured)
+    injury_rng = np.random.default_rng(seed ^ 0xCA11) if ratings.sport in {"CFB", "CBB", "WCBB"} else rng
+    injury, _, _ = sample_availability(game, conditions, ratings, injury_rng, DRAWS, as_of=captured)
     weather, _ = weather_shift(game, conditions, ratings, rng, DRAWS, as_of=captured)
     simulate = _football_scores if ratings.rules.football else _basketball_scores
     away, home, _, regulation, _ = simulate(rng, means, injury + weather, pace, ratings, game)

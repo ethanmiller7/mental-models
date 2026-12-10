@@ -130,6 +130,7 @@ def _team_side(competitor, status, *, college):
     logos = team.get("logos") or []
     rank_data = competitor.get("curatedRank")
     rank = number(rank_data.get("current")) if college and isinstance(rank_data, dict) else None
+    conference = team.get("conferenceId") if college else None
     return {
         "id": str(team.get("id") or competitor.get("id") or ""),
         "name": team.get("displayName") or team.get("name") or "",
@@ -137,7 +138,7 @@ def _team_side(competitor, status, *, college):
         "location": team.get("location"),
         "abbr": team.get("abbreviation"),
         "logo": team.get("logo") or (logos[0].get("href") if logos else None),
-        "conference_id": str(competitor.get("conferenceId") or "") or None,
+        "conference_id": str(conference or competitor.get("conferenceId") or "") or None,
         "record": _overall_record(competitor),
         "rank": rank if type(rank) is int and 1 <= rank <= 25 else None,
         "score": number(competitor.get("score")) if status in {"live", "final"} else None,

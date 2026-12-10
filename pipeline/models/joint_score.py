@@ -393,10 +393,12 @@ def forecast_game(game, history, markets, conditions, as_of, calibration=None, *
         ratings = fit_ratings(game, history, cutoff)
     means, pace = matchup_means(game, ratings)
     conditions = conditions or {}
-    seed = hashlib.sha256(f"{ratings.sport}/{game['id']}/{game['start']}/joint-v1".encode()).digest()
-    rng = np.random.default_rng(int.from_bytes(seed[:8], "little"))
+    hashed = hashlib.sha256(f"{ratings.sport}/{game['id']}/{game['start']}/joint-v1".encode()).digest()
+    seed = int.from_bytes(hashed[:8], "little")
+    rng = np.random.default_rng(seed)
     means, pace, rating_evidence = apply_rating_snapshot(game, ratings, means, pace, conditions.get("ratings"), cutoff)
-    injury_effect, participation, injury_tags = sample_availability(game, conditions, ratings, rng, DRAWS, as_of=cutoff)
+    injury_rng = np.random.default_rng(seed ^ 0xCA11) if ratings.sport in {"CFB", "CBB", "WCBB"} else rng
+    injury_effect, participation, injury_tags = sample_availability(game, conditions, ratings, injury_rng, DRAWS, as_of=cutoff)
     weather_effect, weather_applied = weather_shift(game, conditions, ratings, rng, DRAWS, as_of=cutoff)
     effects = injury_effect + weather_effect
     simulator = _football_scores if ratings.rules.football else _basketball_scores

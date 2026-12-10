@@ -1,3 +1,5 @@
+from datetime import timedelta
+
 import numpy as np
 
 from .props import identity as player_identity, number as stat_number
@@ -75,7 +77,15 @@ def historical_player_effect(injury, team_id, ratings):
     return np.clip(effect, -9.0, 9.0), float(on_mass / (on_mass + off_mass))
 
 
-def _box_player_effect(observations, football):
+def _college_passing_value(stats):
+    yards, touchdowns, interceptions = (number(stats.get(field)) for field in
+                                        ("passing_yards", "passing_tds", "interceptions"))
+    if None not in (yards, touchdowns, interceptions):
+        return yards + 20 * touchdowns - 45 * interceptions
+    return None
+
+
+def _box_player_effect(observations, football, *, unavailable=()):
     # Replacement estimates shrink per-opportunity performance, then compare
     # against the role players who can absorb missing opportunities.
     player, replacements = [], []
@@ -96,7 +106,7 @@ def _box_player_effect(observations, football):
             if chances < 6:
                 continue
         player.append((weight, impact, chances))
-        teammates = [alt.get("stats") or {} for alt in team if alt is not entry]
+        teammates = [alt.get("stats") or {} for alt in team if alt is not entry and not _player_keys(alt).intersection(unavailable)]
         for other in teammates:
             alternatives = stat_number(other.get(label)) or 0
             if football and alternatives >= 2:
@@ -128,15 +138,146 @@ def _basketball_box_points(stats):
     return points + .62 * assists - .65 * turnovers
 
 
+def _college_football_replacement(played, team_games, unavailable):
+    roles = (
+        ("quarterback_replacement", "pass_attempts", None, None, 12, 4, 25, 3.),
+        ("rushing_replacement", "rushing_attempts", "rushing_yards", "rushing_tds", 8, 4, 25, 1.5),
+        ("receiving_replacement", "receptions", "receiving_yards", "receiving_tds", 3, 2, 15, 1.5),
+    )
+    for method, volume, yards, scores, min_player, min_backup, total_backup, cap in roles:
+        def contribution(player, minimum):
+            stats = player.get("stats") or {}
+            count = number(stats.get(volume)) or 0
+            if count < minimum:
+                return None
+            if yards is None:
+                value = _college_passing_value(stats)
+            else:
+                gain, tds = number(stats.get(yards)), number(stats.get(scores))
+                value = gain + 20 * tds if gain is not None and tds is not None else None
+            return (count, value) if value is not None else None
+
+        starter, backups, backup_games = [], [], set()
+        for _, _, weight, _, _, player, _ in played:
+            result = contribution(player, min_player)
+            if result is not None:
+                starter.append((weight, *result))
+        if len(starter) < 5:
+            continue
+        # A teammate's positive opportunities remain useful even when a
+        # football box cannot verify the reported player's participation.
+        for start, _, weight, _, _, _, team in team_games:
+            for other in team:
+                if _player_keys(other).intersection(unavailable):
+                    continue
+                if sample := contribution(other, min_backup):
+                    backups.append((weight, *sample))
+                    backup_games.add(start)
+        if len(backup_games) < 2 or sum(row[1] for row in backups) < total_backup:
+            # The player has this role, but the available replacement sample is too small.
+            return None
+        weights, chances, output = np.asarray(starter).T
+        alt_weights, alt_chances, alt_output = np.asarray(backups).T
+        mass = np.dot(weights, chances)
+        alt_mass = np.dot(alt_weights, alt_chances)
+        difference = np.dot(weights, output) / mass - np.dot(alt_weights, alt_output) / alt_mass
+        shrink = min(mass / (mass + 90), alt_mass / (alt_mass + 25))
+        shift = difference * np.average(chances, weights=weights) * shrink * .065
+        return np.asarray([float(np.clip(shift, -cap, cap)), 0.]), method
+    return None
+
+
+def _college_effect(injury, game, side, ratings, cutoff, unavailable):
+    """Estimate against the player's observed role on this team this season."""
+    football = ratings.rules.football
+    team = identity(game[side])
+    player_id = identity(injury.get("id") or injury.get("player_id"))
+    keys = _player_keys(injury)
+    season = game.get("season")
+    games = []
+    observed_ids = set()
+    for record, weight, index in ratings.player_matches:
+        if season is not None and str(record.get("season")) not in {"None", str(season)}:
+            continue
+        start = timestamp(record["start"])
+        if not timedelta() < cutoff - start <= timedelta(days=120):
+            continue
+        for side_idx, historic_side in enumerate(("away", "home")):
+            if identity(record.get(historic_side)) != team:
+                continue
+            players = _player_box(record, historic_side) or []
+            matches = [player for player in players if keys & _player_keys(player) and (
+                not player_id or identity(player.get("id")) in {"", player_id}
+            )]
+            if len(matches) > 1:
+                return None
+            reference = matches[0] if matches else {}
+            if match_id := identity(reference.get("id")):
+                observed_ids.add(match_id)
+            stats = reference.get("stats") or {}
+            status = reference.get("participated")
+            if status is None and reference:
+                activity = (number(stats.get("snaps")) or number(stats.get("pass_attempts"))
+                            if football else stat_number(stats.get("minutes")))
+                if activity and activity > 0:
+                    status = True
+            complete_basketball_box = bool(players) and not football and all(
+                player.get("participation_scope") == "complete_minutes_box" for player in players)
+            if status is None and not reference and complete_basketball_box:
+                status = False
+            games.append((start, status, weight, ratings.residuals[index, side_idx],
+                          ratings.residuals[index, 1 - side_idx], reference, players))
+
+    if len(observed_ids) > 1:
+        return None
+    games.sort(key=lambda row: row[0], reverse=True)
+    first_played = next((row[0] for row in reversed(games) if row[1] is True), None)
+    if not first_played or not any(row[1] is not None for row in games[:3]):
+        return None
+    # Incomplete boxes leave unlisted players unknown, especially in football.
+    known = [row for row in games if row[0] >= first_played and row[1] is not None]
+    played = [row for row in known if row[1]]
+    sat = [row for row in known if not row[1]]
+    recent = known[:8]
+    base = sum(row[2] for row in recent if row[1]) / sum(row[2] for row in recent)
+    if len(played) >= 5 and len(sat) >= 3:
+        on, off = (np.asarray([row[2:5] for row in group]) for group in (played, sat))
+        on_mass, off_mass = np.sum(on[:, 0]), np.sum(off[:, 0])
+        if min(on_mass, off_mass) < .7:
+            return None
+        on_mean = np.average(on[:, 1:], weights=on[:, 0], axis=0)
+        off_mean = np.average(off[:, 1:], weights=off[:, 0], axis=0)
+        mass = on_mass * off_mass / (on_mass + off_mass)
+        limit = 5. if football else 7.
+        shift = np.clip((on_mean - off_mean) * mass / (mass + 6.), -limit, limit)
+        method = "games_with_and_without_player"
+    elif football:
+        replacement = _college_football_replacement(played, [row for row in games if row[0] >= first_played], unavailable | keys)
+        if replacement is None:
+            return None
+        shift, method = replacement
+    else:
+        replacement = _box_player_effect(known, False, unavailable=unavailable)
+        if replacement is None:
+            return None
+        shift, _ = replacement
+        method = "rotation_replacement"
+    return shift, base, {"method": method, "games_played": len(played), "games_missed": len(sat)}
+
+
 def sample_availability(game, conditions, ratings, rng, n, *, as_of=None):
     effects = np.zeros((n, 2))
     participation = {}
     tags = {}
     teams = [identity(game[side]) for side in ("away", "home")]
     injuries = conditions.get("injuries") or []
+    college = game.get("sport") in {"CFB", "CBB", "WCBB"}
+    cutoff = as_of or ratings.context_as_of
+    injuries = [row for row in injuries if isinstance(row, dict) and known_as_of(row, cutoff) and (
+        not college or (row.get("source") and row.get("reported_at") and
+                        known_as_of({"reported_at": row["reported_at"]}, cutoff))
+    )]
     for injury in injuries:
-        if not isinstance(injury, dict) or not known_as_of(injury, as_of or ratings.context_as_of):
-            continue
         team = identity(injury.get("team_id") or injury.get("team"))
         keys = _player_keys(injury)
         p_play = number(injury.get("play_probability"))
@@ -148,6 +289,9 @@ def sample_availability(game, conditions, ratings, rng, n, *, as_of=None):
         p_limited = np.clip(p_limited, 0, p_play)
         scenario = rng.random(n)
         available = np.where(scenario < 1 - p_play, 0., np.where(scenario < 1 - p_play + p_limited, .62, 1.))
+        partial = number(injury.get("participation_fraction")) if college else None
+        if partial is not None and 0 < partial < 1 and p_play == 1:
+            available.fill(partial)
         for key in keys:
             participation[key] = available
         if team not in teams or not keys:
@@ -158,16 +302,32 @@ def sample_availability(game, conditions, ratings, rng, n, *, as_of=None):
         offense = number(injury.get("offense_impact"))
         defense = number(injury.get("defense_impact"))
         base = number(injury.get("baseline_availability"))
+        evidence = None
         if base is not None and 0 <= base <= 1 and (offense is not None or defense is not None):
             impact = np.asarray([offense or 0., -(defense or 0.)]), base
+        elif college:
+            unavailable = set().union(*(_player_keys(row) for row in injuries
+                                        if identity(row.get("team_id") or row.get("team")) == team
+                                        and number(row.get("play_probability")) == 0))
+            estimated = _college_effect(injury, game, ("away", "home")[side], ratings, cutoff, unavailable)
+            if estimated is not None:
+                shift, base, evidence = estimated
+                impact = shift, base
+            else:
+                impact = None
         else:
             impact = historical_player_effect(injury, team, ratings)
+        tag = {"play_probability": float(p_play), "has_estimated_score_impact": bool(impact)}
         if impact:
             shift, base = impact
             effects[:, side] += (available - base) * shift[0]
             effects[:, 1 - side] += (available - base) * shift[1]
+            if evidence:
+                tag["score_impact"] = {**evidence, "team_points_if_in_vs_out": float(shift[0]),
+                                       "opponent_points_if_in_vs_out": float(shift[1]),
+                                       "baseline_participation": float(base)}
         for key in keys:
-            tags[key] = {"play_probability": float(p_play), "has_estimated_score_impact": bool(impact)}
+            tags[(team, key) if college else key] = tag
     cap = 14. if ratings.rules.football else 23.
     return np.clip(effects, -cap, cap), participation, tags
 
