@@ -5,6 +5,7 @@ import {
 import {bindCalibration, calibrationChart} from "./calibration.mjs";
 import {empty} from "./games.mjs";
 import {marketName, paperScorecard} from "./paper.mjs";
+import {rebuildResults} from "./rebuild.mjs";
 import {RESULT_SIGNALS, matchesResultSignal, resultSignalRecords} from "./result-signals.mjs";
 
 const PAGE_SIZE = 30;
@@ -572,6 +573,7 @@ export function resultsShell(index, sport, filters, hasProps) {
     ${hasProps ? `<div class="results-mode" role="group" aria-label="Result type">
       ${modes.map(([key, label]) => `<button type="button" data-results-mode="${key}" aria-pressed="${key === (props ? "props" : "lines")}">${label}</button>`).join("")}
     </div>` : ""}
+    ${rebuildResults(index?.rebuild, sport)}
     <section class="panel results-section" aria-labelledby="market-ledger-title">
       <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">${props ? "Player prop results" : "Game line results"}</h2></div>
       <p class="inline-note result-record-note">This record starts with the official ensemble.</p>

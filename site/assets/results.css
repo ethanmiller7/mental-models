@@ -1,7 +1,8 @@
 .results-layout {
-  --results-sheen: linear-gradient(142deg, #251932b0, transparent 72%), var(--surface);
-  gap: 16px;
+  --results-sheen: linear-gradient(142deg, #32224892, transparent 68%), var(--surface);
+  gap: 18px;
 }
+.results-layout > .rebuild-panel { margin-block: 0; }
 .results-section {
   padding: clamp(14px, 2.5vw, 28px);
   background: var(--results-sheen);
@@ -18,8 +19,8 @@
   justify-self: start;
   padding: 5px;
   border: 1px solid var(--stroke);
-  border-radius: 13px;
-  background: var(--bg);
+  border-radius: 14px;
+  background: #0b0911;
 }
 .results-mode button {
   min-height: 42px;
@@ -35,10 +36,10 @@
 }
 .results-mode button:hover { color: var(--text); background: var(--surface-raised); }
 .results-mode button[aria-pressed="true"] {
-  border-color: #ae7ee65c;
-  background: linear-gradient(145deg, #65448a4d, #3a28595c);
+  border-color: #b89be977;
+  background: linear-gradient(145deg, #7b62ae60, #43326380);
   color: var(--text);
-  box-shadow: inset 0 1px #ebd6ff16;
+  box-shadow: inset 0 1px #ebd6ff28, 0 3px 7px #06040a58;
 }
 .prop-record-scope button { padding-inline: 12px; font-size: .8rem; }
 .results-records { margin-bottom: 18px; }
@@ -49,18 +50,18 @@
   justify-items: start;
   min-width: 0;
   gap: 4px;
-  padding: 13px 15px;
+  padding: 16px 15px;
   text-align: left;
   background: var(--results-sheen);
   border: 1px solid var(--stroke);
-  border-radius: 12px;
+  border-radius: 15px;
   transition: border-color 180ms var(--ease-out, ease-out), box-shadow 180ms var(--ease-out, ease-out);
 }
 .results-record:hover { border-color: var(--purple); box-shadow: 0 5px 18px #0a061257; }
 .result-record-name { color: var(--purple-bright); font-size: .82rem; font-weight: 700; overflow-wrap: anywhere; }
 .results-record strong {
   font-family: var(--font-display, inherit);
-  font-size: 1.42rem;
+  font-size: clamp(1.22rem, 2.55vw, 1.62rem);
   font-variant-numeric: tabular-nums;
   letter-spacing: -.035em;
 }
@@ -72,8 +73,8 @@
   margin-bottom: 24px;
   padding: clamp(12px, 2.1vw, 20px);
   border: 1px solid var(--stroke);
-  border-radius: 15px;
-  background: linear-gradient(155deg, #1f172c66, transparent 36%), var(--bg);
+  border-radius: 16px;
+  background: linear-gradient(151deg, #281d3b85, transparent 55%), var(--bg);
 }
 .prop-breakdown-header { display: grid; gap: 6px; }
 .prop-breakdown-header h3 {
@@ -149,8 +150,8 @@
   min-width: 0;
   padding: 13px 15px;
   border: 1px solid #ae7de32c;
-  border-radius: 12px;
-  background: radial-gradient(ellipse at 0 0, #9d5bdf24, transparent 78%), var(--surface);
+  border-radius: 14px;
+  background: radial-gradient(ellipse at 0 0, #a885e630, transparent 78%), var(--surface);
 }
 .results-layout .kpi strong {
   font-family: var(--font-display, inherit);
@@ -170,8 +171,8 @@
   white-space: normal;
 }
 .prop-breakdown-table tbody tr { background: var(--surface); }
-.prop-breakdown-table tbody tr:nth-child(even) { background: #171222; }
-.prop-breakdown-table tbody tr:focus-within { background: #22192f; }
+.prop-breakdown-table tbody tr:nth-child(even) { background: #1a1625; }
+.prop-breakdown-table tbody tr:focus-within { background: #281d38; }
 .prop-breakdown-table thead th:first-child { width: 28%; }
 .prop-breakdown-table tbody th { padding-block: 3px; white-space: normal; }
 .prop-breakdown-table tbody tr:last-child th { border-bottom: 0; }
@@ -220,7 +221,7 @@
 .results-game {
   overflow: clip;
   border: 1px solid var(--stroke);
-  border-radius: 12px;
+  border-radius: 14px;
   background: var(--surface);
 }
 .results-game + .results-game { margin-top: 12px; }
@@ -231,7 +232,7 @@
   justify-content: space-between;
   gap: 4px 12px;
   padding: 12px 14px;
-  background: linear-gradient(100deg, #3a26564a, transparent 90%), var(--surface-raised);
+  background: linear-gradient(100deg, #59407d54, transparent 83%), var(--surface-raised);
   font-size: .76rem;
 }
 .results-matchup { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
@@ -313,7 +314,7 @@
 .results-layout > .health-drawer[open] > summary::after { transform: translateY(-28%) rotate(225deg); }
 .results-layout > .health-drawer[open] > summary { margin-bottom: 14px; color: var(--purple-bright); }
 .results-layout > .health-drawer .scroll-table { margin-block: 8px 12px; }
-.results-paper > .panel { padding: 0; border: 0; background: transparent; }
+.results-paper > .panel { padding: 0; border: 0; background: transparent; box-shadow: none; }
 
 @media (max-width: 560px) {
   .results-mode { justify-self: stretch; }

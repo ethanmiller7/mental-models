@@ -1,4 +1,5 @@
 import {SPORTS, dateKey, routeLink, safe, scheduledForToday, teamLabel, timeLabel} from "./data.mjs";
+import {rebuildHome} from "./rebuild.mjs";
 
 function sportCard({id, name, icon}, count) {
   const schedule = count === null ? "Schedule awaiting update"
@@ -45,6 +46,7 @@ export function homePage(slate, now, failed = false) {
     <ul class="home-sports" role="list">${SPORTS.map((sport) => sportCard(sport,
       available.has(sport.id) ? games.get(sport.id).length : null)).join("")}</ul>
   </section>
+  ${rebuildHome(slate?.rebuild)}
   <section class="home-section" aria-labelledby="home-matchups-title">
     <h2 id="home-matchups-title">Next matchup by sport</h2>
     ${status}
