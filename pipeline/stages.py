@@ -30,6 +30,7 @@ from pipeline.models.ratings import identity
 from pipeline.models.rotation_preview import forecast_rotation_preview
 from pipeline.models.shadow import forecast_shadow
 from pipeline.pregame_backup import GitPregameBackup
+from pipeline.sources.historical import fcs_supplement_team_ids
 from pipeline.sources.polymarket import Polymarket
 
 LOG = logging.getLogger(__name__)
@@ -45,6 +46,8 @@ RESEARCH_BOOK_LIMIT = 5
 LATE_PICK_BOOK_LIMIT = 3
 LATE_AVAILABILITY_LIMIT = 12
 NFL_ROLE_REFRESH_MAX_AGE = timedelta(minutes=10)
+SCORE_REVISIONS = {"CBB": "college-pace-v1", "WCBB": "college-pace-v1", "NBA": "nba-availability-v1"}
+FCS_COHORT = "FCS"
 
 
 def _source(label, operation, *args, **kwargs):
@@ -104,7 +107,7 @@ def _injuries(conditions, tags):
     return output
 
 
-def _market_view(market, game_values, prop_values, parameters, sport, *, official=False):
+def _market_view(market, game_values, prop_values, parameters, sport, *, official=False, score_revision=None):
     key = str(market["id"])
     prop = market["category"] == "player_props"
     props = prop_values.get(key, {}) if prop else {}
@@ -142,16 +145,21 @@ def _market_view(market, game_values, prop_values, parameters, sport, *, officia
     if prop and official and props.get("official_expected") is not None:
         details["expected"] = props["official_expected"]
     view = {**market, "main": True, "sides": results}
+    revision = score_revision
     if prop:
+        revision = None
         view.update(prop_status=status, prop_projection=details)
         if status == "ensemble":
             view.update(model_version=props["official_version"], model_members=props["official_members"])
+            revision = props.get("official_revision")
+    if official and revision and results and all(side["model"] is not None for side in results):
+        view["model_revision"] = revision
     return view
 
 
 def _forecast_view(game, markets, conditions, history, calibration, captured, ratings, *, nfl_roles=None,
                    prop_history=None, prop_calibration=None, minutes_inputs=None, official=False,
-                   specialists=None, quote_available=True, trial_inputs=None):
+                   specialists=None, quote_available=True, trial_inputs=None, score_revision=None):
     forecast = forecast_game(game, history, markets, conditions, captured, calibration,
                              ratings=ratings, official=official, specialists=specialists,
                              trial_inputs=trial_inputs) if ratings is not None else None
@@ -162,7 +170,7 @@ def _forecast_view(game, markets, conditions, history, calibration, captured, ra
     props = project_props(game, markets, prop_games,
                          conditions, forecast["simulation"] if forecast else None, as_of=captured)
     if official:
-        props = blend_official_props(game, markets, prop_games, props, captured)
+        props = blend_official_props(game, markets, prop_games, props, captured, conditions=conditions)
     lines = {}
     if forecast:
         if minutes_inputs is not None:
@@ -178,7 +186,11 @@ def _forecast_view(game, markets, conditions, history, calibration, captured, ra
             "injuries": _injuries(conditions, forecast["training"].get("injury_tags", {}))})
         if official:
             displayed.update(model_version=forecast["model_version"], model_members=forecast["model_members"])
-    displayed["markets"] = [_market_view(market, lines, props, prop_calibration or {}, game["sport"], official=official)
+            score_revision = score_revision or SCORE_REVISIONS.get(game["sport"])
+            if score_revision:
+                displayed["model_revision"] = score_revision
+    displayed["markets"] = [_market_view(market, lines, props, prop_calibration or {}, game["sport"], official=official,
+                                        score_revision=score_revision)
                             for market in markets]
     try:
         coverage = build_pregame_inputs(game, history, conditions, captured, markets=markets if quote_available else None,
@@ -224,6 +236,27 @@ def _working_game(previous, game):
     if previous.get("start") != game["start"]:
         return game
     return {**previous, **game}
+
+
+def _rating_histories(histories, games):
+    by_cohort = {sport: rows[0] for sport, rows in histories.items()}
+    if "CFB" not in by_cohort:
+        return by_cohort, {}
+    cfb = by_cohort["CFB"]
+    teams = {season: fcs_supplement_team_ids(cfb, season) for season in
+             {game.get("season") for game in games if game["sport"] == "CFB"}}
+    by_cohort[FCS_COHORT] = cfb
+    by_cohort["CFB"] = [game for game in cfb if game.get("fcs_schedule_supplement") is not True]
+    return by_cohort, teams
+
+
+def _rating_cohort(game, fcs_teams):
+    sport = game["sport"]
+    if sport == "CFB":
+        teams = fcs_teams.get(game.get("season"), ())
+        if all(str(game[side].get("id") or "") in teams for side in ("away", "home")):
+            return FCS_COHORT
+    return sport
 
 
 class Pipeline:
@@ -487,6 +520,7 @@ class Pipeline:
         for sport, (history, _, _) in histories.items():
             sources.setdefault(sport, {})["historical_games"] = len(history)
 
+        fit_histories, fcs_teams = _rating_histories(histories, [entries[key][0] for key in quotes])
         candidate_inputs = {}
         rating_groups = defaultdict(list)
         for key, (offered, quote_at, conditions, conditions_at) in quotes.items():
@@ -499,20 +533,21 @@ class Pipeline:
             _, history_at, _ = histories[game["sport"]]
             captured = max(conditions_at, history_at)
             if captured <= start - FREEZE_LEAD:
-                candidate_inputs[key] = (offered or [], conditions or {}, captured)
-                rating_groups[game["sport"]].append((game, captured))
+                cohort = _rating_cohort(game, fcs_teams)
+                candidate_inputs[key] = (offered or [], conditions or {}, captured, cohort)
+                rating_groups[cohort].append((game, captured))
 
-        def fit(sport):
-            group = rating_groups[sport]
+        def fit(cohort):
+            group = rating_groups[cohort]
             upcoming = [game for game, _ in group]
-            history = histories[sport][0]
+            history = fit_histories[cohort]
             as_of = min(captured for _, captured in group)
             try:
                 ratings = prepare_ratings(upcoming, history, as_of)
             except InsufficientHistory as error:
-                LOG.info("%s forecast unavailable: %s", sport, error)
+                LOG.info("%s forecast unavailable: %s", cohort, error)
                 return None, None
-            specialists = _source(f"{sport} official score specialists", prepare_official_score_blend,
+            specialists = _source(f"{cohort} official score specialists", prepare_official_score_blend,
                                   upcoming, history, as_of)
             return ratings, specialists
 
@@ -527,14 +562,14 @@ class Pipeline:
         # Record games with the nearest cutoff first. Each candidate carries the
         # latest actual input time even when simulation finishes later.
         for key in sorted(candidate_inputs, key=lambda key: entries[key][0]["start"]):
-            offered, conditions, captured = candidate_inputs[key]
+            offered, conditions, captured, cohort = candidate_inputs[key]
             game, _ = entries[key]
             sport = game["sport"]
             observed = {name: value for name, value in game.items()
                         if name not in {"projection", "independent_projection", "visuals", "markets", "training", "shadow",
                                         "prop_shadow", "nfl_starter_shadow", "nfl_active_shadow", "nba_minutes_shadow",
                                         "pregame_inputs", "prop_ensemble", "rotation_preview", "after_cost", "independent_trial",
-                                        "model_version", "model_members",
+                                        "model_version", "model_members", "model_revision",
                                         "injuries", "weather", "injury_coverage", "nuggets",
                                         "freeze", "captured_at"}}
             nfl_roles = (_source(f"{game_key(game)} saved role evidence", self._nfl_role_evidence, game)
@@ -544,12 +579,13 @@ class Pipeline:
                                  and any(market.get("category") == "player_props" for market in offered))
             minutes_inputs = {} if sport == "NBA" and pregame_targets is None and prop_trial_window else None
             trial_inputs = {} if cutoff - MAX_CANDIDATE_AGE <= captured < cutoff and offered else None
-            fitted_ratings, specialists = ratings[sport]
-            view = _forecast_view(observed, offered, conditions, histories[sport][0],
+            fitted_ratings, specialists = ratings[cohort]
+            view = _forecast_view(observed, offered, conditions, fit_histories[cohort],
                                   calibration.get(sport, {}), captured, fitted_ratings, nfl_roles=nfl_roles,
                                   prop_history=histories[sport][2], prop_calibration=prop_parameters(prop_calibration, sport),
                                   minutes_inputs=minutes_inputs, official=True, specialists=specialists,
-                                  quote_available=quotes[key][0] is not None, trial_inputs=trial_inputs)
+                                  quote_available=quotes[key][0] is not None, trial_inputs=trial_inputs,
+                                  score_revision="fcs-schedule-v1" if cohort == FCS_COHORT else None)
             ready_at = self.clock()
             if pregame_targets is not None and ready_at > cutoff:
                 continue
@@ -572,7 +608,7 @@ class Pipeline:
             if minutes_inputs and view["projection"] and self.clock() < cutoff:
                 minutes_trials.append((game, observed, offered, conditions, captured, cutoff, view, minutes_inputs["draws"]))
             if trial_inputs and view["projection"] and self.clock() < cutoff:
-                independent_trials.append((game, observed, offered, conditions, captured, cutoff, view, trial_inputs))
+                independent_trials.append((game, observed, offered, conditions, captured, cutoff, view, trial_inputs, cohort))
             updated_count += bool(view["projection"])
             self._mark_boundaries(game, self.clock())
         # Give every eligible game its live receipt before running the NBA comparison.
@@ -585,7 +621,7 @@ class Pipeline:
                 view["nba_minutes_shadow"] = trial
                 self.journal.save_candidate(game, view, captured)
         try:
-            self._capture_independent_trials(independent_trials, histories, rating_groups)
+            self._capture_independent_trials(independent_trials, histories, rating_groups, fit_histories)
         except (ArithmeticError, KeyError, OSError, RuntimeError, TypeError, ValueError) as error:
             LOG.warning("Independent forecast comparison unavailable: %s", error)
         for key, game in games.items():
@@ -616,21 +652,21 @@ class Pipeline:
                     [games[key] for key in candidate_inputs], research=research)
         _source("NFL role shadow evidence", self._capture_nfl_role_evidence, entries, quotes)
 
-    def _capture_independent_trials(self, trials, histories, rating_groups):
+    def _capture_independent_trials(self, trials, histories, rating_groups, fit_histories):
         # All live candidates are already saved. Record a comparison only if
         # it finishes before the same cutoff as the live forecast.
         specialists = {}
-        for game, observed, markets, conditions, captured, cutoff, view, inputs in trials:
+        for game, observed, markets, conditions, captured, cutoff, view, inputs, cohort in trials:
             if self.clock() >= cutoff:
                 continue
             sport = game["sport"]
-            if sport not in specialists:
-                group = rating_groups[sport]
-                specialists[sport] = _source(f"{sport} independent score test", prepare_official_score_blend,
-                                              [game for game, _ in group], histories[sport][0],
-                                              min(at for _, at in group), adjusted=True)
+            if cohort not in specialists:
+                group = rating_groups[cohort]
+                specialists[cohort] = _source(f"{cohort} independent score test", prepare_official_score_blend,
+                                               [game for game, _ in group], fit_histories[cohort],
+                                               min(at for _, at in group), adjusted=True)
             scores = _source(f"{game_key(game)} independent score probabilities", candidate_score_probabilities,
-                             observed, markets, specialists[sport], inputs) or {}
+                             observed, markets, specialists[cohort], inputs) or {}
             props = {}
             if sport in {"NBA", "NFL"} and self.clock() < cutoff:
                 prop_history = histories[sport][2] or histories[sport][0]

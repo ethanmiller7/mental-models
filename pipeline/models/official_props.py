@@ -6,6 +6,7 @@ from math import exp, fsum, isclose, log
 
 import numpy as np
 
+from .nba_count_props import BLEND as NBA_COUNT_BLEND, REVISION as NBA_COUNT_REVISION, forecast_nba_count_props
 from .props import (
     NFL_ORDER, _chart_participation, _historical_player, _history, _protected, _settles_fair, _stats,
     _team_fields, _team_side, box_value, clears, identity, is_yes, number, timestamp,
@@ -182,7 +183,7 @@ def _payout(distribution, market, face, probability, protected, fair):
     return probability * given_play + (1 - probability) * face if fair else given_play
 
 
-def blend_official_props(game, markets, history, projected, captured):
+def blend_official_props(game, markets, history, projected, captured, *, conditions=None):
     """Blend verified prop distributions before applying the exchange's payout rule.
 
     Returns the existing evidence and statistics with separate official fields.
@@ -197,8 +198,9 @@ def blend_official_props(game, markets, history, projected, captured):
                and (projected.get(str(market.get("id"))) or {}).get("sides")]
     if not working:
         return projected
-    _, _, recent = _history(game, history, sport, at, chart_markets=working)
+    grouped, _, recent = _history(game, history, sport, at, chart_markets=working)
     teams = _team_fields(game)
+    nba_counts = forecast_nba_count_props(game, working, history, grouped, conditions, at) if sport == "NBA" else {}
     positions, terms, training = {}, {}, defaultdict(dict)
     grid = np.array([.2, .35, .5, .65, .8])
     for market in working:
@@ -258,15 +260,31 @@ def blend_official_props(game, markets, history, projected, captured):
         mass = fsum(weight for weight, _, _ in members.values())
         official = min(1., max(0., fsum(weight * value for weight, value, _ in members.values()) / mass))
         expected = [(weight, value) for weight, _, value in members.values() if value is not None]
+        revision = None
+        if identifier in nba_counts:
+            chance, expected_count = nba_counts[identifier]
+            # Some contracts explicitly use the last fair price when the player
+            # does not appear. The sports forecast is conditional on playing.
+            if fair:
+                chance = probability * chance + (1 - probability) * face
+            official = (1 - NBA_COUNT_BLEND) * official + NBA_COUNT_BLEND * chance
+            revision = NBA_COUNT_REVISION
         projection.update(
             official_sides={front["key"]: official, back["key"]: 1. - official},
             official_version=VERSION,
-            official_members={name: weight / mass for name, (weight, _, _) in members.items()},
+            official_members={name: (1 - NBA_COUNT_BLEND if revision else 1) * weight / mass
+                              for name, (weight, _, _) in members.items()},
             official_weight_observations=comparisons,
         )
+        if revision:
+            projection["official_revision"] = revision
+            projection["official_members"]["team_opportunities"] = NBA_COUNT_BLEND
         if expected:
-            projection["official_expected"] = round(fsum(weight * value for weight, value in expected)
-                                                    / fsum(weight for weight, _ in expected), 3)
+            baseline = fsum(weight * value for weight, value in expected) / fsum(weight for weight, _ in expected)
+            projection["official_expected"] = round((1 - NBA_COUNT_BLEND) * baseline + NBA_COUNT_BLEND * expected_count
+                                                    if revision else baseline, 3)
+        elif revision:
+            projection["official_expected"] = round(expected_count, 3)
         output[identifier] = projection
     return output
 

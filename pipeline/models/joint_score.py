@@ -287,6 +287,30 @@ def _official_distribution(game, specialists, rng, effects, base):
     return (away, home, regulation), weights / weights.sum(), shares
 
 
+def _nba_score_transfer(scores, transfer):
+    """Correct NBA score margins while preserving each simulated game total."""
+    if transfer is None or not np.any(transfer):
+        return scores
+    away, home, (reg_away, reg_home) = scores
+    transfer = np.tile(transfer, len(home) // len(transfer))
+    total = away + home
+    overtime = reg_away == reg_home
+    # Keep overtime draws tied in regulation, with both final scores at
+    # least their respective regulation scores.
+    lo = np.where(overtime, reg_home, 0)
+    hi = np.where(overtime, total - reg_away, total)
+    target = home + transfer
+    adjusted = np.clip(np.rint(target).astype(int), lo, hi)
+    tie = 2 * adjusted == total
+    home_leads = (2 * target > total) | ((2 * target == total) & (home > away))
+    resolved = adjusted + np.where(home_leads, 1, -1)
+    resolved = np.where((resolved >= lo) & (resolved <= hi), resolved, home)
+    adjusted = np.where(tie, resolved, adjusted)
+    adjusted_away = total - adjusted
+    regulation = (np.where(overtime, reg_away, adjusted_away), np.where(overtime, reg_home, adjusted))
+    return adjusted_away, adjusted, regulation
+
+
 def _histogram(values, weights):
     unique, reverse = np.unique(values, return_inverse=True)
     counts = np.bincount(reverse, weights=weights)
@@ -393,6 +417,9 @@ def candidate_score_probabilities(game, markets, specialists, inputs):
     ensemble, weights, members = _official_distribution(game, specialists, deepcopy(rng), effects, base)
     if len(members) < 2:
         return {}
+    transfer = inputs.get("nba_transfer")
+    base = _nba_score_transfer(base, transfer)
+    ensemble = _nba_score_transfer(ensemble, transfer)
     prices = _official_markets(markets, specialists.sport, base, ensemble, weights, {}, quote_metadata=False)
     return {key: {side: row["blend"] for side, row in rows.items()} for key, rows in prices.items()}
 
@@ -411,28 +438,37 @@ def forecast_game(game, history, markets, conditions, as_of, calibration=None, *
     rng = np.random.default_rng(seed)
     means, pace, rating_evidence = apply_rating_snapshot(game, ratings, means, pace, conditions.get("ratings"), cutoff)
     injury_rng = np.random.default_rng(seed ^ 0xCA11) if ratings.sport in {"CFB", "CBB", "WCBB"} else rng
-    injury_effect, participation, injury_tags = sample_availability(game, conditions, ratings, injury_rng, DRAWS, as_of=cutoff)
+    transfer = np.empty(DRAWS) if official and ratings.sport == "NBA" else None
+    injury_effect, participation, injury_tags = sample_availability(game, conditions, ratings, injury_rng, DRAWS,
+                                                                  as_of=cutoff, nba_transfer=transfer)
     weather_effect, weather_applied = weather_shift(game, conditions, ratings, rng, DRAWS, as_of=cutoff)
     effects = injury_effect + weather_effect
     simulator = _football_scores if ratings.rules.football else _basketball_scores
     away, home, pace_factor, regulation, extras = simulator(rng, means, effects, pace, ratings, game)
     independent_weights = np.full(DRAWS, 1 / DRAWS)
     base = (away, home, regulation)
-    independent_scores = _weighted_score_summary(away, home, independent_weights)
+    display_base = _nba_score_transfer(base, transfer)
+    independent_scores = _weighted_score_summary(*display_base[:2], independent_weights)
     if official:
         # Keep this sports-only simulation as the existing prop model's input.
         # The official game distribution combines the complete joint draws.
         if trial_inputs is not None:
             trial_inputs["score"] = base, effects, deepcopy(rng)
+            if transfer is not None:
+                trial_inputs["nba_transfer"] = transfer
         ensemble, weights, members = _official_distribution(game, specialists, rng, effects, base)
-        values = _official_markets(markets or [], ratings.sport, base, ensemble, weights, calibration or {})
+        ensemble = _nba_score_transfer(ensemble, transfer)
+        values = _official_markets(markets or [], ratings.sport, display_base, ensemble, weights, calibration or {})
         simulation_weights = independent_weights
         away, home, regulation = ensemble
     else:
         weights, values = _build_joint_market_tilt(markets or [], away, home, regulation, ratings.sport, calibration or {})
         simulation_weights = weights
     scores = {"away": away, "home": home, "margin": home - away, "total": home + away}
-    team_strength = weighted_strength_rows(game, ratings, means + np.mean(effects, axis=0))
+    display_effect = np.mean(effects, axis=0)
+    if transfer is not None:
+        display_effect += np.mean(transfer) * np.array([-1, 1])
+    team_strength = weighted_strength_rows(game, ratings, means + display_effect)
     visuals = {key: _histogram(draw, weights) for key, draw in scores.items()}
     visuals["percentiles"] = {key: _quantiles(draw, weights) for key, draw in scores.items()}
     visuals["score_map"] = _score_map(away, home, regulation, weights, markets or (), ratings.sport)

@@ -39,17 +39,17 @@ RESULT_ARCHIVE_VERSION = digest(RESULT_MODEL_VERSIONS)[:12]
 GAME_FIELDS = (
     "id", "sport", "start", "actual_start", "status", "projection", "visuals", "weather",
     "injuries", "injury_coverage", "captured_at", "observed_at", "freeze", "pregame_inputs",
-    "model_version", "model_members",
+    "model_version", "model_members", "model_revision",
 )
 TEAM_FIELDS = ("id", "name", "abbr", "abbreviation", "logo", "logo_url")
 MARKET_FIELDS = (
     "id", "slug", "url", "label", "family", "category", "player", "player_name", "main",
     "line", "home_line", "threshold", "rules", "settlement_rules", "description", "prop_status",
-    "model_version", "model_members",
+    "model_version", "model_members", "model_revision",
 )
 SIDE_FIELDS = ("id", "key", "label", "team_id", "line", "model", "face", "edge", "tier")
 ROW_FIELDS = ("market_id", "market", "family", "category", "contract", "player", "model", "face", "edge", "tier", "actual", "grade",
-              "record_kind", "main_line", "line_track", "skip_outcome", "model_version")
+              "record_kind", "main_line", "line_track", "skip_outcome", "model_version", "model_revision")
 FREEZE_FIELDS = ("status", "cutoff", "captured_at")
 LINE_FAMILIES = {"moneyline": {"home", "away"}, "spread": {"home", "away"}, "total": {"over", "under"}}
 SKIP_OUTCOMES = {"LOSS": "good_skip", "WIN": "would_have_hit"}
@@ -130,7 +130,7 @@ def _game(game, frozen):
         if game.get("actual_start"):
             prepared["actual_start"] = game["actual_start"]
         if frozen["status"] == "MISSED":
-            for key in ("projection", "visuals", "captured_at", "rotation_preview", "model_version", "model_members"):
+            for key in ("projection", "visuals", "captured_at", "rotation_preview", "model_version", "model_members", "model_revision"):
                 prepared.pop(key, None)
     else:
         prepared = game
@@ -232,7 +232,7 @@ def _current_result(frozen):
         return None
     result = {**game, "markets": markets}
     if not official_game:
-        for field in ("projection", "independent_projection", "model_version", "model_members"):
+        for field in ("projection", "independent_projection", "model_version", "model_members", "model_revision"):
             result.pop(field, None)
     return {**frozen, "game": result}
 
@@ -400,7 +400,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
                  "away": _team(game["away"]), "home": _team(game["home"]),
                  "rows": [_fields(row, ROW_FIELDS) for row in game_rows]}
         if frozen["status"] == "FROZEN":
-            entry.update(_fields(game, ("model_version", "model_members")))
+            entry.update(_fields(game, ("model_version", "model_members", "model_revision")))
         if rarity := postgame_rarity(frozen, grades):
             entry["postgame_rarity"] = rarity
         week = _week(frozen["date"])

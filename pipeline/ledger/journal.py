@@ -337,6 +337,7 @@ def ledger_rows(frozen, grades, closing):
                            "face": side.get("face"), "entry_price": price, "edge": side.get("edge"),
                            "tier": side.get("tier"), "forecasts": forecasts,
                            **({"model_version": forecasts["model_version"]} if forecasts.get("model_version") else {}),
+                           **({"model_revision": market["model_revision"]} if market.get("model_revision") else {}),
                            "actual": actual_grade.get("actual", payload.get("actual")),
                            "grade": grade, "payout": payout, "roi": entry_return, "clv": delta,
                            "grade_source": actual_grade.get("source"),

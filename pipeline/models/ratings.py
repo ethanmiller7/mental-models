@@ -102,15 +102,27 @@ def stat_value(stats, *names):
 def _team_pace(stats, rules):
     if rules.football:
         return stat_value(stats, "drives", "offensivedrives", "possessions")
-    pace = stat_value(stats, "possessions", "poss", "pace")
-    if pace:
-        return pace
+    college = rules in (SPORTS["CBB"], SPORTS["WCBB"])
+    if college:
+        for field in ("possessions", "poss", "pace"):
+            pace = stat_value(stats, field)
+            if pace is not None and 38 <= pace <= 140:
+                return pace
+    else:
+        pace = stat_value(stats, "possessions", "poss", "pace")
+        if pace:
+            return pace
+    # Some provider box scores contain a partial possession count. Recover
+    # full-game pace from the complete box before using it for efficiency.
     fga = stat_value(stats, "fieldgoalsattempted", "fga", "fieldgoalsmadefieldgoalsattempted")
     orb = stat_value(stats, "offensiverebounds", "oreb", "or")
     tov = stat_value(stats, "turnovers", "totalturnovers", "tov")
     fta = stat_value(stats, "freethrowsattempted", "fta", "freethrowsmadefreethrowsattempted")
-    if all(value is not None for value in (fga, orb, tov, fta)):
-        return fga - orb + tov + .44 * fta
+    components = (fga, orb, tov, fta)
+    if all(value is not None for value in components):
+        estimated = fga - orb + tov + .44 * fta
+        if not college or (38 <= estimated <= 140 and all(value >= 0 for value in components)):
+            return estimated
     return None
 
 
@@ -190,7 +202,7 @@ def _performance_signals(stats, opponent, sport, specs):
         three_attempts = stat_value(stats, "threesattempted", "threepointfieldgoalsattempted", "fg3a")
         offensive_rebounds = stat_value(stats, "offensiverebounds", "oreb", "or")
         defensive_rebounds = stat_value(opponent, "defensiverebounds", "dreb", "dr")
-        possessions = _team_pace(stats, SPORTS["NBA"])
+        possessions = _team_pace(stats, SPORTS[sport])
         turnovers = stat_value(stats, "turnovers", "totalturnovers", "tov")
         free_throws = stat_value(stats, "freethrowsattempted", "fta", "freethrowsmadefreethrowsattempted")
 

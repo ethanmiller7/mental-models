@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
 import csv
 from datetime import date, datetime, timedelta
 from functools import lru_cache
@@ -19,6 +20,8 @@ SDV = "https://github.com/sportsdataverse/sportsdataverse-data/releases/download
 NFLVERSE = "https://github.com/nflverse/nflverse-data/releases/download"
 NFL_GAMES = "https://raw.githubusercontent.com/nflverse/nfldata/master/data/games.csv"
 NFL_PLAYERS = f"{NFLVERSE}/players/players.csv"
+FCS_SCHEDULE_GROUP = 81
+FCS_SCHEDULE_WEEKS = tuple((kind, week) for kind, count in ((2, 16), (3, 4)) for week in range(1, count + 1))
 BASKETBALL_RELEASES = {
     "NBA": ("nba", "nba"),
     "CBB": ("mens_college_basketball", "mbb"),
@@ -149,6 +152,25 @@ def _json_cache(path, refresh, loader):
     return result
 
 
+def fcs_supplement_team_ids(history, season):
+    """Recognize teams that depend on the FCS schedule to cover their season."""
+    if season is None:
+        return set()
+    totals, supplied = defaultdict(set), defaultdict(set)
+    for game in history:
+        identifier = str(game.get("id") or "")
+        if (not identifier or game.get("season") != season or game.get("status") != "final"
+                or game.get("verified_final") is False):
+            continue
+        for side in ("away", "home"):
+            team = str((game.get(side) or {}).get("id") or "")
+            if team:
+                totals[team].add(identifier)
+                if game.get("fcs_schedule_supplement") is True:
+                    supplied[team].add(identifier)
+    return {team for team, games in supplied.items() if len(games) >= 3 and 2 * len(games) > len(totals[team])}
+
+
 class Historical:
     def __init__(self, client, cache_dir: Path, config):
         self.client = client
@@ -233,7 +255,9 @@ class Historical:
                     side = row.get("team_home_away")
                     if game and side in {"away", "home"} and game[side]["id"] == str(row.get("team_id")):
                         stats = _numbers(row, TEAM_BASKETBALL_KEYS)
-                        stats["possessions"] = stats.pop("sc_poss", None) or possession_estimate(stats)
+                        reported = stats.pop("sc_poss", None)
+                        # College feeds populate sc_poss with second-chance possessions.
+                        stats["possessions"] = (reported if sport == "NBA" else None) or possession_estimate(stats)
                         game[side]["stats"] = stats
             except (RuntimeError, OSError, ValueError) as exc:
                 LOG.warning("Basketball archived box scores %s %s unavailable: %s", sport, year, exc)
@@ -396,6 +420,63 @@ class Historical:
 
         return _json_cache(self.cache_dir / f"CFB-{year}-games.json", refresh, refreshed) or []
 
+    def _fcs_week(self, year, kind, week, refresh):
+        from .sports import ESPN, SPORT_PATHS, _scoreboard_event
+
+        def refreshed():
+            url = f"{ESPN}/{SPORT_PATHS['CFB']}/scoreboard"
+            payload = self.client.get_json(url, params={"dates": str(year), "groups": FCS_SCHEDULE_GROUP,
+                                                        "seasontype": kind, "week": week, "limit": 250})
+            events = payload.get("events") if isinstance(payload, dict) else None
+            if not isinstance(events, list) or len(events) >= 250:
+                raise ValueError("missing or incomplete ESPN FCS scoreboard")
+            season = payload.get("season") or {}
+            week_meta = payload.get("week") or {}
+            if events and (not isinstance(season, dict) or not isinstance(week_meta, dict)
+                           or season.get("year") != year or season.get("type") != kind or week_meta.get("number") != week):
+                raise ValueError("ESPN returned a different season or week")
+            verified = []
+            for event in events:
+                competitions = event.get("competitions") if isinstance(event, dict) else None
+                if not isinstance(competitions, list) or len(competitions) != 1:
+                    continue
+                competition = competitions[0]
+                if not isinstance(competition, dict) or str(competition.get("id")) != str(event.get("id")):
+                    continue
+                competitors = competition.get("competitors")
+                if not isinstance(competitors, list) or len(competitors) != 2:
+                    continue
+                try:
+                    if any(str(row["team"]["id"]) != str(row["id"]) for row in competitors):
+                        continue
+                    status = (competition.get("status") or event.get("status") or {}).get("type") or {}
+                    if status.get("name") not in {"STATUS_FINAL", "STATUS_FINAL_OVERTIME"}:
+                        continue
+                    game = _scoreboard_event("CFB", event)
+                except (AttributeError, KeyError, TypeError, ValueError):
+                    continue
+                if (game and game["status"] == "final" and game["season"] == year and game["week"] == week
+                        and game["season_type"] == kind and game["away"]["id"] != game["home"]["id"]
+                        and all(type(points) is int and points >= 0 for points in game["score"].values())):
+                    verified.append(game)
+            return verified
+
+        return _json_cache(self.cache_dir / f"CFB-{year}-fcs-{kind}-{week}-v1.json", refresh, refreshed) or []
+
+    @lru_cache(maxsize=8)
+    def _fcs_games(self, year, refresh):
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            batches = pool.map(lambda pair: self._fcs_week(year, *pair, refresh), FCS_SCHEDULE_WEEKS)
+            games, conflicts = {}, set()
+            for batch in batches:
+                for game in batch:
+                    key = game["id"]
+                    prior = games.setdefault(key, game)
+                    if (prior["start"] != game["start"] or prior["score"] != game["score"]
+                            or any(prior[side]["id"] != game[side]["id"] for side in ("away", "home"))):
+                        conflicts.add(key)
+        return [game for key, game in games.items() if key not in conflicts]
+
     def history(self, sport: str, before: date):
         from .sports import CENTRAL
 
@@ -405,7 +486,11 @@ class Historical:
             if sport in BASKETBALL_RELEASES:
                 games.extend(self._basketball_games(sport, year, max_age))
             elif sport == "CFB":
-                games.extend(self.cfbd.enrich(self._cfb_games(year, max_age), year))
+                base = self._cfb_games(year, max_age)
+                existing = {game["id"] for game in base}
+                supplement = [{**game, "fcs_schedule_supplement": True}
+                              for game in self._fcs_games(year, max_age) if game["id"] not in existing]
+                games.extend(self.cfbd.enrich([*base, *supplement], year))
             elif sport == "NFL":
                 play_stats = self._nfl_play_stats(year, max_age).get("teams", {}) if self.nfl_pbp else {}
                 for source_id, game in self._nfl_schedule().items():
