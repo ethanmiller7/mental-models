@@ -3,7 +3,7 @@ from datetime import timedelta
 import numpy as np
 
 from .props import identity as player_identity, number as stat_number
-from .ratings import identity, number, timestamp
+from .ratings import identity, number, score_pair, timestamp
 
 
 def _player_box(game, side):
@@ -35,10 +35,23 @@ def known_as_of(record, limit):
         return False
 
 
-def historical_player_effect(injury, team_id, ratings):
+def _nba_complete_rotation(game, side_idx, players):
+    keys = [identity(player.get("id") or player.get("player_id")) for player in players]
+    if len(keys) < 5 or not all(keys) or len(set(keys)) != len(keys):
+        return False
+    totals = [player.get("stats") or {} for player in players]
+    minutes = sum(stat_number(row.get("minutes")) or 0 for row in totals)
+    points = sum(number(row.get("points")) or 0 for row in totals)
+    overtime = max(0, round((minutes - 240) / 25))
+    # NBA box minutes are often rounded to integers. Overtime adds 25 team minutes.
+    return abs(minutes - 240 - 25 * overtime) <= 5 and points == score_pair(game)[side_idx]
+
+
+def historical_player_effect(injury, team_id, ratings, *, nba_season=None, nba_evidence=None):
     """Estimate offense and defense shifts using opponent-adjusted on/off games."""
     keys = _player_keys(injury)
     observations = []
+    nba_rotation = []
     for game, weight, index in ratings.player_matches:
         for side, side_idx in (("away", 0), ("home", 1)):
             if identity(game.get(side)) != team_id:
@@ -57,6 +70,9 @@ def historical_player_effect(injury, team_id, ratings):
             observations.append((timestamp(game["start"]), present, weight,
                                  ratings.residuals[index, side_idx], ratings.residuals[index, 1 - side_idx],
                                  reference, players))
+            if (nba_season is not None and str(game.get("season")) == str(nba_season)
+                    and _nba_complete_rotation(game, side_idx, players)):
+                nba_rotation.append(present)
     if not observations:
         return None
     first_active = next((row[0] for row in observations if row[1]), None)
@@ -66,15 +82,19 @@ def historical_player_effect(injury, team_id, ratings):
     on = np.asarray([row[2:5] for row in observations if row[1]])
     off = np.asarray([row[2:5] for row in observations if not row[1]])
     if len(on) < 5 or len(off) < 3:
-        return _box_player_effect(observations, ratings.rules.football)
-    on_mass, off_mass = np.sum(on[:, 0]), np.sum(off[:, 0])
-    if min(on_mass, off_mass) < .7:
-        return None
-    on_mean = np.average(on[:, 1:], weights=on[:, 0], axis=0)
-    off_mean = np.average(off[:, 1:], weights=off[:, 0], axis=0)
-    effective = (on_mass * off_mass) / (on_mass + off_mass)
-    effect = (on_mean - off_mean) * effective / (effective + 6.0)
-    return np.clip(effect, -9.0, 9.0), float(on_mass / (on_mass + off_mass))
+        impact = _box_player_effect(observations, ratings.rules.football)
+    else:
+        on_mass, off_mass = np.sum(on[:, 0]), np.sum(off[:, 0])
+        if min(on_mass, off_mass) < .7:
+            return None
+        on_mean = np.average(on[:, 1:], weights=on[:, 0], axis=0)
+        off_mean = np.average(off[:, 1:], weights=off[:, 0], axis=0)
+        effective = (on_mass * off_mass) / (on_mass + off_mass)
+        effect = (on_mean - off_mean) * effective / (effective + 6.0)
+        impact = np.clip(effect, -9.0, 9.0), float(on_mass / (on_mass + off_mass))
+    if impact is not None and nba_evidence is not None and len(nba_rotation) >= 8 and not any(nba_rotation[-8:]):
+        nba_evidence["continuing_absence"] = True
+    return impact
 
 
 def _college_passing_value(stats):
@@ -265,8 +285,9 @@ def _college_effect(injury, game, side, ratings, cutoff, unavailable):
     return shift, base, {"method": method, "games_played": len(played), "games_missed": len(sat)}
 
 
-def sample_availability(game, conditions, ratings, rng, n, *, as_of=None):
+def sample_availability(game, conditions, ratings, rng, n, *, as_of=None, nba_transfer=None):
     effects = np.zeros((n, 2))
+    repeat_out_effect = np.zeros(2)
     participation = {}
     tags = {}
     teams = [identity(game[side]) for side in ("away", "home")]
@@ -316,7 +337,17 @@ def sample_availability(game, conditions, ratings, rng, n, *, as_of=None):
             else:
                 impact = None
         else:
-            impact = historical_player_effect(injury, team, ratings)
+            nba_evidence = {}
+            confirmed_out = (p_play == 0 and str(injury.get("status") or "").casefold() == "out"
+                             and injury.get("source") and (injury.get("reported_at") or injury.get("observed_at")))
+            nba_season = game.get("season") if nba_transfer is not None and ratings.sport == "NBA" and confirmed_out else None
+            impact = historical_player_effect(injury, team, ratings, nba_season=nba_season, nba_evidence=nba_evidence)
+            if impact is not None and nba_evidence.get("continuing_absence"):
+                # The team fit has already seen the recent complete rotation.
+                # Undo the repeat absence's margin contribution once per draw.
+                shift, base = impact
+                repeat_out_effect[side] += base * shift[0]
+                repeat_out_effect[1 - side] += base * shift[1]
         tag = {"play_probability": float(p_play), "has_estimated_score_impact": bool(impact)}
         if impact:
             shift, base = impact
@@ -329,7 +360,11 @@ def sample_availability(game, conditions, ratings, rng, n, *, as_of=None):
         for key in keys:
             tags[(team, key) if college else key] = tag
     cap = 14. if ratings.rules.football else 23.
-    return np.clip(effects, -cap, cap), participation, tags
+    original = np.clip(effects, -cap, cap)
+    if nba_transfer is not None:
+        correction = np.clip(effects + repeat_out_effect, -cap, cap) - original
+        nba_transfer[:] = (correction[:, 1] - correction[:, 0]) / 2
+    return original, participation, tags
 
 
 def weather_shift(game, conditions, ratings, rng, n, *, as_of=None):

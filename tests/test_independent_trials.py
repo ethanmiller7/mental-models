@@ -99,8 +99,9 @@ class IndependentTrialTest(unittest.TestCase):
             pipeline = Pipeline(Path(scratch), sports=object(), markets=object(), clock=lambda: ready)
             inputs = {"simulation": {"weights": [1]}}
             history = [{"players": ["verified NBA box"]}]
-            pipeline._capture_independent_trials([(game, game, markets, {}, captured, cutoff, game, inputs)],
-                                                 {"NBA": (history, captured, None)}, {"NBA": [(game, captured)]})
+            pipeline._capture_independent_trials([(game, game, markets, {}, captured, cutoff, game, inputs, "NBA")],
+                                                 {"NBA": (history, captured, None)}, {"NBA": [(game, captured)]},
+                                                 {"NBA": history})
             prop.assert_called_once_with(game, markets, history, {}, captured, inputs["simulation"])
             saved = read_json(pipeline.journal.working("candidates", game))
             self.assertEqual(saved["game"]["projection"]["home_win"], .68)
