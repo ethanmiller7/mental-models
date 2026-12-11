@@ -48,6 +48,7 @@ jobs:
     permissions:
       contents: write
       pages: read
+      actions: write
     outputs:
       changed: ${{ steps.release.outputs.changed }}
       digest: ${{ steps.release.outputs.digest }}
@@ -128,17 +129,11 @@ jobs:
           pipeline() {
             python -m pipeline.run "$@" --state "$BUNDLE/state" --site dist
           }
-          pregame_guard() {
-            if [[ "$GITHUB_EVENT_NAME" == schedule ]]; then
-              timeout 10m python -m pipeline.run pregame_guard --state "$BUNDLE/state" --site dist ||
-                echo '::warning::Focused pregame refresh failed. Continuing the regular run.'
-            fi
-          }
           case "$STAGE" in
-            full|morning) pipeline morning; pregame_guard; pipeline grade ;;
-            refresh) pipeline refresh; pregame_guard; pipeline grade ;;
-            active) pipeline refresh --active-only; pregame_guard ;;
-            audit) pipeline refresh; pregame_guard; pipeline grade; pipeline audit ;;
+            full|morning) pipeline morning; pipeline grade ;;
+            refresh) pipeline refresh; pipeline grade ;;
+            active) pipeline refresh --active-only ;;
+            audit) pipeline refresh; pipeline grade; pipeline audit ;;
             publish) true ;;
             *) pipeline "$STAGE" ;;
           esac
@@ -152,6 +147,22 @@ jobs:
         env:
           STAGE: ${{ steps.stage.outputs.name }}
         run: .github/workflows/ledger.sh commit "$BUNDLE" "Record ${STAGE} pipeline results"
+      - name: Start a separate backup for approaching pregame windows
+        if: steps.stage.outputs.name != 'publish' && steps.stage.outputs.name != 'grade'
+        timeout-minutes: 1
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          capture="$(python -m pipeline.pregame_backup check --state "$BUNDLE/state")"
+          if [[ "$capture" != true ]]; then
+            exit 0
+          fi
+          pending=$(gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/pregame-capture.yml/runs" \
+            -f branch="$GITHUB_REF_NAME" -F per_page=20 --jq '.workflow_runs | any(.status != "completed")')
+          if [[ "$pending" == false ]]; then
+            gh workflow run pregame-capture.yml --repo "$GITHUB_REPOSITORY" --ref "$GITHUB_REF_NAME"
+          fi
       - uses: actions/cache/save@v5
         continue-on-error: true
         if: >-
