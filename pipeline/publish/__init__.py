@@ -10,6 +10,7 @@ from pathlib import Path
 
 from pipeline.common import COLLEGE_BASKETBALL, MATCHUP_TEAM_FIELDS, SPORTS, day, digest, instant, json_bytes, read_json, write_json
 from pipeline.ledger.disagreements import disagreement_entries, disagreement_scorecard
+from pipeline.ledger.independent_trials import independent_trial_scorecard
 from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
 from pipeline.ledger.large_gaps import large_gap_entries, large_gap_scorecard
 from pipeline.ledger.metrics import GRADE_KEYS, health, model_winner_side, summary
@@ -347,6 +348,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
     minutes_trials = []
     starter_trials = []
     active_trials = []
+    independent_trials = []
     forecasts = defaultdict(list)
     independent = defaultdict(list)
     archives = defaultdict(lambda: defaultdict(list))
@@ -388,6 +390,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
             starter_trials.append((frozen, game_rows))
         if game.get("nfl_active_shadow"):
             active_trials.append((frozen, game_rows))
+        if game.get("independent_trial"):
+            independent_trials.append((frozen, grades, journal.at("verified_finals", game)))
         for by_sport, key in ((forecasts, "projection"), (independent, "independent_projection")):
             projection = _score_projection(game.get(key), grades.get("actual"))
             if projection is not None:
@@ -422,6 +426,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
                       "game_line_tracks": line_tracks, "disagreements": disagreement_scorecard(disagreement_rows),
                       "large_gaps": large_gap_scorecard(gap_rows),
                       "shadow": shadow_scorecard(shadow_entries), "shadow_experiments": shadow_experiments(shadow_entries),
+                      "independent_trials": independent_trial_scorecard(independent_trials),
                       "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
                       "after_cost": paper_summary(after_cost_rows, stress=True)}
 

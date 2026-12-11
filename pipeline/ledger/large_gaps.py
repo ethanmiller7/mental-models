@@ -28,13 +28,14 @@ def _probabilities(sides, field):
             and math.isclose(sum(values), 1, rel_tol=0, abs_tol=1e-9))
 
 
-def _settlement(grades, market_id, sides, primary, start):
+def _settlement(grades, market_id, sides, primary, start, *, official_stat_sources=()):
     grade = (grades.get("markets") or {}).get(market_id)
     if grade is None:
         return "pending", None, None
     source = grade.get("source")
-    if (source not in VERIFIED_SOURCES or str(grade.get("market_id", market_id)) != market_id
-            or (source == "verified_final_score" and grades.get("verified_final") is not True)):
+    if ((source not in VERIFIED_SOURCES and source not in official_stat_sources)
+            or str(grade.get("market_id", market_id)) != market_id
+            or (source != "polymarket_us" and grades.get("verified_final") is not True)):
         return "excluded", None, None
     results = grade.get("sides") or {}
     if results.keys() != sides or {row.get("grade") for row in results.values()} != {"WIN", "LOSS"}:
@@ -42,7 +43,7 @@ def _settlement(grades, market_id, sides, primary, start):
     if any(type(row.get("payout")) not in (int, float) or row["payout"] != int(row["grade"] == "WIN")
            for row in results.values()):
         return "excluded", None, None
-    settled = _time(grade.get("recorded_at") or (grades.get("recorded_at") if source == "verified_final_score" else None))
+    settled = _time(grade.get("recorded_at") or (grades.get("recorded_at") if source != "polymarket_us" else None))
     if settled is None or settled < start:
         return "excluded", None, None
     return "settled", stamp(settled), int(results[primary]["grade"] == "WIN")
