@@ -1,0 +1,29 @@
+name: Mental Models Refresh Follow-up
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: mental-models-refresh-follow-up
+  cancel-in-progress: true
+
+permissions: {}
+
+jobs:
+  check:
+    if: >-
+      github.event.repository.private == false &&
+      github.ref == format('refs/heads/{0}', github.event.repository.default_branch)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 18
+    permissions:
+      contents: read
+      actions: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check for the next broad refresh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash .github/workflows/refresh-watchdog.sh --follow-up
