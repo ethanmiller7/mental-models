@@ -291,6 +291,7 @@ class Historical:
             url = f"{NFLVERSE}/pbp/play_by_play_{year}.csv.gz"
             zipped = self.client.get_bytes(url)
             teams, drives, longest, first_td = {}, defaultdict(dict), defaultdict(dict), defaultdict(dict)
+            receiving_plays = defaultdict(lambda: defaultdict(list))
             with io.TextIOWrapper(gzip.GzipFile(fileobj=io.BytesIO(zipped))) as file:
                 for row in csv.DictReader(file):
                     game_id, team = row.get("game_id"), row.get("posteam")
@@ -328,6 +329,8 @@ class Historical:
                         rec_yards = number(row.get("receiving_yards"))
                         if rec_yards is not None:
                             longest[game_id][receiver] = max(longest[game_id].get(receiver, 0), rec_yards)
+                            if float(rec_yards).is_integer() and -99 <= rec_yards <= 99:
+                                receiving_plays[game_id][receiver].append(int(rec_yards))
                     if row.get("qb_kneel") == "1" or row.get("qb_spike") == "1":
                         continue
                     epa, wp, yards = number(row.get("epa")), number(row.get("wp")), number(row.get("yards_gained"))
@@ -356,7 +359,8 @@ class Historical:
                         stats[f"{family}_success_rate"] = round(stats[f"{family}_successes"] / plays, 4)
                         stats[f"{family}_explosive_rate"] = round(stats[f"{family}_explosives"] / plays, 4)
                 games[game_id][team] = dict(stats)
-            return {"teams": dict(games), "longest": dict(longest), "first_td": dict(first_td)}
+            return {"teams": dict(games), "longest": dict(longest), "first_td": dict(first_td),
+                    "receiving_plays": dict(receiving_plays)}
 
         return _json_cache(self.cache_dir / f"NFL-{year}-pbp-summary-v2.json", refresh, refreshed) or {}
 
@@ -686,6 +690,27 @@ class Historical:
                 }
         return [enriched.get((row["game_id"], row.get("team_id"), row["id"]), row) for row in rows] + list(inferred.values())
 
+    def _with_nfl_receiving_plays(self, rows, year, refresh):
+        # A recent PBP refresh can supplement a season's older player-box
+        # cache. Keep the existing cache files and avoid an extra PBP download
+        # if team history has never loaded that season.
+        if not rows or not self.nfl_pbp or not (self.cache_dir / f"NFL-{year}-pbp-summary-v2.json").is_file():
+            return rows
+        plays = self._nfl_play_stats(year, refresh).get("receiving_plays", {})
+        if not plays:
+            return rows
+        sources = {(game["id"], game["start"], game[side]["id"]): source for source, game in self._nfl_schedule().items()
+                   if source in plays and game["status"] == "final" for side in ("home", "away")}
+        enriched = []
+        for row in rows:
+            source = sources.get((row["game_id"], row["start"], row.get("team_id")))
+            yards = plays.get(source, {}).get(row["id"], ())
+            stats = row.get("stats", {})
+            if yards and len(yards) == stats.get("receptions") and sum(yards) == stats.get("receiving_yards"):
+                row = {**row, "receiving_play_yards": yards}
+            enriched.append(row)
+        return enriched
+
     def player_history(self, sport: str, before: date, *, with_participation=False):
         from .sports import CENTRAL
 
@@ -698,6 +723,7 @@ class Historical:
             season_rows = provider(sport, year, max_age)
             if sport == "NFL" and with_participation:
                 season_rows = self._with_nfl_participation(season_rows, year, max_age)
+                season_rows = self._with_nfl_receiving_plays(season_rows, year, max_age)
             rows.extend(season_rows)
         filtered = [row for row in rows if datetime.fromisoformat(row["start"]).astimezone(CENTRAL).date() < before]
         if sport == "NFL":

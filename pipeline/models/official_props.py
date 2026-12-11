@@ -269,3 +269,41 @@ def blend_official_props(game, markets, history, projected, captured):
                                                     / fsum(weight for weight, _ in expected), 3)
         output[identifier] = projection
     return output
+
+
+def candidate_prop_probabilities(game, markets, history, conditions, captured, simulation):
+    """Produce matched player candidates using the same game scenarios and rules."""
+    if not simulation:
+        return {}
+    props = [market for market in markets if market.get("category") == "player_props"]
+    if not props:
+        return {}
+    if game["sport"] == "NFL":
+        from .props import project_props
+
+        projected = project_props(game, props, history, conditions, simulation, as_of=captured,
+                                  use_nfl_outcomes=True)
+        return {key: value["sides"] for key, value in projected.items()
+                if value.get("nfl_outcomes_applied") and value.get("sides")}
+    if game["sport"] != "NBA":
+        return {}
+    from .official_nba_outcomes import forecast_nba_outcomes
+
+    estimates = forecast_nba_outcomes(game, props, history, conditions, captured, simulation)
+    output = {}
+    for market in props:
+        identifier = str(market["id"])
+        estimate = estimates.get(identifier)
+        sides = market.get("sides") or ()
+        if estimate is None or len(sides) != 2 or is_yes(sides[0]) == is_yes(sides[1]):
+            continue
+        front = next(side for side in sides if is_yes(side))
+        protected, fair = _protected(market), _settles_fair(market)
+        face = number(front.get("face"))
+        if (protected or fair) and (face is None or not 0 <= face <= 1):
+            continue
+        probability = _payout(estimate["distribution"], market, face, estimate["play_probability"], protected, fair)
+        if probability is not None:
+            probability = min(1., max(0., probability))
+            output[identifier] = {side["key"]: probability if is_yes(side) else 1. - probability for side in sides}
+    return output

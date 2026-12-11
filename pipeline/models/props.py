@@ -923,7 +923,8 @@ def _cap_scoring(rng, samples, team_sides, scores, touchdowns, sport):
                 values["points"] += 3 * values.get("threes", 0)
 
 
-def project_props(game, markets, history, conditions, score_draws=None, *, as_of=None, nba_minutes_shift=None):
+def project_props(game, markets, history, conditions, score_draws=None, *, as_of=None, nba_minutes_shift=None,
+                  use_nfl_outcomes=False):
     """Return contract probabilities, exact side keys, and evidence for all props.
 
     Missing historical inputs or unrecognized wording leave the row inspectable
@@ -986,6 +987,11 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
         if not minutes_shifts:
             return projected
     team_sides = {key: model["side"] for key, model in active_models.items()}
+    nfl_team_workloads, nfl_player_workloads = {}, {}
+    if sport == "NFL" and use_nfl_outcomes:
+        from .official_nfl_outcomes import build_nfl_outcome_models, sample_nfl_outcomes, sample_nfl_team_workload
+
+        nfl_team_workloads, nfl_player_workloads = build_nfl_outcome_models(game, active_models, history, limit)
     complete_rotation = {side: sum(model["means"].get("minutes") or 0 for model in active_models.values()
                                   if model["side"] == side) >= 205 for side in ("away", "home")}
     # Buy-side midpoint is used only where the contract explicitly says
@@ -1022,11 +1028,16 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
     }
     sums = {market_id: [0.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0] for market_id, *_ in market_details}
     rng = Random(int.from_bytes(blake2b(str(game.get("id")).encode(), digest_size=8).digest(), "big"))
+    workload_seed = blake2b(f"nfl-workload:{game.get('id')}".encode(), digest_size=8).digest()
+    workload_rng = Random(int.from_bytes(workload_seed, "big"))
     for index, (a_score, h_score, weight) in enumerate(zip(away, home, weights, strict=True)):
         pace = _clamp(number(pace_values[index]) or 1, 0.75, 1.28) if pace_values is not None and index < len(pace_values) else 1
         samples = {}
         rotation = {}
         scores = {"away": a_score, "home": h_score}
+        margins = {"away": a_score - h_score, "home": h_score - a_score} if nfl_team_workloads else {}
+        nfl_team_volume = {side: sample_nfl_team_workload(workload_rng, workload, pace, margins[side])
+                           for side, workload in nfl_team_workloads.items()}
         touchdowns = {side: int(values[index]) for side, values in touchdown_draws.items() if index < len(values)}
         length = 48 + (5 * overtime[index] if overtime is not None and index < len(overtime) else 0)
         for key, model in active_models.items():
@@ -1049,6 +1060,9 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
             else:
                 margin = (a_score - h_score) if side == "away" else (h_score - a_score)
                 stats = _nfl_stats(r, template, model, pace, score_scale, margin, participation)
+                if workload := nfl_player_workloads.get(key):
+                    stats = sample_nfl_outcomes(r, template, model, workload, nfl_team_volume[side],
+                                                score_scale, participation, stats)
                 samples[key] = (stats, True, first_half_only)
         if sport == "NBA":
             minutes = _rotation_minutes({key: values[0] for key, values in rotation.items()}, team_sides, complete_rotation, length)
@@ -1101,9 +1115,18 @@ def project_props(game, markets, history, conditions, score_draws=None, *, as_of
             if not (protected and first_half_only and win == 0):
                 row[5] += win
                 row[6] += 1
-    for market_id, market, key, *_ in market_details:
+    verified_leader_workloads = bool(eligible_passers) and all(
+        key in nfl_player_workloads and "passing_yards" in nfl_player_workloads[key].supports
+        for key in eligible_passers
+    )
+    for market_id, market, key, family, *_ in market_details:
         payout_sum, win_sum, play_sum, expected, weight, independent_wins, independent_count = sums[market_id]
         independent = independent_wins / independent_count if independent_count else None
         projected[market_id].update(_result(payout_sum, win_sum, play_sum, expected, weight,
                                            independent, active_models[key], market))
+        workload = nfl_player_workloads.get(key)
+        threshold_supported = workload and family in workload.supports
+        leader_supported = family == "most_passing_yards" and market.get("split_on_tie") and verified_leader_workloads
+        if (threshold_supported or leader_supported) and projected[market_id]["sides"]:
+            projected[market_id]["nfl_outcomes_applied"] = True
     return projected

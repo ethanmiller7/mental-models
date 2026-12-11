@@ -1,4 +1,5 @@
 import hashlib
+from copy import deepcopy
 from dataclasses import replace
 
 import numpy as np
@@ -242,7 +243,7 @@ def _build_joint_market_tilt(markets, away, home, regulation, sport, calibration
     return weights, output
 
 
-def _official_markets(markets, sport, base, ensemble, weights, calibration):
+def _official_markets(markets, sport, base, ensemble, weights, calibration, *, quote_metadata=True):
     output = {}
     for market in markets:
         if market.get("family") not in {"moneyline", "spread", "total"}:
@@ -255,7 +256,7 @@ def _official_markets(markets, sport, base, ensemble, weights, calibration):
                 continue
             settle, exact = result
             base_result = _settlement_column(market, side, *base, sport)
-            raw = number(side.get("face"))
+            raw = number(side.get("face")) if quote_metadata else None
             parameters = calibration.get(market["family"]) or {}
             corrected = (_calibrated_prob(raw, raw, parameters)[0] if raw is not None and 0 <= raw <= 1
                          and isinstance(parameters, dict) else raw)
@@ -353,8 +354,8 @@ def prepare_ratings(games, history, as_of):
     return fit_ratings(games[0], history, cutoff, exclude_game_ids=[game["id"] for game in games])
 
 
-def prepare_official_score_blend(games, history, as_of):
-    specialists = fit_score_specialists(games, history, as_of)
+def prepare_official_score_blend(games, history, as_of, *, adjusted=False):
+    specialists = fit_score_specialists(games, history, as_of, adjusted=adjusted)
     if specialists is None or not specialists.validation:
         return specialists
     validation = specialists.validation
@@ -384,8 +385,20 @@ def prepare_official_score_blend(games, history, as_of):
     return replace(specialists, weights=weights)
 
 
+def candidate_score_probabilities(game, markets, specialists, inputs):
+    """Reuse the live simulation and its random state for a matched score test."""
+    if specialists is None or not inputs.get("score"):
+        return {}
+    base, effects, rng = inputs["score"]
+    ensemble, weights, members = _official_distribution(game, specialists, deepcopy(rng), effects, base)
+    if len(members) < 2:
+        return {}
+    prices = _official_markets(markets, specialists.sport, base, ensemble, weights, {}, quote_metadata=False)
+    return {key: {side: row["blend"] for side, row in rows.items()} for key, rows in prices.items()}
+
+
 def forecast_game(game, history, markets, conditions, as_of, calibration=None, *, ratings=None,
-                  official=False, specialists=None):
+                  official=False, specialists=None, trial_inputs=None):
     """Fit inputs available as of this run and return coherent contract forecasts."""
     cutoff = min(timestamp(as_of), timestamp(game["start"]))
     if (ratings is None or ratings.sport != sport_name(game["sport"])
@@ -409,6 +422,8 @@ def forecast_game(game, history, markets, conditions, as_of, calibration=None, *
     if official:
         # Keep this sports-only simulation as the existing prop model's input.
         # The official game distribution combines the complete joint draws.
+        if trial_inputs is not None:
+            trial_inputs["score"] = base, effects, deepcopy(rng)
         ensemble, weights, members = _official_distribution(game, specialists, rng, effects, base)
         values = _official_markets(markets or [], ratings.sport, base, ensemble, weights, calibration or {})
         simulation_weights = independent_weights
