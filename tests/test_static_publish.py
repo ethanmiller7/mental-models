@@ -4,10 +4,33 @@ from tempfile import TemporaryDirectory
 import unittest
 from unittest.mock import patch
 
+from pipeline.common import instant, read_json, write_json
+from pipeline.ledger.journal import Journal
 from pipeline.publish import publish, validate
 
 
 class StaticPublishTests(unittest.TestCase):
+    def test_rebuild_publishes_missed_freezes_without_counting_them_as_forecasts(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state, site = root / "state", root / "site"
+            checked = "2026-12-11T20:00:00Z"
+            game = {"id": "missed", "sport": "NBA", "start": "2026-12-11T20:10:00Z", "status": "upcoming",
+                    "away": {"id": "away"}, "home": {"id": "home"}, "markets": []}
+            write_json(state / "working" / "slate.json", {"generated_at": checked, "games": [game]})
+            Journal(state).freeze(game, instant(checked))
+
+            publish(state, site)
+            validate(state, site)
+            slate = read_json(site / "data" / "slate.json")["rebuild"]
+            index = read_json(site / "data" / "results.json")["rebuild"]
+            self.assertEqual(slate["mode"], "active")
+            self.assertEqual(slate["freeze"]["missed"], 1)
+            self.assertEqual(slate["sports"]["NBA"]["matched_games"], 0)
+            self.assertEqual(index["inputs"]["sports"]["NBA"]["freeze"]["missed"], 1)
+            self.assertEqual(index["learning"]["sports"]["NBA"]["prospective_games"], 0)
+            self.assertEqual(index["market"]["ticket_handle_splits"]["status"], "unavailable")
+
     def test_changing_an_import_versions_the_complete_module_graph(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

@@ -13,16 +13,19 @@ from pipeline.ledger.disagreements import disagreement_entries, disagreement_sco
 from pipeline.ledger.independent_trials import independent_trial_scorecard
 from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
 from pipeline.ledger.large_gaps import large_gap_entries, large_gap_scorecard
+from pipeline.ledger.market_signals import market_signal_entries, market_signal_summary
 from pipeline.ledger.metrics import GRADE_KEYS, health, model_winner_side, summary
 from pipeline.ledger.news_movement import news_movement
 from pipeline.ledger.observations import observation_summary
+from pipeline.ledger.official_cohort import RESULT_MODEL_VERSIONS, current_official, sides_use_model
 from pipeline.ledger.paper import after_cost_details, after_cost_paper_rows, paper_rows, paper_summary
 from pipeline.ledger.prop_calibration import PROP_VERSIONS
+from pipeline.ledger.rebuild_inputs import rebuild_input_report
+from pipeline.ledger.rebuild_learning import rebuild_learning
 from pipeline.models.joint_score import OFFICIAL_SCORE_VERSION
 from pipeline.models.nba_minutes_shadow import nba_minutes_scorecard
 from pipeline.models.nfl_active_shadow import FAMILIES as NFL_ACTIVE_FAMILIES, VERSION as NFL_ACTIVE_SHADOW_VERSION
 from pipeline.models.nfl_starter_shadow import VERSION as NFL_STARTER_SHADOW_VERSION
-from pipeline.models.official_props import VERSION as OFFICIAL_PROP_VERSION
 from pipeline.models.postgame_rarity import postgame_rarity
 from pipeline.models.prop_shadow import prop_shadow_scorecard
 from pipeline.models.shadow import shadow_experiments, shadow_scorecard
@@ -34,7 +37,6 @@ from pipeline.stats import stats_path, valid_stats
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
 SCHEMA = 1
-RESULT_MODEL_VERSIONS = {"game_lines": OFFICIAL_SCORE_VERSION, "player_props": OFFICIAL_PROP_VERSION}
 RESULT_ARCHIVE_VERSION = digest(RESULT_MODEL_VERSIONS)[:12]
 GAME_FIELDS = (
     "id", "sport", "start", "actual_start", "status", "projection", "visuals", "weather",
@@ -79,11 +81,6 @@ def _matchup_team(team, scheduled_team=None, *, prefer_schedule=False):
     return _fields(team, (*TEAM_FIELDS, *MATCHUP_TEAM_FIELDS))
 
 
-def _sides_use_model(market, version):
-    sides = market.get("sides") or ()
-    return bool(sides) and all((side.get("forecasts") or {}).get("model_version") == version for side in sides)
-
-
 def _market(market, captured, cutoff, depth, selections, *, sport, pregame=False):
     sides = []
     market_id = str(market["id"])
@@ -109,7 +106,7 @@ def _market(market, captured, cutoff, depth, selections, *, sport, pregame=False
                 published["research_probability"] = estimate
         sides.append(published)
     published_market = dict(_fields(market, MARKET_FIELDS), sides=sides)
-    if market.get("category") == "game_lines" and _sides_use_model(market, OFFICIAL_SCORE_VERSION):
+    if market.get("category") == "game_lines" and sides_use_model(market, OFFICIAL_SCORE_VERSION):
         published_market["model_version"] = OFFICIAL_SCORE_VERSION
     if legacy_prop:
         published_market["prop_status"] = "calibration_pending"
@@ -212,29 +209,6 @@ def _week(value):
 
 def _archive_path(sport, week):
     return f"data/results/{sport.lower()}/{RESULT_ARCHIVE_VERSION}/{week}.json"
-
-
-def _current_result(frozen):
-    """Keep only official forecasts in the public Results cohort."""
-    if frozen["status"] != "FROZEN":
-        return None
-    game = frozen["game"]
-    official_game = game.get("model_version") == OFFICIAL_SCORE_VERSION
-    markets = []
-    for market in game.get("markets", ()):
-        category = market.get("category")
-        version = RESULT_MODEL_VERSIONS.get(category)
-        belongs = (official_game if category == "game_lines" else
-                   game["sport"] in {"NBA", "NFL"} and market.get("model_version") == OFFICIAL_PROP_VERSION)
-        if version and belongs and _sides_use_model(market, version):
-            markets.append(market)
-    if not official_game and not markets:
-        return None
-    result = {**game, "markets": markets}
-    if not official_game:
-        for field in ("projection", "independent_projection", "model_version", "model_members", "model_revision"):
-            result.pop(field, None)
-    return {**frozen, "game": result}
 
 
 def _score_pair(score):
@@ -349,6 +323,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
     starter_trials = []
     active_trials = []
     independent_trials = []
+    rebuild_entries = []
+    signal_entries = []
     forecasts = defaultdict(list)
     independent = defaultdict(list)
     archives = defaultdict(lambda: defaultdict(list))
@@ -357,14 +333,16 @@ def _archive(journal, frozen_records, observations, actual_starts):
                                                 "good_skips", "would_have_hit"), 0)
                            for family in LINE_FAMILIES} for sport in SPORTS}
     closing = {_key(row): row for row in journal.scan("closing")}
-    books = defaultdict(list)
+    evidence = defaultdict(list)
     for observation in observations:
-        if observation.get("book"):
-            books[(*_key(observation), observation["scheduled_start"])].append(observation)
+        if observation.get("kind") in {"event", "book"}:
+            evidence[(*_key(observation), observation["scheduled_start"])].append(observation)
     for frozen in sorted(frozen_records, key=lambda row: (row["scheduled_start"], str(row["game_id"])), reverse=True):
         game = frozen["game"]
         sport = game["sport"]
         grades = journal.grades(game) or {}
+        final = journal.at("verified_finals", game)
+        rebuild_entries.append((frozen, grades, final))
         winner_key = _winner_record_key(frozen, grades)
         if winner_key:
             winner_records[sport][winner_key] += 1
@@ -377,9 +355,13 @@ def _archive(journal, frozen_records, observations, actual_starts):
         gap_rows.extend(large_gap_entries(frozen, grades))
         execution_rows.extend(paper_rows(frozen, grades, last_quote))
         game_key_at_start = (*_key(frozen), frozen["scheduled_start"])
+        game_evidence = evidence.get(game_key_at_start, ())
+        actual_start = actual_starts.get(game_key_at_start)
         after_cost_rows.extend(after_cost_paper_rows(frozen, grades, last_quote,
-                                                   book_observations=books.get(game_key_at_start, ()),
-                                                   actual_start=actual_starts.get(game_key_at_start)))
+                                                   book_observations=[row for row in game_evidence if row.get("book")],
+                                                   actual_start=actual_start))
+        signal_entries.extend(market_signal_entries(frozen, grades, game_evidence, closing=last_quote,
+                                                   actual_start=actual_start, verified_final=final))
         if game.get("shadow"):
             shadow_entries.append((frozen, game_rows))
         if game.get("prop_shadow"):
@@ -391,7 +373,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
         if game.get("nfl_active_shadow"):
             active_trials.append((frozen, game_rows))
         if game.get("independent_trial"):
-            independent_trials.append((frozen, grades, journal.at("verified_finals", game)))
+            independent_trials.append((frozen, grades, final))
         for by_sport, key in ((forecasts, "projection"), (independent, "independent_projection")):
             projection = _score_projection(game.get(key), grades.get("actual"))
             if projection is not None:
@@ -421,7 +403,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
         binary_only=True,
     )
     line_records, result_signals = game_line_and_signal_records(frozen_rows, LINE_FAMILIES)
-    return archives, {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics,
+    index = {"schema": SCHEMA, "summary": summary(rows), "winner_records": winner_records, "health": metrics,
                       "prop_records": prop_records(frozen_rows), "line_records": line_records, "result_signals": result_signals,
                       "game_line_tracks": line_tracks, "disagreements": disagreement_scorecard(disagreement_rows),
                       "large_gaps": large_gap_scorecard(gap_rows),
@@ -429,6 +411,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
                       "independent_trials": independent_trial_scorecard(independent_trials),
                       "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
                       "after_cost": paper_summary(after_cost_rows, stress=True)}
+    return archives, index, rebuild_learning(rebuild_entries), market_signal_summary(signal_entries)
 
 
 def _feed_files(state):
@@ -490,13 +473,23 @@ def _feed_files(state):
         games.append(published)
     broad_refresh = read_json(state / "working" / "broad_refresh.json", {})
     yield "data/refresh.json", {"schema": SCHEMA, **_fields(broad_refresh, ("started_at", "checked_at"))}
-    yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
-                              "checked_at": broad_refresh.get("checked_at"),
-                              "sources": slate.get("sources", {}), "nugget_coverage": nugget_coverage}
-    results = [current for frozen in frozen_records if (current := _current_result(frozen)) is not None]
+    results = [current for frozen in frozen_records if (current := current_official(frozen)) is not None]
     result_games = {(*_key(row), row["scheduled_start"]) for row in results}
     result_observations = [row for row in observations if (*_key(row), row["scheduled_start"]) in result_games]
-    archives, index = _archive(journal, results, result_observations, actual_starts)
+    archives, index, learning, market_signals = _archive(journal, results, result_observations, actual_starts)
+    inputs = rebuild_input_report(slate_games, frozen_records, generated_at=slate.get("generated_at"),
+                                  checked_at=broad_refresh.get("checked_at"))
+    rebuild = {"mode": "active", "as_of": inputs["as_of"], "inputs": inputs, "learning": learning, "market": market_signals}
+    rebuild_overview = {"mode": rebuild["mode"], "as_of": rebuild["as_of"],
+                        "market_games": market_signals["totals"]["games"],
+                        "freeze": inputs["freeze_window"],
+                        "sports": {sport: _fields(learning["sports"][sport],
+                                                  ("matched_games", "evaluated_games", "candidate_games", "prospective_games"))
+                                   for sport in SPORTS}}
+    yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
+                              "checked_at": broad_refresh.get("checked_at"), "rebuild": rebuild_overview,
+                              "sources": slate.get("sources", {}), "nugget_coverage": nugget_coverage}
+    index["rebuild"] = {"schema": SCHEMA, **rebuild}
     index["model_versions"] = RESULT_MODEL_VERSIONS
     index["observations"] = observation_summary(result_observations, results)
     index["archives"] = {sport: [] for sport in SPORTS}

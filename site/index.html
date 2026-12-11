@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#09080f">
+  <meta name="theme-color" content="#0c0a13">
   <meta name="description" content="Pregame forecasts, Polymarket US lines, and results for NFL, NBA, college football, and men's and women's college basketball.">
   <title>Mental Models</title>
   <link rel="icon" href="./assets/favicon.svg" type="image/svg+xml">
@@ -42,7 +42,10 @@
         </svg>
         <span class="wordmark">MENTAL<span>MODELS</span></span>
       </a>
-      <div class="header-meta"><span class="status-dot" id="status-dot"></span><span id="feed-status">Loading data</span></div>
+      <div class="header-meta">
+        <span class="rebuild-indicator" id="rebuild-indicator" hidden>Rebuild mode</span>
+        <span class="status-dot" id="status-dot"></span><span id="feed-status">Loading data</span>
+      </div>
     </div>
   </header>
   <div class="sport-strip">
@@ -50,6 +53,7 @@
   </div>
   <main class="shell content" id="content" tabindex="-1">
     <div class="view-header" id="view-header">
+      <span class="hero-art" aria-hidden="true"><span></span></span>
       <div>
         <p class="date-line" id="date-line"></p>
         <h1 id="page-title">Mental Models</h1>

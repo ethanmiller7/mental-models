@@ -4,6 +4,7 @@ from collections import defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
 from http.client import HTTPException
+from itertools import zip_longest
 import logging
 import os
 from time import sleep
@@ -13,8 +14,10 @@ from pipeline.ledger.independent_trials import trial_receipt
 from pipeline.ledger.journal import FREEZE_LEAD, MAX_CANDIDATE_AGE, Journal, game_key, ledger_rows
 from pipeline.ledger.metrics import fit_parameters, tier
 from pipeline.ledger.observations import book_observation, event_observation, news_observation, observation_window, pregame_start
+from pipeline.ledger.official_cohort import current_official
 from pipeline.ledger.paper import depth_evidence, depth_targets, qualify_after_cost
 from pipeline.ledger.prop_calibration import fit_prop_calibration, price_prop, prop_parameters
+from pipeline.ledger.rebuild_learning import VERSION as REBUILD_VERSION, rebuild_forecast, rebuild_learning
 from pipeline.ledger.settlement import grade_market
 from pipeline.models.joint_score import (
     InsufficientHistory, candidate_score_probabilities, forecast_game, prepare_official_score_blend, prepare_ratings,
@@ -27,6 +30,7 @@ from pipeline.models.pregame_inputs import build_pregame_inputs
 from pipeline.models.prop_shadow import forecast_prop_shadow
 from pipeline.models.props import project_props
 from pipeline.models.ratings import identity
+from pipeline.models.rebuild_context import rebuild_context
 from pipeline.models.rotation_preview import forecast_rotation_preview
 from pipeline.models.shadow import forecast_shadow
 from pipeline.pregame_backup import GitPregameBackup
@@ -48,6 +52,7 @@ LATE_AVAILABILITY_LIMIT = 12
 NFL_ROLE_REFRESH_MAX_AGE = timedelta(minutes=10)
 SCORE_REVISIONS = {"CBB": "college-pace-v1", "WCBB": "college-pace-v1", "NBA": "nba-availability-v1"}
 FCS_COHORT = "FCS"
+REBUILD_FITS = "rebuild_fits.json"
 
 
 def _source(label, operation, *args, **kwargs):
@@ -555,6 +560,10 @@ class Pipeline:
 
         calibration = read_json(self.calibration_path, {})
         prop_calibration = read_json(self.prop_calibration_path, {})
+        rebuild_path = self.slate_path.with_name(REBUILD_FITS)
+        rebuild_fits = read_json(rebuild_path, {}) if candidate_inputs else {}
+        if candidate_inputs and rebuild_fits.get("version") != REBUILD_VERSION:
+            rebuild_fits = self._learn_rebuild(self.journal.scan("frozen"), rebuild_path)
         updated_count = 0
         forecasts = {}
         minutes_trials = []
@@ -569,6 +578,7 @@ class Pipeline:
                         if name not in {"projection", "independent_projection", "visuals", "markets", "training", "shadow",
                                         "prop_shadow", "nfl_starter_shadow", "nfl_active_shadow", "nba_minutes_shadow",
                                         "pregame_inputs", "prop_ensemble", "rotation_preview", "after_cost", "independent_trial",
+                                        "rebuild_context", "rebuild_candidate",
                                         "model_version", "model_members", "model_revision",
                                         "injuries", "weather", "injury_coverage", "nuggets",
                                         "freeze", "captured_at"}}
@@ -589,6 +599,12 @@ class Pipeline:
             ready_at = self.clock()
             if pregame_targets is not None and ready_at > cutoff:
                 continue
+            if ready_at <= cutoff:
+                context = _source(f"{key} rebuild context", rebuild_context, observed, conditions, captured, nfl_roles)
+                if context:
+                    view["rebuild_context"] = context
+                if candidate := rebuild_forecast(view, rebuild_fits, captured):
+                    view["rebuild_candidate"] = candidate
             if view["projection"]:
                 forecasts[key] = (captured, ready_at, view)
                 if ready_at <= cutoff:
@@ -745,7 +761,7 @@ class Pipeline:
             self.journal.save_paper_depth(*candidates[key], quotes)
 
     def _research_books(self, research, observed):
-        picks, controls = [], []
+        picks, controls = [], defaultdict(list)
         for game, offered in sorted(research, key=lambda pair: (pair[0]["start"], game_key(pair[0]))):
             window = observation_window(game, observed)
             if window is None:
@@ -760,11 +776,24 @@ class Pipeline:
                 eligible = [market for market in comparable if str(market["id"]) in policy]
                 eligible.sort(key=lambda market: -policy[str(market["id"])]["net_edge"])
                 picks.extend((game, market) for market in eligible[:LATE_PICK_BOOK_LIMIT])
-            controls.extend((game, market) for market in comparable
-                            if market.get("family") in {"moneyline", "spread", "total"})
+            main = {market["family"]: market for market in comparable
+                    if market.get("family") in {"moneyline", "spread", "total"}}
+            if main:
+                # Each league gets a first look, even on large college slates.
+                # Rotate the first control by fixture so every family gets sampled.
+                by_family = [main[family] for family in ("moneyline", "spread", "total") if family in main]
+                rotation = sum(ord(char) for char in str(game["id"])) % len(by_family)
+                controls[game["sport"]].extend((game, market) for market in by_family[rotation:] + by_family[:rotation])
+            props = [market for market in comparable if market.get("category") == "player_props" and market.get("main") is not False]
+            if props and game["sport"] in {"NBA", "NFL"}:
+                controls[game["sport"]].insert(1 if main else 0, (game, min(props, key=lambda market: str(market["id"]))))
         selected = picks[:LATE_PICK_BOOK_LIMIT]
         tracked = {(game_key(game), str(market["id"])) for game, market in selected}
-        return selected + [(game, market) for game, market in controls if (game_key(game), str(market["id"])) not in tracked]
+        # Interleave leagues with the same five-book budget. Late selections keep priority.
+        candidates = [[pair for pair in controls[sport] if (game_key(pair[0]), str(pair[1]["id"])) not in tracked]
+                      for sport in SPORTS if sport in controls]
+        selected.extend(pair for pairs in zip_longest(*candidates) for pair in pairs if pair is not None)
+        return selected[:RESEARCH_BOOK_LIMIT]
 
     @staticmethod
     def _near_game(game, when):
@@ -784,7 +813,8 @@ class Pipeline:
         latest = {game_key(game): game for game in slate.get("games", ())}
         retries = read_json(self.retries_path, {})
         pending = []
-        for frozen in self.journal.scan("frozen"):
+        frozen_records = list(self.journal.scan("frozen"))
+        for frozen in frozen_records:
             game = frozen["game"]
             key = game_key(game)
             if instant(game["start"]) + timedelta(hours=1) > checked and latest.get(key, {}).get("status") not in {
@@ -811,7 +841,26 @@ class Pipeline:
                 next_check = checked + GRADE_RETRY * min(48, 2 ** min(attempt - 1, 6))
                 retries[key] = {"count": attempt, "after": stamp(next_check)}
         write_json(self.retries_path, retries)
+        path = self.slate_path.with_name(REBUILD_FITS)
+        if counts or any(complete for _, complete in finished.values()) or read_json(path, {}).get("version") != REBUILD_VERSION:
+            self._learn_rebuild(frozen_records, path)
         LOG.info("Recorded %d contract grades across %d reviewed games", counts, len(work))
+
+    def _learn_rebuild(self, frozen_records, path):
+        def results():
+            for frozen in frozen_records:
+                if (official := current_official(frozen)) is not None:
+                    game = official["game"]
+                    if final := self.journal.at("verified_finals", game):
+                        yield official, self.journal.grades(game), final
+
+        learned = rebuild_learning(results(), observed=self.clock())
+        fits = {sport: {"groups": [{key: group[key] for key in ("category", "family", "revision", "latest_fit")}
+                                   for group in report["groups"] if group["latest_fit"]]}
+                for sport, report in learned["sports"].items()}
+        payload = {"version": learned["version"], "sports": fits}
+        write_json(path, payload)
+        return payload
 
     def _grade_game(self, latest, frozen, settled):
         game = frozen["game"]

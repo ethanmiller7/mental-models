@@ -16,6 +16,7 @@ const brand = document.querySelector("#brand");
 const views = document.querySelector("#views");
 const statusDot = document.querySelector("#status-dot");
 const feedStatus = document.querySelector("#feed-status");
+const rebuildIndicator = document.querySelector("#rebuild-indicator");
 const heading = document.querySelector("#page-title");
 const dateLine = document.querySelector("#date-line");
 const announcement = document.querySelector("#announcement");
@@ -60,6 +61,7 @@ function filteredManifests(sport, filters) {
 }
 
 function setStatus(now) {
+  rebuildIndicator.hidden = slate?.rebuild?.mode !== "active";
   const updated = slate?.generated_at;
   const broadCheck = slate?.checked_at;
   const useBroadCheck = validDate(broadCheck) && (!validDate(updated) || new Date(broadCheck) > new Date(updated));
