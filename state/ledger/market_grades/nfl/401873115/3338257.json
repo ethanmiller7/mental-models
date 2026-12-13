@@ -1,0 +1,1 @@
+{"payload":{"actual":null,"market_id":"3338257","reason":"binary_exchange_settlement","recorded_at":"2026-12-13T21:30:11Z","sides":{"no":{"grade":"LOSS","payout":0.0},"yes":{"grade":"WIN","payout":1.0}},"source":"polymarket_us"},"schema":1,"sha256":"502c604420483e10dc0db4ee30446eccce2531a1f99186f4758b4bdc163f3cfc"}
