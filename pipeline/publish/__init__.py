@@ -22,6 +22,8 @@ from pipeline.ledger.observations import observation_summary
 from pipeline.ledger.official_cohort import RESULT_MODEL_VERSIONS, current_official, sides_use_model
 from pipeline.ledger.paper import after_cost_details, after_cost_paper_rows, paper_rows, paper_summary
 from pipeline.ledger.prop_calibration import PROP_VERSIONS
+from pipeline.ledger.propline_evidence import split_insight, with_private_splits
+from pipeline.ledger.propline_vault import PropLineVault
 from pipeline.ledger.rebuild_inputs import rebuild_input_report
 from pipeline.ledger.rebuild_learning import rebuild_learning
 from pipeline.ledger.split_learning import split_learning
@@ -117,7 +119,7 @@ def _market(market, captured, cutoff, depth, selections, *, sport, pregame=False
     return published_market
 
 
-def _game(game, frozen):
+def _game(game, frozen, vault=None):
     depth = {}
     captured = game.get("captured_at")
     cutoff = instant(game["start"]) - FREEZE_LEAD
@@ -150,6 +152,8 @@ def _game(game, frozen):
                               for market in markets])
     if splits := game.get("betting_splits") or prepared.get("betting_splits"):
         published["betting_splits"] = match_split_markets(splits, markets)
+    if insight := split_insight(game, prepared if frozen else None, markets, vault):
+        published["propline_split_insight"] = insight
     details = {}
     if (visuals := published.get("visuals")) and visuals.get("score_map"):
         details["score_map"] = visuals["score_map"]
@@ -316,7 +320,7 @@ def _mark_prop_skips(frozen, rows):
             _mark_skip_outcome(leaders[0])
 
 
-def _archive(journal, frozen_records, observations, actual_starts):
+def _archive(journal, frozen_records, observations, actual_starts, vault=None):
     rows = []
     frozen_rows = []
     execution_rows = []
@@ -421,11 +425,13 @@ def _archive(journal, frozen_records, observations, actual_starts):
                       "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
                       "after_cost": paper_summary(after_cost_rows, stress=True)}
     flow = flow_learning(rebuild_entries, training_entries=flow_seeds)
-    return archives, index, rebuild_learning(rebuild_entries), market_signal_summary(signal_entries), flow, split_learning(rebuild_entries)
+    splits = split_learning(with_private_splits(rebuild_entries, vault))
+    return archives, index, rebuild_learning(rebuild_entries), market_signal_summary(signal_entries), flow, splits
 
 
 def _feed_files(state):
     journal = Journal(state)
+    vault = PropLineVault.from_env()
     slate = read_json(state / "working" / "slate.json", {})
     slate_games = slate.get("games", [])
     miner = SlateMiner(state, slate.get("generated_at"), journal.scan("verified_finals") if slate_games else ())
@@ -447,7 +453,7 @@ def _feed_files(state):
             frozen = None
         if game.get("actual_start"):
             actual_starts[(*key, game["start"])] = game["actual_start"]
-        published, details = _game(game, frozen)
+        published, details = _game(game, frozen, vault)
         cards, scan_status, nugget_as_of = miner.scan(game)
         if scan_status == "not_scanned" and game["status"] in {"live", "final"}:
             if previous := saved_nuggets(game, pregame_nuggets):
@@ -486,7 +492,7 @@ def _feed_files(state):
     results = [current for frozen in frozen_records if (current := current_official(frozen)) is not None]
     result_games = {(*_key(row), row["scheduled_start"]) for row in results}
     result_observations = [row for row in observations if (*_key(row), row["scheduled_start"]) in result_games]
-    archives, index, learning, market_signals, flow, splits = _archive(journal, results, result_observations, actual_starts)
+    archives, index, learning, market_signals, flow, splits = _archive(journal, results, result_observations, actual_starts, vault)
     inputs = rebuild_input_report(slate_games, frozen_records, generated_at=slate.get("generated_at"),
                                   checked_at=broad_refresh.get("checked_at"))
     rebuild = {"mode": "active", "as_of": inputs["as_of"], "inputs": inputs,

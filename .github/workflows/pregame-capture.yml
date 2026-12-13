@@ -79,6 +79,8 @@ jobs:
         if: steps.window.outputs.capture == 'true'
         env:
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+          MM_PROPLINE_API_KEY: ${{ secrets.MM_PROPLINE_API_KEY }}
+          MM_PROPLINE_ARCHIVE_KEY: ${{ secrets.MM_PROPLINE_ARCHIVE_KEY }}
           MM_SPORTSBOOK_SPLITS_URL: ${{ secrets.MM_SPORTSBOOK_SPLITS_URL }}
           MM_SPORTSBOOK_SPLITS_TOKEN: ${{ secrets.MM_SPORTSBOOK_SPLITS_TOKEN }}
         run: |
