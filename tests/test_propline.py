@@ -98,19 +98,44 @@ class TestPropLine(unittest.TestCase):
         wrong_time = {**game, "start": "2026-12-13T22:45:01Z"}
         wrong_order = {**game, "home": game["away"], "away": game["home"]}
         wrong_ids = {**identity, "home_team_id": "espn.ncaab:101"}
-        no_event_id = {**identity, "espn_event_id": None}
+        no_event_id_or_team = {**identity, "espn_event_id": None}
         wrong_book = {**identity, "books": {"draftkings": {"event_id": "777"}}}
         for identities, games in (([identity], [wrong_names]), ([identity], [wrong_time]),
                                    ([identity], [wrong_order]), ([identity], [game, game]),
                                    ([identity, identity], [game]), ([wrong_ids], [game]),
-                                   ([no_event_id], [game]), ([wrong_book], [game])):
+                                   ([no_event_id_or_team], [game]), ([wrong_book], [game])):
             self.assertFalse(self.fetch(board, identities, games)["fixtures"])
+
+    def test_native_team_ids_bridge_absent_event_id_without_guessing_names_or_conflicts(self):
+        for sport in ("NFL", "CFB", "CBB", "WCBB"):
+            with self.subTest(sport=sport):
+                board, identity, game = sample(sport)
+                identity["espn_event_id"] = None
+                game["home"]["name"] = "Abbreviated alias differs but both IDs and official kickoff agree"
+                self.assertTrue(self.fetch(board, [identity], [game], sport)["fixtures"])
+                for wrong in ({**identity, "espn_event_id": "999"}, {**identity, "home_team_id": None},
+                              {**identity, "away_team_id": "espn.alien:102"}):
+                    self.assertFalse(self.fetch(board, [wrong], [game], sport)["fixtures"])
 
     def test_nba_uses_exact_team_id_pair_and_requires_one_scheduled_match(self):
         board, identity, game = sample("NBA")
         for games in ([{**game, "id": 2099}, game], [{**game, "start": "2026-12-13T22:45:01Z"}],
                       [{**game, "home": game["away"], "away": game["home"]}], None):
             self.assertFalse(self.fetch(board, [identity], games, "NBA")["fixtures"])
+
+    def test_nba_retail_offset_keeps_exact_official_clock_and_other_sports_reject_it(self):
+        board, identity, game = sample("NBA")
+        row = board["games"][0]
+        row["commence_time"] = "2026-12-13T22:55:00Z"
+        fixture, = self.fetch(board, [identity], [game], "NBA")["fixtures"].values()
+        self.assertEqual(fixture["start"], START)
+        self.assertFalse(self.fetch(board, [identity], [{**game, "start": row["commence_time"]}], "NBA")["fixtures"])
+        self.assertFalse(self.fetch(board, [{**identity, "espn_event_id": "3002"}], [game], "NBA")["fixtures"])
+        row["commence_time"] = "2026-12-13T22:54:59Z"
+        self.assertFalse(self.fetch(board, [identity], [game], "NBA")["fixtures"])
+        board, identity, game = sample("CBB")
+        board["games"][0]["commence_time"] = "2026-12-13T22:55:00Z"
+        self.assertFalse(self.fetch(board, [identity], [game], "CBB")["fixtures"])
 
     def test_reject_bad_clocks_game_start_and_unsupported_sides(self):
         board, identity, game = sample()
