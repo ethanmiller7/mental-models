@@ -1,4 +1,4 @@
-"""Push current matchup splits to the private display cache after a Pages build."""
+"""Push current matchup splits to the private display cache after capture."""
 
 import argparse
 from collections import defaultdict
@@ -16,6 +16,7 @@ from pipeline.common import SPORTS, json_bytes, now, read_json
 from pipeline.ledger.journal import Journal
 from pipeline.ledger.propline_evidence import SOURCE, read_private
 from pipeline.ledger.propline_vault import PropLineVault
+from pipeline.publish import _game
 from pipeline.publish.splits_endpoint import display_origin
 from pipeline.sources.sportsbook_splits import FRESHNESS, FAMILIES, _NoRedirect, _iso, _time
 
@@ -87,6 +88,20 @@ def display_boards(working, released, journal, vault, checked):
     return books
 
 
+def _matchup_views(working, journal, vault, checked):
+    views = []
+    for game in working.get("games", ()):
+        if game.get("status") != "upcoming" or not (start := _time(game.get("start"))) or start <= checked:
+            continue
+        frozen = journal.at("frozen", game)
+        if frozen and frozen.get("scheduled_start") != game["start"]:
+            frozen = None
+        if game.get("propline_private") or (frozen and frozen["game"].get("propline_private")):
+            view, _ = _game(game, frozen, vault)
+            views.append(view)
+    return {"games": views}
+
+
 def _github_id_token(opener, audience):
     address = os.getenv("ACTIONS_ID_TOKEN_REQUEST_URL", "")
     credential = os.getenv("ACTIONS_ID_TOKEN_REQUEST_TOKEN", "")
@@ -126,7 +141,7 @@ def _upload(opener, origin, token, sport, fixtures):
         LOG.warning("PropLine display cache is unreachable for %s", sport)
 
 
-def publish_display_cache(state, site):
+def publish_display_cache(state, site=None):
     configured_url = os.getenv("MM_PROPLINE_DISPLAY_URL", "")
     if not configured_url:
         return
@@ -138,8 +153,10 @@ def publish_display_cache(state, site):
     checked = now()
     try:
         working = read_json(state / "working" / "slate.json", {})
-        released = read_json(site / "data" / "slate.json", {})
-        boards = display_boards(working, released, Journal(state), vault, checked)
+        journal = Journal(state)
+        matched = (read_json(site / "data" / "slate.json", {}) if site
+                   else _matchup_views(working, journal, vault, checked))
+        boards = display_boards(working, matched, journal, vault, checked)
     except (OSError, ValueError, TypeError, KeyError):
         LOG.warning("PropLine display cache could not read verified matchup captures")
         return
@@ -156,7 +173,7 @@ def publish_display_cache(state, site):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state", type=Path, required=True)
-    parser.add_argument("--site", type=Path, required=True)
+    parser.add_argument("--site", type=Path)
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(message)s")
     publish_display_cache(args.state, args.site)
