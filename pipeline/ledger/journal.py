@@ -109,8 +109,7 @@ class Journal:
     def record_observation(self, game, observation):
         if observation["scheduled_start"] != game["start"]:
             raise ValueError("Pregame evidence must match the scheduled matchup")
-        directory = (self.root / "ledger" / "observations" / str(day(game["start"])) /
-                     game_key(game) / stamp(instant(game["start"])).replace(":", ""))
+        directory = self._observation_directory(game)
         observed = instant(observation["observed_at"])
         identifier = observed.strftime("%Y%m%dT%H%M%S%f")
         if observation["kind"] == "book":
@@ -133,6 +132,14 @@ class Journal:
                 rows.append({**report, "first_seen_at": first_seen_at})
             observation = {**observation, "availability": {**availability, "reports": rows}}
         return self._record(path, observation)["payload"]
+
+    def _observation_directory(self, game):
+        return (self.root / "ledger" / "observations" / str(day(game["start"])) /
+                game_key(game) / stamp(instant(game["start"])).replace(":", ""))
+
+    def game_observations(self, game):
+        for path in sorted(self._observation_directory(game).glob("*.json")):
+            yield self._read_record(path)
 
     def scan_observations(self, *, since=None, news_since=None):
         for date in sorted((self.root / "ledger" / "observations").glob("????-??-??")):

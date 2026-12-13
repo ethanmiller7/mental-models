@@ -1,8 +1,9 @@
 import {
-  DASH, GRADES, TIERS, badge, dateKey, dateStamp, decimal, edgeClass, edgeLabel, finite, marketCategory,
+  DASH, GRADES, TIERS, actualValue, badge, dateKey, dateStamp, decimal, edgeClass, edgeLabel, finite, gradeBadge, marketCategory,
   marketFamily, normalizedTier, outcomeGrade, pct, routeLink, safe, stat, teamLabel,
 } from "./data.mjs";
 import {bindCalibration, calibrationChart} from "./calibration.mjs";
+import {resultsModeNav} from "./daily-play.mjs";
 import {empty} from "./games.mjs";
 import {marketName, paperScorecard} from "./paper.mjs";
 import {rebuildResults} from "./rebuild.mjs";
@@ -53,23 +54,8 @@ function matchup(row, showVisuals) {
   return `<div class="results-matchup">${teams}</div>${link}`;
 }
 
-function actualValue(actual) {
-  if (actual == null) return DASH;
-  if (typeof actual === "object") {
-    if (finite(actual.home) && finite(actual.away)) return `${actual.away}–${actual.home}`;
-    if (finite(actual.stat)) return decimal(actual.stat);
-    return safe(actual.label ?? actual.text ?? DASH);
-  }
-  return safe(actual);
-}
-
 function counted(value) {
   return finite(value) ? value : 0;
-}
-
-function gradeBadge(grade) {
-  const key = outcomeGrade(grade);
-  return `<span class="badge ${key.toLowerCase().replaceAll(" ", "-")}">${key}</span>`;
 }
 
 function aggregate(rows) {
@@ -568,11 +554,8 @@ function propExperiments(rows, sport) {
 export function resultsShell(index, sport, filters, hasProps) {
   const health = index?.health?.[sport];
   const props = filters.mode === "props" && hasProps;
-  const modes = [["lines", "Game Lines"], ["props", "Player Props"]];
   return `<div class="section-stack results-layout">
-    ${hasProps ? `<div class="results-mode" role="group" aria-label="Result type">
-      ${modes.map(([key, label]) => `<button type="button" data-results-mode="${key}" aria-pressed="${key === (props ? "props" : "lines")}">${label}</button>`).join("")}
-    </div>` : ""}
+    ${resultsModeNav(sport, props ? "props" : "lines", hasProps)}
     ${rebuildResults(index?.rebuild, sport)}
     <section class="panel results-section" aria-labelledby="market-ledger-title">
       <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">${props ? "Player prop results" : "Game line results"}</h2></div>
