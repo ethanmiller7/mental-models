@@ -426,6 +426,19 @@ h3 { font-size: 1.06rem; font-weight: 670; letter-spacing: -.026em; }
 .panel { padding: 20px; }
 .section-stack { display: grid; gap: 14px; }
 .section-title { display: flex; justify-content: space-between; align-items: baseline; gap: 12px; margin-bottom: 13px; }
+.split-intro .section-title, .split-panel .section-title { margin-bottom: 8px; }
+.split-source + .split-source { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--stroke-subtle); }
+.split-source-info { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; margin-bottom: 4px; }
+.split-consensus { margin-bottom: 4px; color: var(--purple-bright); font-size: .86rem; }
+.split-books { margin-top: 13px; padding-top: 9px; border-top: 1px solid var(--stroke-subtle); }
+.split-books summary { width: fit-content; color: var(--purple-bright); font-size: .83rem; font-weight: 650; }
+.split-books[open] summary { margin-bottom: 10px; }
+.split-match { color: var(--amber); font-size: .75rem; font-weight: 650; }
+.split-match-exact { color: var(--muted); }
+.split-table th:not(:first-child), .split-table td { text-align: right; white-space: nowrap; }
+.split-table tbody th { color: var(--text); white-space: normal; overflow-wrap: anywhere; }
+.split-table tbody tr:last-child th { border-bottom: 0; }
+.split-table .split-gap-positive { color: var(--purple-bright); font-weight: 650; }
 .scroll-table { width: 100%; overflow-x: auto; }
 table { width: 100%; border-collapse: collapse; text-align: left; font-size: .82rem; font-variant-numeric: tabular-nums; }
 th, td { border-bottom: 1px solid var(--stroke-subtle); padding: 10px 9px; vertical-align: middle; }

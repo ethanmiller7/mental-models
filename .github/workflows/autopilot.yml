@@ -123,6 +123,8 @@ jobs:
       - name: Update forecasts and results
         env:
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+          MM_SPORTSBOOK_SPLITS_URL: ${{ secrets.MM_SPORTSBOOK_SPLITS_URL }}
+          MM_SPORTSBOOK_SPLITS_TOKEN: ${{ secrets.MM_SPORTSBOOK_SPLITS_TOKEN }}
           MM_PREGAME_BACKUP: '1'
           STAGE: ${{ steps.stage.outputs.name }}
         run: |

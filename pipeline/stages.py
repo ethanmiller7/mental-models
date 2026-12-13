@@ -20,6 +20,7 @@ from pipeline.ledger.official_cohort import current_official
 from pipeline.ledger.paper import depth_evidence, depth_targets, qualify_after_cost
 from pipeline.ledger.prop_calibration import fit_prop_calibration, price_prop, prop_parameters
 from pipeline.ledger.rebuild_learning import VERSION as REBUILD_VERSION, rebuild_forecast, rebuild_learning
+from pipeline.ledger.split_learning import VERSION as SPLIT_VERSION, split_forecast, split_learning
 from pipeline.ledger.settlement import grade_market
 from pipeline.models.joint_score import (
     InsufficientHistory, candidate_score_probabilities, forecast_game, prepare_official_score_blend, prepare_ratings,
@@ -38,6 +39,7 @@ from pipeline.models.shadow import forecast_shadow
 from pipeline.pregame_backup import GitPregameBackup
 from pipeline.sources.historical import fcs_supplement_team_ids
 from pipeline.sources.polymarket import Polymarket
+from pipeline.sources.sportsbook_splits import SportsbookSplits, betting_splits, match_split_markets
 
 LOG = logging.getLogger(__name__)
 PREGAME_WINDOW = timedelta(minutes=65)
@@ -275,7 +277,7 @@ def _rating_cohort(game, fcs_teams):
 
 
 class Pipeline:
-    def __init__(self, state, *, sports=None, markets=None, clock=now):
+    def __init__(self, state, *, sports=None, markets=None, splits=None, clock=now):
         self.state = state
         self.clock = clock
         backup = GitPregameBackup() if os.getenv("MM_PREGAME_BACKUP") == "1" else None
@@ -295,6 +297,10 @@ class Pipeline:
             })
         self.sports = sports
         self.markets = markets if markets is not None else Polymarket(client)
+        splits_url = os.getenv("MM_SPORTSBOOK_SPLITS_URL")
+        self.splits = splits if splits is not None else (
+            _source("Sportsbook split feed configuration", SportsbookSplits, None, splits_url,
+                    os.getenv("MM_SPORTSBOOK_SPLITS_TOKEN")) if splits_url else None)
 
     def _schedule(self, date, sports):
         return _parallel({sport: sport for sport in sports}, lambda sport: _source(
@@ -528,8 +534,10 @@ class Pipeline:
         with ThreadPoolExecutor(max_workers=2) as pool:
             history_task = pool.submit(_parallel, {sport: sport for sport in history_sports},
                                        lambda sport: self._history(sport, date, recent), 4)
+            splits_task = pool.submit(self._sportsbook_snapshot) if forecast_upcoming and entries and self.splits else None
             event_lists, quotes = self._quotes(entries)
             histories = history_task.result()
+            split_feed, split_observed = splits_task.result() if splits_task is not None else (None, None)
         for sport, event_list in event_lists.items():
             sources.setdefault(sport, {})["polymarket_us"] = "available" if event_list is not None else "unavailable"
         for sport, (history, _, _) in histories.items():
@@ -573,7 +581,8 @@ class Pipeline:
         rebuild_path = self.slate_path.with_name(REBUILD_FITS)
         rebuild_fits = read_json(rebuild_path, {}) if candidate_inputs else {}
         if candidate_inputs and (rebuild_fits.get("version") != REBUILD_VERSION
-                                 or rebuild_fits.get("market_flow", {}).get("version") != FLOW_VERSION):
+                                 or rebuild_fits.get("market_flow", {}).get("version") != FLOW_VERSION
+                                 or rebuild_fits.get("sportsbook_splits", {}).get("version") != SPLIT_VERSION):
             rebuild_fits = self._learn_rebuild(self.journal.scan("frozen"), rebuild_path)
         updated_count = 0
         forecasts = {}
@@ -590,6 +599,7 @@ class Pipeline:
                                         "prop_shadow", "nfl_starter_shadow", "nfl_active_shadow", "nba_minutes_shadow",
                                         "pregame_inputs", "prop_ensemble", "rotation_preview", "after_cost", "independent_trial",
                                         "rebuild_context", "rebuild_candidate", "flow_candidate", "flow_receipt_version",
+                                        "split_candidate",
                                         "model_version", "model_members", "model_revision",
                                         "injuries", "weather", "injury_coverage", "nuggets",
                                         "freeze", "captured_at"}}
@@ -621,6 +631,17 @@ class Pipeline:
                     if flow := _source(f"{key} market-flow test", self._flow_receipt, view, offered, conditions,
                                        quotes[key][1], quotes[key][3], rebuild_fits.get("market_flow", {}), captured):
                         view["flow_candidate"] = flow
+                    board = None
+                    if split_feed is not None and split_observed <= captured:
+                        current = betting_splits(view, split_feed, split_observed, as_of=captured)
+                        if current.get("status") == "verified":
+                            board = current
+                    if board is None and view.get("betting_splits"):
+                        board = match_split_markets(view["betting_splits"], view["markets"])
+                    if board:
+                        view["betting_splits"] = board
+                        if split := split_forecast(view, rebuild_fits.get("sportsbook_splits", {}), captured):
+                            view["split_candidate"] = split
             if view["projection"]:
                 forecasts[key] = (captured, ready_at, view)
                 if ready_at <= cutoff:
@@ -659,6 +680,10 @@ class Pipeline:
         for key, game in games.items():
             if key not in unconfirmed:
                 self._mark_boundaries(game, self.clock())
+            if split_feed is not None and key not in unconfirmed and game["status"] == "upcoming":
+                board = betting_splits(game, split_feed, split_observed, as_of=self.clock())
+                if board.get("status") == "verified":
+                    game["betting_splits"] = board
         self.journal.trim_working(started)
         self._save_slate(previous, games, date, sources)
         if not active_only and forecast_upcoming and any(schedule is not None for schedule in schedules.values()):
@@ -685,6 +710,10 @@ class Pipeline:
             _source("Polymarket US paper depth supplement", self._capture_paper_depth,
                     [games[key] for key in candidate_inputs], research=research)
         _source("NFL role shadow evidence", self._capture_nfl_role_evidence, entries, quotes)
+
+    def _sportsbook_snapshot(self):
+        snapshot = _source("Sportsbook betting splits", self.splits.fetch)
+        return snapshot, self.clock()
 
     def _flow_receipt(self, view, offered, conditions, quoted_at, conditions_at, fit, captured):
         observations = list(self.journal.game_observations(view))
@@ -920,6 +949,7 @@ class Pipeline:
 
         payload = _latest_fits(rebuild_learning(entries, observed=observed))
         payload["market_flow"] = _latest_fits(flow_learning(entries, observed=observed, training_entries=archived_inputs()))
+        payload["sportsbook_splits"] = _latest_fits(split_learning(entries, observed=observed))
         write_json(path, payload)
         return payload
 

@@ -24,6 +24,7 @@ from pipeline.ledger.paper import after_cost_details, after_cost_paper_rows, pap
 from pipeline.ledger.prop_calibration import PROP_VERSIONS
 from pipeline.ledger.rebuild_inputs import rebuild_input_report
 from pipeline.ledger.rebuild_learning import rebuild_learning
+from pipeline.ledger.split_learning import split_learning
 from pipeline.models.joint_score import OFFICIAL_SCORE_VERSION
 from pipeline.models.nba_minutes_shadow import nba_minutes_scorecard
 from pipeline.models.nfl_active_shadow import FAMILIES as NFL_ACTIVE_FAMILIES, VERSION as NFL_ACTIVE_SHADOW_VERSION
@@ -35,6 +36,7 @@ from pipeline.nuggets.miner import SlateMiner
 from pipeline.nuggets.presentation import load_nuggets, saved_nuggets
 from pipeline.publish.prop_records import game_line_and_signal_records, prop_records
 from pipeline.sources.availability import name_key
+from pipeline.sources.sportsbook_splits import match_split_markets
 from pipeline.stats import stats_path, valid_stats
 
 SOURCE_SITE = Path(__file__).resolve().parents[2] / "site"
@@ -146,6 +148,8 @@ def _game(game, frozen):
     published = dict(_fields(prepared, GAME_FIELDS), **teams,
                      markets=[_market(market, captured, cutoff, depth, selections, sport=prepared["sport"], pregame=pregame)
                               for market in markets])
+    if splits := game.get("betting_splits") or prepared.get("betting_splits"):
+        published["betting_splits"] = match_split_markets(splits, markets)
     details = {}
     if (visuals := published.get("visuals")) and visuals.get("score_map"):
         details["score_map"] = visuals["score_map"]
@@ -417,7 +421,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
                       "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
                       "after_cost": paper_summary(after_cost_rows, stress=True)}
     flow = flow_learning(rebuild_entries, training_entries=flow_seeds)
-    return archives, index, rebuild_learning(rebuild_entries), market_signal_summary(signal_entries), flow
+    return archives, index, rebuild_learning(rebuild_entries), market_signal_summary(signal_entries), flow, split_learning(rebuild_entries)
 
 
 def _feed_files(state):
@@ -482,11 +486,11 @@ def _feed_files(state):
     results = [current for frozen in frozen_records if (current := current_official(frozen)) is not None]
     result_games = {(*_key(row), row["scheduled_start"]) for row in results}
     result_observations = [row for row in observations if (*_key(row), row["scheduled_start"]) in result_games]
-    archives, index, learning, market_signals, flow = _archive(journal, results, result_observations, actual_starts)
+    archives, index, learning, market_signals, flow, splits = _archive(journal, results, result_observations, actual_starts)
     inputs = rebuild_input_report(slate_games, frozen_records, generated_at=slate.get("generated_at"),
                                   checked_at=broad_refresh.get("checked_at"))
     rebuild = {"mode": "active", "as_of": inputs["as_of"], "inputs": inputs,
-               "learning": learning, "market": market_signals, "market_flow": flow}
+               "learning": learning, "market": market_signals, "market_flow": flow, "sportsbook_splits": splits}
     rebuild_overview = {"mode": rebuild["mode"], "as_of": rebuild["as_of"],
                         "market_games": market_signals["totals"]["games"],
                         "freeze": inputs["freeze_window"],

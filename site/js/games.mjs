@@ -3,6 +3,7 @@ import {
   marketCategory, marketFamily, normalizedTier, pct, routeLink, safe, sportName, teamLabel,
   timeLabel, valueOf, validDate,
 } from "./data.mjs";
+import {bettingSplits} from "./betting-splits.mjs";
 import {bindMovement, movementPanel} from "./movement.mjs";
 import {propHistoryHTML} from "./prop-history.mjs";
 import {bindScoreMap, scoreMap} from "./score-map.mjs";
@@ -93,6 +94,7 @@ export function gameCard(game, now) {
 
 const gameTabs = (hasProps, hasInputs) => [
   ["lines", "Game Lines"], ...(hasProps ? [["props", "Player Props"]] : []),
+  ["betting-splits", "Betting Splits"],
   ["visuals", "Interactive Visuals"], ["nuggets", "Broadcast Nuggets"], ["injuries", "Injuries"],
   ...(hasInputs ? [["inputs", "Input Checklist"]] : []),
 ];
@@ -594,6 +596,7 @@ export function gameHub(game, route, now, hasProps) {
     lines: () => linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
         visible.eligible ? game.projection : null),
     props: () => propsTab(markets.filter((market) => marketCategory(market) === "Player Props"), route.sport),
+    "betting-splits": () => bettingSplits(game, now),
     visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),
     nuggets: () => nuggetsTab(game),
     injuries: () => injuriesTab(game, visible.eligible),
