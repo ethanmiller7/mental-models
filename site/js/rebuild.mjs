@@ -94,6 +94,23 @@ function marketTable(markets) {
   </table></div>`;
 }
 
+function flowTable(flow, sport) {
+  if (!flow) return "";
+  const groups = flow.sports?.[sport]?.groups ?? [];
+  const status = {collecting: "Collecting", testing: "Testing", eligible_for_review: "Ready for review",
+    insufficient_evidence: "Insufficient evidence"};
+  return `<h3>Market-flow forecast test</h3>
+    <p>Test forecasts learn from verified price moves and displayed order sizes. Fitting starts at ${decimal(flow.minimum_training_games)} settled games per market and model version. The adjustment is capped at ${decimal(flow.adjustment_cap_pp)} percentage points and needs ${decimal(flow.minimum_test_games)} later games for review. Its live weight is zero.</p>
+    ${groups.length ? `<div class="scroll-table"><table>
+      <caption>Frozen market-flow tests · Brier / log loss</caption>
+      <thead><tr><th scope="col">Market</th><th scope="col">Captured games</th><th scope="col">Training games</th><th scope="col">Graded test games</th>
+      <th scope="col">Live model</th><th scope="col">Test blend</th><th scope="col">Polymarket</th></tr></thead>
+      <tbody>${groups.map((group) => `<tr><th scope="row">${safe(marketName(group.family))}<small>${status[group.status] ?? "Collecting"}</small></th>
+        <td>${decimal(group.candidate_games)}</td><td>${decimal(group.training_games)}</td>
+        <td>${decimal(group.prospective?.settled_games)}</td>${modelScores(group.prospective)}</tr>`).join("")}</tbody>
+    </table></div>` : "<p>Waiting for eligible pregame signals for this sport.</p>"}`;
+}
+
 export function rebuildResults(rebuild, sport) {
   if (rebuild?.mode !== "active") return "";
   const input = rebuild.inputs?.sports?.[sport];
@@ -113,5 +130,6 @@ export function rebuildResults(rebuild, sport) {
     <h3>Market evidence</h3>
     <p>Verified ticket and handle percentages are unavailable. Displayed order size measures offers in the book.</p>
     ${marketTable(rebuild.market?.by_sport?.[sport] ?? {})}
+    ${flowTable(rebuild.market_flow, sport)}
   </details>`;
 }

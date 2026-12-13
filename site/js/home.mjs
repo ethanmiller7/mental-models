@@ -1,4 +1,5 @@
 import {SPORTS, dateKey, routeLink, safe, scheduledForToday, teamLabel, timeLabel} from "./data.mjs";
+import {dailyPlayHome} from "./daily-play.mjs";
 import {rebuildHome} from "./rebuild.mjs";
 
 function sportCard({id, name, icon}, count) {
@@ -41,7 +42,8 @@ export function homePage(slate, now, failed = false) {
   const status = failed ? `<div class="home-schedule-status"><p>${message}</p>
     <button type="button" class="control" data-action="retry-slate">Retry</button></div>` : "";
 
-  return `<section class="home-section" aria-labelledby="home-sports-title">
+  return `${dailyPlayHome(slate, now, failed)}
+  <section class="home-section" aria-labelledby="home-sports-title">
     <h2 id="home-sports-title">Browse sports</h2>
     <ul class="home-sports" role="list">${SPORTS.map((sport) => sportCard(sport,
       available.has(sport.id) ? games.get(sport.id).length : null)).join("")}</ul>

@@ -9,7 +9,9 @@ from hashlib import sha256
 from pathlib import Path
 
 from pipeline.common import COLLEGE_BASKETBALL, MATCHUP_TEAM_FIELDS, SPORTS, day, digest, instant, json_bytes, read_json, write_json
+from pipeline.ledger.daily_play import daily_play_results
 from pipeline.ledger.disagreements import disagreement_entries, disagreement_scorecard
+from pipeline.ledger.flow_learning import archived_flow_entry, flow_learning
 from pipeline.ledger.independent_trials import independent_trial_scorecard
 from pipeline.ledger.journal import FREEZE_LEAD, Journal, game_key, ledger_rows
 from pipeline.ledger.large_gaps import large_gap_entries, large_gap_scorecard
@@ -325,6 +327,7 @@ def _archive(journal, frozen_records, observations, actual_starts):
     independent_trials = []
     rebuild_entries = []
     signal_entries = []
+    flow_seeds = []
     forecasts = defaultdict(list)
     independent = defaultdict(list)
     archives = defaultdict(lambda: defaultdict(list))
@@ -357,6 +360,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
         game_key_at_start = (*_key(frozen), frozen["scheduled_start"])
         game_evidence = evidence.get(game_key_at_start, ())
         actual_start = actual_starts.get(game_key_at_start)
+        if archived := archived_flow_entry(frozen, grades, final, game_evidence):
+            flow_seeds.append(archived)
         after_cost_rows.extend(after_cost_paper_rows(frozen, grades, last_quote,
                                                    book_observations=[row for row in game_evidence if row.get("book")],
                                                    actual_start=actual_start))
@@ -411,7 +416,8 @@ def _archive(journal, frozen_records, observations, actual_starts):
                       "independent_trials": independent_trial_scorecard(independent_trials),
                       "prop_shadow": prop_tests, "paper_execution": paper_summary(execution_rows),
                       "after_cost": paper_summary(after_cost_rows, stress=True)}
-    return archives, index, rebuild_learning(rebuild_entries), market_signal_summary(signal_entries)
+    flow = flow_learning(rebuild_entries, training_entries=flow_seeds)
+    return archives, index, rebuild_learning(rebuild_entries), market_signal_summary(signal_entries), flow
 
 
 def _feed_files(state):
@@ -476,20 +482,25 @@ def _feed_files(state):
     results = [current for frozen in frozen_records if (current := current_official(frozen)) is not None]
     result_games = {(*_key(row), row["scheduled_start"]) for row in results}
     result_observations = [row for row in observations if (*_key(row), row["scheduled_start"]) in result_games]
-    archives, index, learning, market_signals = _archive(journal, results, result_observations, actual_starts)
+    archives, index, learning, market_signals, flow = _archive(journal, results, result_observations, actual_starts)
     inputs = rebuild_input_report(slate_games, frozen_records, generated_at=slate.get("generated_at"),
                                   checked_at=broad_refresh.get("checked_at"))
-    rebuild = {"mode": "active", "as_of": inputs["as_of"], "inputs": inputs, "learning": learning, "market": market_signals}
+    rebuild = {"mode": "active", "as_of": inputs["as_of"], "inputs": inputs,
+               "learning": learning, "market": market_signals, "market_flow": flow}
     rebuild_overview = {"mode": rebuild["mode"], "as_of": rebuild["as_of"],
                         "market_games": market_signals["totals"]["games"],
                         "freeze": inputs["freeze_window"],
                         "sports": {sport: _fields(learning["sports"][sport],
                                                   ("matched_games", "evaluated_games", "candidate_games", "prospective_games"))
                                    for sport in SPORTS}}
+    daily = daily_play_results(journal)
+    today = slate.get("date")
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
                               "checked_at": broad_refresh.get("checked_at"), "rebuild": rebuild_overview,
+                              "daily_play": next((row for row in daily["plays"] if row["date"] == today), None),
                               "sources": slate.get("sources", {}), "nugget_coverage": nugget_coverage}
     index["rebuild"] = {"schema": SCHEMA, **rebuild}
+    index["daily_plays"] = daily
     index["model_versions"] = RESULT_MODEL_VERSIONS
     index["observations"] = observation_summary(result_observations, results)
     index["archives"] = {sport: [] for sport in SPORTS}

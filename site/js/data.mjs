@@ -10,6 +10,7 @@ export const TIERS = ["MENTAL PLAY", "STRONG PLAY", "PLAY", "UNDERDOG VALUE", "C
 export const GRADES = ["WIN", "LOSS", "PUSH", "VOID", "SPLIT", "PENDING", "NO FORECAST"];
 export const CENTRAL = "America/Chicago";
 export const DASH = "—";
+export const DAILY_PLAY_TAB = "play-of-the-day";
 
 const esc = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
 const dateKeyFormatter = new Intl.DateTimeFormat("en-CA", {timeZone: CENTRAL, year: "numeric", month: "2-digit", day: "2-digit"});
@@ -64,6 +65,7 @@ export function readRoute(hash) {
     return {sport, view: "game", id: segments[2], tab};
   }
   if (segments[1] === "stats") return {sport, view: "today", legacyStats: true};
+  if (segments[1] === "results" && segments[2] === DAILY_PLAY_TAB) return {sport, view: "results", tab: DAILY_PLAY_TAB};
   return {sport, view: segments[1] === "results" ? "results" : "today"};
 }
 
@@ -72,6 +74,10 @@ export function routeLink(sport, view, id = "", tab = "lines") {
   const path = `#/${sport}/${view}`;
   if (view !== "game") return path;
   return `${path}/${encodeURIComponent(id)}/${tab}`;
+}
+
+export function dailyPlayLink(sport = "NBA") {
+  return `${routeLink(sport, "results")}/${DAILY_PLAY_TAB}`;
 }
 
 export async function loadFeed(path) {
@@ -117,6 +123,21 @@ export function normalizedTier(tier) {
 
 export function outcomeGrade(value) {
   return GRADES.includes(String(value).toUpperCase()) ? String(value).toUpperCase() : "PENDING";
+}
+
+export function actualValue(actual) {
+  if (actual == null) return DASH;
+  if (typeof actual === "object") {
+    if (finite(actual.home) && finite(actual.away)) return `${actual.away}–${actual.home}`;
+    if (finite(actual.stat)) return decimal(actual.stat);
+    return safe(actual.label ?? actual.text ?? DASH);
+  }
+  return safe(actual);
+}
+
+export function gradeBadge(grade) {
+  const key = outcomeGrade(grade);
+  return `<span class="badge ${key.toLowerCase().replaceAll(" ", "-")}">${key}</span>`;
 }
 
 export function freezeView(game, now) {

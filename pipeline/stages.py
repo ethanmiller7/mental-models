@@ -10,6 +10,8 @@ import os
 from time import sleep
 
 from pipeline.common import COLLEGE_BASKETBALL, MATCHUP_TEAM_FIELDS, SPORTS, Http, day, instant, now, read_json, stamp, write_json
+from pipeline.ledger.daily_play import TERMINAL_STATUSES, daily_grade, daily_plays, grade_daily_play, lock_daily_play
+from pipeline.ledger.flow_learning import VERSION as FLOW_VERSION, archived_flow_entry, flow_forecast, flow_learning
 from pipeline.ledger.independent_trials import trial_receipt
 from pipeline.ledger.journal import FREEZE_LEAD, MAX_CANDIDATE_AGE, Journal, game_key, ledger_rows
 from pipeline.ledger.metrics import fit_parameters, tier
@@ -69,6 +71,14 @@ def _parallel(items, operation, workers=6):
     with ThreadPoolExecutor(max_workers=min(workers, len(items))) as pool:
         future = {pool.submit(operation, item): key for key, item in items.items()}
         return {future[task]: task.result() for task in as_completed(future)}
+
+
+def _latest_fits(report):
+    return {"version": report["version"], "sports": {
+        sport: {"groups": [{key: group[key] for key in ("category", "family", "revision", "latest_fit")}
+                           for group in league["groups"] if group["latest_fit"]]}
+        for sport, league in report["sports"].items()
+    }}
 
 
 def _enriched_history(team_games, players, recent, *, prefer_verified=False):
@@ -562,7 +572,8 @@ class Pipeline:
         prop_calibration = read_json(self.prop_calibration_path, {})
         rebuild_path = self.slate_path.with_name(REBUILD_FITS)
         rebuild_fits = read_json(rebuild_path, {}) if candidate_inputs else {}
-        if candidate_inputs and rebuild_fits.get("version") != REBUILD_VERSION:
+        if candidate_inputs and (rebuild_fits.get("version") != REBUILD_VERSION
+                                 or rebuild_fits.get("market_flow", {}).get("version") != FLOW_VERSION):
             rebuild_fits = self._learn_rebuild(self.journal.scan("frozen"), rebuild_path)
         updated_count = 0
         forecasts = {}
@@ -578,7 +589,7 @@ class Pipeline:
                         if name not in {"projection", "independent_projection", "visuals", "markets", "training", "shadow",
                                         "prop_shadow", "nfl_starter_shadow", "nfl_active_shadow", "nba_minutes_shadow",
                                         "pregame_inputs", "prop_ensemble", "rotation_preview", "after_cost", "independent_trial",
-                                        "rebuild_context", "rebuild_candidate",
+                                        "rebuild_context", "rebuild_candidate", "flow_candidate", "flow_receipt_version",
                                         "model_version", "model_members", "model_revision",
                                         "injuries", "weather", "injury_coverage", "nuggets",
                                         "freeze", "captured_at"}}
@@ -600,11 +611,16 @@ class Pipeline:
             if pregame_targets is not None and ready_at > cutoff:
                 continue
             if ready_at <= cutoff:
+                view["flow_receipt_version"] = FLOW_VERSION
                 context = _source(f"{key} rebuild context", rebuild_context, observed, conditions, captured, nfl_roles)
                 if context:
                     view["rebuild_context"] = context
                 if candidate := rebuild_forecast(view, rebuild_fits, captured):
                     view["rebuild_candidate"] = candidate
+                if trial_inputs is not None and view["projection"]:
+                    if flow := _source(f"{key} market-flow test", self._flow_receipt, view, offered, conditions,
+                                       quotes[key][1], quotes[key][3], rebuild_fits.get("market_flow", {}), captured):
+                        view["flow_candidate"] = flow
             if view["projection"]:
                 forecasts[key] = (captured, ready_at, view)
                 if ready_at <= cutoff:
@@ -646,7 +662,9 @@ class Pipeline:
         self.journal.trim_working(started)
         self._save_slate(previous, games, date, sources)
         if not active_only and forecast_upcoming and any(schedule is not None for schedule in schedules.values()):
-            write_json(self.broad_refresh_path, {"started_at": stamp(started), "checked_at": stamp(self.clock())})
+            checked = self.clock()
+            write_json(self.broad_refresh_path, {"started_at": stamp(started), "checked_at": stamp(checked)})
+            lock_daily_play(self.journal, (games[key] for key in candidate_inputs), checked)
         LOG.info("Refreshed %d upcoming projections from %d scheduled games", updated_count, len(games))
         research = []
         for key, (offered, quoted_at, conditions, conditions_at) in quotes.items():
@@ -667,6 +685,12 @@ class Pipeline:
             _source("Polymarket US paper depth supplement", self._capture_paper_depth,
                     [games[key] for key in candidate_inputs], research=research)
         _source("NFL role shadow evidence", self._capture_nfl_role_evidence, entries, quotes)
+
+    def _flow_receipt(self, view, offered, conditions, quoted_at, conditions_at, fit, captured):
+        observations = list(self.journal.game_observations(view))
+        if current := event_observation(view, offered, quoted_at, conditions, conditions_at):
+            observations.append(current)
+        return flow_forecast(view, observations, fit, captured)
 
     def _capture_independent_trials(self, trials, histories, rating_groups, fit_histories):
         # All live candidates are already saved. Record a comparison only if
@@ -841,10 +865,41 @@ class Pipeline:
                 next_check = checked + GRADE_RETRY * min(48, 2 ** min(attempt - 1, 6))
                 retries[key] = {"count": attempt, "after": stamp(next_check)}
         write_json(self.retries_path, retries)
+        self._grade_daily_plays(latest, checked)
         path = self.slate_path.with_name(REBUILD_FITS)
         if counts or any(complete for _, complete in finished.values()) or read_json(path, {}).get("version") != REBUILD_VERSION:
             self._learn_rebuild(frozen_records, path)
         LOG.info("Recorded %d contract grades across %d reviewed games", counts, len(work))
+
+    def _grade_daily_plays(self, latest, checked):
+        path = self.retries_path.with_name("daily_play_retries.json")
+        retries = read_json(path, {})
+        pending = []
+        for pick in daily_plays(self.journal):
+            if daily_grade(self.journal, pick):
+                retries.pop(pick["date"], None)
+                continue
+            fixture = {"sport": pick["sport"], "id": pick["game_id"]}
+            status = latest.get(game_key(fixture), {}).get("status")
+            if instant(pick["start"]) + timedelta(hours=1) > checked and status not in TERMINAL_STATUSES:
+                continue
+            retry = retries.get(pick["date"], {})
+            if not retry or instant(retry["after"]) <= checked:
+                pending.append((retry.get("after", pick["start"]), pick["date"], pick))
+        for _, date_key, pick in sorted(pending)[:3]:
+            grade = grade_daily_play(
+                self.journal, pick,
+                lambda game: _source(f"{game_key(game)} daily play final", self.sports.details, game),
+                lambda slug: _source(f"{slug} daily play settlement", self.markets.fetch_settlement, slug),
+                self.clock(),
+            )
+            if grade:
+                retries.pop(date_key, None)
+            else:
+                attempts = retries.get(date_key, {}).get("attempts", 0) + 1
+                retries[date_key] = {"attempts": attempts, "after": stamp(checked + GRADE_RETRY * min(48, 2 ** min(attempts - 1, 6)))}
+        if retries or path.is_file():
+            write_json(path, retries)
 
     def _learn_rebuild(self, frozen_records, path):
         def results():
@@ -854,11 +909,17 @@ class Pipeline:
                     if final := self.journal.at("verified_finals", game):
                         yield official, self.journal.grades(game), final
 
-        learned = rebuild_learning(results(), observed=self.clock())
-        fits = {sport: {"groups": [{key: group[key] for key in ("category", "family", "revision", "latest_fit")}
-                                   for group in report["groups"] if group["latest_fit"]]}
-                for sport, report in learned["sports"].items()}
-        payload = {"version": learned["version"], "sports": fits}
+        entries = list(results())
+        observed = self.clock()
+        def archived_inputs():
+            for frozen, grades, final in entries:
+                quotes = (row for row in self.journal.game_observations(frozen["game"])
+                          if row.get("kind") in {"event", "book"})
+                if row := archived_flow_entry(frozen, grades, final, quotes):
+                    yield row
+
+        payload = _latest_fits(rebuild_learning(entries, observed=observed))
+        payload["market_flow"] = _latest_fits(flow_learning(entries, observed=observed, training_entries=archived_inputs()))
         write_json(path, payload)
         return payload
 
