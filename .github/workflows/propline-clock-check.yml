@@ -1,0 +1,66 @@
+name: Verify PropLine source clocks
+on:
+  push:
+    branches: [verify-propline-provider-clock]
+permissions: {}
+jobs:
+  source-clocks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 3
+    env:
+      MM_PROPLINE_API_KEY: ${{ secrets.MM_PROPLINE_API_KEY }}
+    steps:
+      - name: Check only authenticated source timestamps
+        run: |
+          python3 - <<'PY'
+          from concurrent.futures import ThreadPoolExecutor
+          from datetime import datetime, timezone
+          from os import environ
+          from urllib.error import HTTPError
+          from urllib.request import HTTPRedirectHandler, Request, build_opener
+          import json
+
+          class NoRedirect(HTTPRedirectHandler):
+              def redirect_request(self, request, response, code, message, headers, location):
+                  return None
+
+          def timestamp(value):
+              try:
+                  result = datetime.fromisoformat(value)
+              except (ValueError, TypeError):
+                  return None
+              return result.astimezone(timezone.utc) if result.tzinfo else None
+
+          def check(sport):
+              request = Request("https://api.prop-line.com/v1/sports/" + sport + "/splits",
+                                headers={"Accept": "application/json", "User-Agent": "MentalModels/1.0"})
+              request.add_unredirected_header("X-API-Key", environ["MM_PROPLINE_API_KEY"])
+              try:
+                  with build_opener(NoRedirect()).open(request, timeout=8) as response:
+                      data = json.loads(response.read(8_000_001))
+                      rounded_cache_age = response.headers.get("Age")
+                  observed = datetime.now(timezone.utc)
+                  source = timestamp(data.get("source_updated_at"))
+                  fetched = timestamp(data.get("fetched_at")) if "fetched_at" in data else observed
+                  rows = data.get("games")
+                  values = {
+                      "observed": observed.isoformat(timespec="seconds"),
+                      "source": source.isoformat() if source else None,
+                      "fetched": fetched.isoformat() if fetched else None,
+                      "age_seconds": round((observed-source).total_seconds()) if source else None,
+                      "source_le_fetch": source <= fetched if source and fetched else None,
+                      "fetch_le_observed": fetched <= observed if fetched else None,
+                      "cache_age": int(rounded_cache_age) if rounded_cache_age and rounded_cache_age.isdecimal() else None,
+                      "fixture_count": len(rows) if isinstance(rows, list) else None,
+                  }
+                  print(sport, json.dumps(values, sort_keys=True))
+              except HTTPError as error:
+                  print(sport, "HTTP", error.code)
+              except (OSError, ValueError, TypeError, AttributeError):
+                  print(sport, "No usable metadata")
+
+          if not environ.get("MM_PROPLINE_API_KEY"):
+              raise SystemExit("Repository provider secret is unavailable.")
+          with ThreadPoolExecutor(max_workers=4) as pool:
+              list(pool.map(check, ("football_nfl", "basketball_nba", "basketball_ncaab", "basketball_ncaaw")))
+          PY
