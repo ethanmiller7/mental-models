@@ -8,7 +8,7 @@ from pipeline.common import instant
 from pipeline.ledger.journal import Journal
 from pipeline.ledger.propline_evidence import SOURCE, save_private, split_insight
 from pipeline.ledger.propline_vault import PropLineVault
-from pipeline.publish.propline_display import _github_id_token, display_boards
+from pipeline.publish.propline_display import _github_id_token, _matchup_views, display_boards
 from pipeline.sources.sportsbook_splits import betting_splits, normalize_feed
 
 
@@ -40,6 +40,8 @@ class PropLineDisplay(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             journal = Journal(Path(tmp))
             bundles = display_boards({"games": [game]}, {"games": [released]}, journal, vault, checked)
+            early_view = _matchup_views({"games": [game]}, journal, vault, checked)
+            self.assertEqual(display_boards({"games": [game]}, early_view, journal, vault, checked), bundles)
             [row] = bundles["NBA"][game["id"]]["markets"]
             self.assertEqual(row, {"family": "spread", "line": -3.5, "match": "no_match", "market_id": None,
                                    "as_of": as_of, "sides": reported})
