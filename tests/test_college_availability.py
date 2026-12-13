@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 from copy import deepcopy
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from pipeline.common import SourceError, instant
 from pipeline.sources.availability import Availability, _entry
@@ -95,6 +95,7 @@ class CollegeAvailabilityTests(unittest.TestCase):
         raw = {"conferenceId": "23", "team": {"id": "305", "displayName": "DePaul Blue Demons", "conferenceId": "4"}}
         self.assertEqual(_team_side(raw, "upcoming", college=True)["conference_id"], "4")
         for sport in ("CBB", "WCBB"):
+            self.assertEqual(CONFERENCE_REPORTS[sport]["3"].conference, "A10")
             self.assertEqual(CONFERENCE_REPORTS[sport]["4"].conference, "BE")
             self.assertEqual(CONFERENCE_REPORTS[sport]["8"].conference, "B12")
             self.assertEqual(CONFERENCE_REPORTS[sport]["2"].conference, "ACC")
@@ -106,3 +107,32 @@ class CollegeAvailabilityTests(unittest.TestCase):
                      "2026-12-10T22:00:00Z", college=True)
         self.assertEqual(row["play_probability"], 1.0)
         self.assertEqual(row["participation_fraction"], 0.5)
+
+    def test_exact_official_report_joins_unique_same_season_roster_names(self):
+        game = {**self.game, "season": 2027}
+        client = Mock()
+        client.get_json.return_value = {"team": {"id": "2086"}, "season": {"year": 2027}, "athletes": [
+            {"id": "100", "displayName": "Example Player"},
+            {"id": "101", "displayName": "Named Teammate"}, {"id": "102", "fullName": "Named Teammate"},
+        ]}
+        adapter = Availability(client)
+        with patch("pipeline.sources.availability.load_conference_report", return_value={"match": self.report}), \
+                patch("pipeline.sources.availability.now", return_value=self.cutoff):
+            result = adapter.for_game(game)
+            adapter.for_game(game)
+        self.assertEqual({row["name"]: row["id"] for row in result["injuries"]},
+                         {"Example Player": "100", "Named Teammate": None})
+        client.get_json.assert_called_once_with(
+            "https://site.api.espn.com/apis/site/v2/sports/basketball/womens-college-basketball/teams/2086/roster",
+            {"season": 2027}, timeout=4, retry=False)
+
+    def test_wrong_season_team_or_shape_does_not_attach_roster_id(self):
+        game = {**self.game, "season": 2027}
+        for team, season in (({"id": "305"}, {"year": 2027}), ({"id": "2086"}, {"year": 2026}), ("2086", {})):
+            client = Mock()
+            client.get_json.return_value = {"team": team, "season": season,
+                                            "athletes": [{"id": "100", "displayName": "Example Player"}]}
+            with patch("pipeline.sources.availability.load_conference_report", return_value={"match": self.report}), \
+                    patch("pipeline.sources.availability.now", return_value=self.cutoff):
+                result = Availability(client).for_game(game)
+            self.assertTrue(all(row["id"] is None for row in result["injuries"]))

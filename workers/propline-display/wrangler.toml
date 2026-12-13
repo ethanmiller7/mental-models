@@ -1,0 +1,21 @@
+name = "mental-models-propline"
+main = "worker.mjs"
+compatibility_date = "2026-12-13"
+workers_dev = true
+preview_urls = false
+
+[vars]
+PROPLINE_DISPLAY_AUDIENCE = "https://mental-models-propline.goldplanzoe.workers.dev"
+PROPLINE_DISPLAY_ORIGIN = "https://ethanmiller7.github.io"
+
+[[kv_namespaces]]
+binding = "PROPLINE_DISPLAYS"
+id = "be44df0e8af54224bc6e15dbccea5f94"
+
+[[ratelimits]]
+name = "MATCHUP_RATE_LIMIT"
+namespace_id = "20261213"
+
+[ratelimits.simple]
+limit = 12
+period = 60

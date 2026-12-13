@@ -9,6 +9,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 
 from pipeline.common import SourceError, instant
+from pipeline.ledger.propline_vault import PropLineVault
 from pipeline.sources.propline import API_URL, PropLineSplits, SPORT_KEYS, TEAM_NAMESPACES
 from pipeline.sources.sportsbook_splits import betting_splits
 
@@ -161,15 +162,19 @@ class TestPropLine(unittest.TestCase):
         board, identity, game = sample()
         opener, current = Opener(board, [identity]), OBSERVED
         with TemporaryDirectory() as directory:
-            source = PropLineSplits(KEY, directory, opener=opener, clock=lambda: current)
+            vault = PropLineVault(KEY)
+            source = PropLineSplits(KEY, directory, vault=vault, opener=opener, clock=lambda: current)
             self.assertTrue(source.fetch(("WCBB",), games=[game])["fixtures"])
-            self.assertFalse(source.fetch(("WCBB",), games=[game])["fixtures"])
+            restored = PropLineSplits(KEY, directory, vault=vault, opener=opener, clock=lambda: current)
+            self.assertEqual(restored.fetch(("WCBB",), games=[game])["checks"], {"WCBB": {"status": "throttled"}})
             self.assertEqual(len(opener.requests), 2)
-            current += timedelta(minutes=10)
-            self.assertTrue(source.fetch(("WCBB",), games=[game])["fixtures"])
+            current += timedelta(minutes=12)
+            board["source_updated_at"] = "2026-12-13T22:07:00Z"
+            board["fetched_at"] = "2026-12-13T22:11:00Z"
+            self.assertTrue(restored.fetch(("WCBB",), games=[game])["fixtures"])
             self.assertEqual(len(opener.requests), 3)
             cached = " ".join(path.read_text() for path in Path(directory).glob("*.json"))
-            for forbidden in ("bets_pct", "handle_pct", "irrelevant", "https://", KEY):
+            for forbidden in ("bets_pct", "handle_pct", "Sample Home", "dk_event_id", "irrelevant", "https://", KEY):
                 self.assertNotIn(forbidden, cached)
         for request, timeout in opener.requests:
             self.assertEqual((urlsplit(request.full_url).path.split("/")[-2], timeout), (SPORT_KEYS["WCBB"], 8))

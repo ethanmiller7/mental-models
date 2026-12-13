@@ -53,7 +53,7 @@ def _line(family, value):
     return _number(value, 0 if family == "total" else -1_000, 1_000)
 
 
-def _row(row):
+def _row(row, *, preserve_reported=False):
     if not isinstance(row, dict):
         return None
     family, kind, line = row.get("family"), row.get("kind"), row.get("line")
@@ -82,10 +82,12 @@ def _row(row):
             "as_of": _iso(at), "scope": scope, "includes_overtime": overtime, "settlement": settlement,
             "sides": [{"key": key, **{metric: pair[metric][index] for metric in PERCENTAGES}}
                       for index, key in enumerate(keys)],
+            **({"reported_sides": [{field: side[field] for field in ("key", *PERCENTAGES)} for side in ordered]}
+               if preserve_reported else {}),
             **({"count": count} if kind == "aggregate" and type(count) is int and 1 <= count <= 10_000 else {})}
 
 
-def normalize_feed(payload):
+def normalize_feed(payload, *, preserve_reported=False):
     """Validate an authorized feed envelope and index its unique ESPN fixtures."""
     if (not isinstance(payload, dict) or type(payload.get("version")) is not int or payload["version"] != VERSION
             or not (source := _label(payload.get("source"))) or not isinstance(payload.get("fixtures"), list)
@@ -107,7 +109,8 @@ def normalize_feed(payload):
             duplicate.add(address)
             continue
         fixtures[address] = {"sport": sport, "game_id": game_id, "away_id": away_id, "home_id": home_id,
-                             "start": _iso(start), "markets": [entry for market in markets if (entry := _row(market)) is not None]}
+                             "start": _iso(start), "markets": [entry for market in markets
+                                 if (entry := _row(market, preserve_reported=preserve_reported)) is not None]}
     return {"version": VERSION, "source": source,
             "fixtures": {address: row for address, row in fixtures.items() if address not in duplicate}}
 

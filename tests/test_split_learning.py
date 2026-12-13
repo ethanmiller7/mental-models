@@ -3,7 +3,8 @@ from datetime import UTC, datetime, timedelta
 import unittest
 
 from pipeline.common import stamp
-from pipeline.ledger.split_learning import (MIN_TEST_GAMES, MIN_TRAINING_GAMES, split_forecast, split_learning)
+from pipeline.ledger.flow_learning import flow_forecast
+from pipeline.ledger.split_learning import (JOINT_VERSION, MIN_TEST_GAMES, MIN_TRAINING_GAMES, split_forecast, split_learning)
 
 
 class SplitLearningTest(unittest.TestCase):
@@ -42,6 +43,95 @@ class SplitLearningTest(unittest.TestCase):
         frozen = {"game_id": identifier, "sport": "NBA", "scheduled_start": stamp(start), "captured_at": stamp(capture),
                   "cutoff": stamp(start - timedelta(minutes=15)), "status": "FROZEN", "game": game}
         return (frozen, grades, final), capture
+
+    def joint_entry(self, number, *, fit=None, market_probability=.51, **options):
+        entry, capture = self.entry(number, **options)
+        game = entry[0]["game"]
+        market = game["markets"][0]
+        market["sides"][0]["face"], market["sides"][1]["face"] = market_probability, 1 - market_probability
+        for side in game["betting_splits"]["markets"][0]["sides"]:
+            side["handle"] = side["tickets"]
+        common = {"version": 1, "kind": "event", "game_id": game["id"], "sport": game["sport"],
+                  "scheduled_start": game["start"]}
+        contract = {"market_id": "main", "slug": market["slug"], "family": market["family"], "line": market["line"],
+                    "sides": {"long": market["sides"][1]["key"], "short": market["sides"][0]["key"]},
+                    "state": "MARKET_STATE_OPEN", "quote_source": "event_best_bid_offer"}
+        long_midpoint = 1. - market_probability
+        opening_midpoint = long_midpoint + (.15 if number % 2 == 0 else -.15)
+        observations = [{**common, "observed_at": stamp(at), "markets": {"main": {
+            **contract, "bid": midpoint - .02, "ask": midpoint + .02, "quoted_at": stamp(at)}}}
+            for at, midpoint in ((capture - timedelta(minutes=9), opening_midpoint), (capture, long_midpoint))]
+        game["flow_candidate"] = flow_forecast(game, observations, {}, capture)
+        game["split_candidate"] = split_forecast(game, fit, capture)
+        return entry, capture
+
+    def test_joint_fit_compares_the_split_only_model_on_identical_future_games(self):
+        training = [self.joint_entry(number)[0] for number in range(MIN_TRAINING_GAMES)]
+        report = split_learning(training + [self.entry(68)[0], training[0]])
+        split, = report["sports"]["NBA"]["groups"]
+        joint, = report["split_and_move"]["sports"]["NBA"]["groups"]
+        self.assertEqual(report["split_and_move"]["version"], JOINT_VERSION)
+        self.assertEqual(split["candidate_games"], MIN_TRAINING_GAMES + 1)
+        self.assertIsNone(split["latest_fit"])
+        self.assertEqual(joint["training_games"], MIN_TRAINING_GAMES)
+        self.assertEqual(joint["candidate_games"], MIN_TRAINING_GAMES)
+        self.assertGreater(joint["latest_fit"]["move_weight"], 0.)
+        self.assertEqual(joint["latest_fit"]["split_only_weight"], 0.)
+        self.assertEqual(joint["gate_games"], 0)
+        future = [self.joint_entry(number, fit=report, market_probability=.40 if number == 20 else .51)[0]
+                  for number in range(MIN_TRAINING_GAMES, MIN_TRAINING_GAMES + MIN_TEST_GAMES)]
+        result, = split_learning(training + future)["split_and_move"]["sports"]["NBA"]["groups"]
+        self.assertEqual(result["gate_games"], MIN_TEST_GAMES)
+        self.assertEqual(result["status"], "eligible_for_review")
+        self.assertEqual(result["prospective"]["settled_contracts"], MIN_TEST_GAMES)
+        scored = result["prospective"]["metrics"]
+        self.assertEqual(scored.keys(), {"live", "candidate", "polymarket", "split_only"})
+        self.assertEqual(scored["split_only"], scored["live"])
+        self.assertLess(scored["candidate"]["brier"], scored["split_only"]["brier"])
+        self.assertLess(scored["candidate"]["log_loss"], scored["polymarket"]["log_loss"])
+        self.assertEqual(result["prospective"]["large_gaps"]["settled_games"], 1)
+
+    def test_joint_receipts_reject_mismatched_movement_and_remain_prospective(self):
+        (frozen, grades, final), capture = self.joint_entry(0)
+        game = frozen["game"]
+        self.assertIn("joint", game["split_candidate"]["markets"]["main"])
+        for key, value in (("slug", "different-contract"), ("line", 2.5), ("revision", "different-version")):
+            wrong = deepcopy(game)
+            wrong["flow_candidate"]["markets"]["main"][key] = value
+            self.assertNotIn("joint", split_forecast(wrong, None, capture)["markets"]["main"])
+        wrong = deepcopy(game)
+        wrong["flow_candidate"]["markets"]["main"]["signals"]["move"]["observed_at"] = stamp(capture + timedelta(seconds=1))
+        self.assertNotIn("joint", split_forecast(wrong, None, capture)["markets"]["main"])
+        altered = split_learning([({**frozen, "game": wrong}, grades, final)])
+        self.assertEqual(altered["split_and_move"]["sports"]["NBA"]["candidate_games"], 0)
+        old = deepcopy(frozen)
+        del old["game"]["split_candidate"]["joint_version"], old["game"]["split_candidate"]["markets"]["main"]["joint"]
+        legacy = split_learning([(old, grades, final)])
+        self.assertEqual(legacy["sports"]["NBA"]["matched_games"], 1)
+        self.assertEqual(legacy["split_and_move"]["sports"]["NBA"]["matched_games"], 0)
+
+    def test_later_splits_preserve_the_official_freeze_clock_and_cutoff(self):
+        (frozen, grades, final), capture = self.joint_entry(0)
+        game = frozen["game"]
+        available_at = capture + timedelta(minutes=1)
+        game["betting_splits"]["observed_at"] = stamp(available_at)
+        self.assertIsNone(split_forecast(game, None, capture))
+        trial = split_forecast(game, None, capture, available_at=available_at)
+        self.assertEqual(trial["captured_at"], frozen["captured_at"])
+        self.assertEqual(trial["available_at"], available_at.isoformat())
+        self.assertIn("joint", trial["markets"]["main"])
+        self.assertIsNone(split_forecast(game, None, capture, available_at=capture + timedelta(minutes=6)))
+        game["split_candidate"] = trial
+        self.assertEqual(split_learning([(frozen, grades, final)])["split_and_move"]["sports"]["NBA"]["matched_games"], 1)
+        early = split_learning([(frozen, grades, final)], observed=capture)
+        self.assertEqual(early["split_and_move"]["sports"]["NBA"]["candidate_games"], 0)
+
+    def test_joint_fit_rejects_future_results_other_sources_and_other_revisions(self):
+        training = [self.joint_entry(number, delayed=30)[0] for number in range(MIN_TRAINING_GAMES)]
+        fit = split_learning(training)
+        for number, options in ((20, {}), (60, {"source": "other-draftkings-pool"}), (60, {"revision": "next"})):
+            (frozen, _, _), _ = self.joint_entry(number, fit=fit, **options)
+            self.assertIsNone(frozen["game"]["split_candidate"]["markets"]["main"]["joint"]["fit"])
 
     def test_signed_split_runs_as_shadow_until_verified_training_and_prospective_scores(self):
         training = [self.entry(index)[0] for index in range(MIN_TRAINING_GAMES)]

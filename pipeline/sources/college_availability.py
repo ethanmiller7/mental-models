@@ -33,6 +33,8 @@ CONFERENCE_REPORTS = {
         "1": ConferenceFeed("ACC", "Football", "https://theacc.com/sports/2025/8/28/availability-reporting-football.aspx"),
     },
     "CBB": {
+        "3": ConferenceFeed("A10", "Men's Basketball",
+                            "https://atlantic10.com/sports/2025/12/3/availability-reporting-mbb-current.aspx"),
         "23": ConferenceFeed("SEC", "Men's Basketball", "https://www.secsports.com/mbbreports"),
         "18": ConferenceFeed("MVC", "Men's Basketball", "https://mvc-sports.com/sports/2025/12/27/MBB_1227251036.aspx"),
         "8": ConferenceFeed("B12", "Men's Basketball", BIG_12_REPORT),
@@ -41,6 +43,8 @@ CONFERENCE_REPORTS = {
                             PAR_HOST + "/api/53PV8lI$h8Embb", "ET"),
     },
     "WCBB": {
+        "3": ConferenceFeed("A10", "Women's Basketball",
+                            "https://atlantic10.com/sports/2025/12/3/availability-reporting-wbb-current.aspx"),
         "23": ConferenceFeed("SEC", "Women's Basketball", "https://www.secsports.com/wbbreports"),
         "18": ConferenceFeed("MVC", "Women's Basketball", "https://mvc-sports.com/sports/2025/12/27/WBB_1227250758.aspx"),
         "8": ConferenceFeed("B12", "Women's Basketball", BIG_12_REPORT),

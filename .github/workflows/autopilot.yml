@@ -49,6 +49,7 @@ jobs:
       contents: write
       pages: read
       actions: write
+      id-token: write
     outputs:
       changed: ${{ steps.release.outputs.changed }}
       digest: ${{ steps.release.outputs.digest }}
@@ -226,9 +227,18 @@ jobs:
         env:
           MM_PROPLINE_API_KEY: ${{ secrets.MM_PROPLINE_API_KEY }}
           MM_PROPLINE_ARCHIVE_KEY: ${{ secrets.MM_PROPLINE_ARCHIVE_KEY }}
+          MM_PROPLINE_DISPLAY_URL: ${{ vars.MM_PROPLINE_DISPLAY_URL || 'https://mental-models-propline.goldplanzoe.workers.dev' }}
         run: |
           python -m pipeline.run publish --state "$BUNDLE/state" --site dist
           python -m pipeline.run validate --state "$BUNDLE/state" --site dist
+      - name: Refresh the private DraftKings display cache
+        continue-on-error: true
+        timeout-minutes: 1
+        env:
+          MM_PROPLINE_API_KEY: ${{ secrets.MM_PROPLINE_API_KEY }}
+          MM_PROPLINE_ARCHIVE_KEY: ${{ secrets.MM_PROPLINE_ARCHIVE_KEY }}
+          MM_PROPLINE_DISPLAY_URL: ${{ vars.MM_PROPLINE_DISPLAY_URL || 'https://mental-models-propline.goldplanzoe.workers.dev' }}
+        run: python -m pipeline.publish.propline_display --state "$BUNDLE/state" --site dist
       - name: Summarize published Broadcast Nuggets coverage
         continue-on-error: true
         timeout-minutes: 1

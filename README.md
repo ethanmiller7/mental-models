@@ -51,7 +51,11 @@ The official ensemble refreshes team and player inputs as verified results arriv
 
 ## Sportsbook betting splits
 
-For the free DraftKings feed, create a [PropLine API key](https://prop-line.com/) and set the Actions repository secret `MM_PROPLINE_API_KEY`. The collector uses the exact fixture and line when available. It encrypts the snapshots and test forecasts before writing ledger records. The public matchup tab shows which side has a higher share of money than tickets and links to the full DraftKings readings. The sportsbook test reports aggregate grades and has zero official model weight pending review.
+For the free DraftKings feed, create a [PropLine API key](https://prop-line.com/) and set the Actions repository secret `MM_PROPLINE_API_KEY`. The collector polls the league board on broad refreshes and near approaching cutoffs, with one shared per-sport request interval. It encrypts the snapshots and test forecasts before writing ledger records. The Results page shows counts for stale splits, different lines, missing prices, missed freezes, and other capture outcomes.
+
+The public matchup tab shows the split direction and can retrieve DraftKings’ reported percentages for the selected fixture from the [display Worker](workers/propline-display/worker.mjs). The Worker keeps a temporary private cache populated by Autopilot using signed GitHub identity tokens. `MM_PROPLINE_DISPLAY_URL` overrides the public Worker origin. Set `PROPLINE_DISPLAY_AUDIENCE` to that same HTTPS origin in [the Worker configuration](workers/propline-display/wrangler.toml). The exact shares stay out of the Pages release. The matchup links to the official board when the Worker has no reading.
+
+A higher share of money than tickets reflects a larger average wager on that side. The splits-only test and a separate splits-plus-price-movement test learn per sport and market from verified, exact-contract results. The combined test compares the two adjustments on the same future games, alongside the frozen live model and Polymarket. It reports major model–market disagreements separately. Both tests have zero official model weight pending review.
 
 An optional `MM_PROPLINE_ARCHIVE_KEY` can hold an independent, randomly generated secret to preserve archived evidence across PropLine API key rotations. Set it before the first collection if using it. Keep the archival secret consistent for the life of the captures. Without an independent archival secret, rotating the API key will make earlier PropLine snapshots unreadable.
 

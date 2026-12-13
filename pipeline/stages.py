@@ -1,6 +1,6 @@
 """Point-in-time collection, projection, freezing, and grading."""
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import timedelta
 from http.client import HTTPException
@@ -42,7 +42,7 @@ from pipeline.pregame_backup import GitPregameBackup
 from pipeline.sources.historical import fcs_supplement_team_ids
 from pipeline.sources.polymarket import Polymarket
 from pipeline.sources.propline import PropLineSplits
-from pipeline.sources.sportsbook_splits import SportsbookSplits, betting_splits, match_split_markets
+from pipeline.sources.sportsbook_splits import FRESHNESS as SPLIT_FRESHNESS, SportsbookSplits, betting_splits, match_split_markets
 
 LOG = logging.getLogger(__name__)
 PREGAME_WINDOW = timedelta(minutes=65)
@@ -60,6 +60,7 @@ NFL_ROLE_REFRESH_MAX_AGE = timedelta(minutes=10)
 SCORE_REVISIONS = {"CBB": "college-pace-v1", "WCBB": "college-pace-v1", "NBA": "nba-availability-v1"}
 FCS_COHORT = "FCS"
 REBUILD_FITS = "rebuild_fits.json"
+SPLIT_CAPTURE = "sportsbook_split_capture"
 
 
 def _source(label, operation, *args, **kwargs):
@@ -307,7 +308,7 @@ class Pipeline:
         self.propline_vault = PropLineVault.from_env()
         propline_key = os.getenv("MM_PROPLINE_API_KEY")
         self.propline = (_source("PropLine feed configuration", PropLineSplits,
-                                 propline_key, state / "cache" / "propline", clock=self.clock)
+                                 propline_key, state / "working" / "propline", vault=self.propline_vault, clock=self.clock)
                          if self.splits is None and self.propline_vault and propline_key else None)
 
     def _schedule(self, date, sports):
@@ -537,15 +538,17 @@ class Pipeline:
             if pre_cutoff:
                 forecast_sports.add(game["sport"])
 
+        split_games = self._split_games(entries, started, active_only, pregame_targets)
+        if self.propline is not None:
+            for game, _ in entries.values():
+                if self._in_split_window(game, started) and SPLIT_CAPTURE not in game:
+                    game[SPLIT_CAPTURE] = "no_eligible_forecast"
         history_sports = set(SPORTS) if warm_history else forecast_sports
         recent = [game for game in games.values() if date - timedelta(days=3) <= day(game["start"]) <= date]
         with ThreadPoolExecutor(max_workers=2) as pool:
             history_task = pool.submit(_parallel, {sport: sport for sport in history_sports},
                                        lambda sport: self._history(sport, date, recent), 4)
-            use_splits = self.splits is not None or (
-                self.propline is not None and not active_only and pregame_targets is None)
-            splits_task = (pool.submit(self._sportsbook_snapshot, tuple(game for game, _ in entries.values()))
-                           if forecast_upcoming and entries and use_splits else None)
+            splits_task = pool.submit(self._sportsbook_snapshot, split_games) if split_games else None
             event_lists, quotes = self._quotes(entries)
             histories = history_task.result()
             split_feed, split_observed = splits_task.result() if splits_task is not None else (None, None)
@@ -593,7 +596,8 @@ class Pipeline:
         rebuild_fits = read_json(rebuild_path, {}) if candidate_inputs else {}
         if candidate_inputs and (rebuild_fits.get("version") != REBUILD_VERSION
                                  or rebuild_fits.get("market_flow", {}).get("version") != FLOW_VERSION
-                                 or rebuild_fits.get("sportsbook_splits", {}).get("version") != SPLIT_VERSION):
+                                 or rebuild_fits.get("sportsbook_splits", {}).get("version") != SPLIT_VERSION
+                                 or not rebuild_fits.get("sportsbook_splits", {}).get("split_and_move")):
             rebuild_fits = self._learn_rebuild(self.journal.scan("frozen"), rebuild_path)
         updated_count = 0
         forecasts = {}
@@ -601,7 +605,7 @@ class Pipeline:
         independent_trials = []
         # Record games with the nearest cutoff first. Each candidate carries the
         # latest actual input time even when simulation finishes later.
-        for key in sorted(candidate_inputs, key=lambda key: entries[key][0]["start"]):
+        for key in sorted(candidate_inputs, key=lambda key: pregame_start(entries[key][0])):
             offered, conditions, captured, cohort = candidate_inputs[key]
             game, _ = entries[key]
             sport = game["sport"]
@@ -631,6 +635,8 @@ class Pipeline:
             ready_at = self.clock()
             if pregame_targets is not None and ready_at > cutoff:
                 continue
+            if self.propline is not None and self._in_split_window(game, captured):
+                view[SPLIT_CAPTURE] = "no_eligible_forecast"
             if ready_at <= cutoff:
                 view["flow_receipt_version"] = FLOW_VERSION
                 context = _source(f"{key} rebuild context", rebuild_context, observed, conditions, captured, nfl_roles)
@@ -642,7 +648,8 @@ class Pipeline:
                     if flow := _source(f"{key} market-flow test", self._flow_receipt, view, offered, conditions,
                                        quotes[key][1], quotes[key][3], rebuild_fits.get("market_flow", {}), captured):
                         view["flow_candidate"] = flow
-                    self._capture_split_candidate(view, game, split_feed, split_observed, captured,
+                    observed_at = self._split_observed(split_feed, sport, split_observed)
+                    self._capture_split_candidate(view, game, split_feed, observed_at, captured,
                                                   rebuild_fits.get("sportsbook_splits", {}))
             if PRIVATE_PROPLINE_SPLITS not in view:
                 if prior_board := read_private(game, self.propline_vault).get("board"):
@@ -687,7 +694,8 @@ class Pipeline:
             if key not in unconfirmed:
                 self._mark_boundaries(game, self.clock())
             if split_feed is not None and key not in unconfirmed and game["status"] == "upcoming":
-                board = betting_splits(game, split_feed, split_observed, as_of=self.clock())
+                observed_at = self._split_observed(split_feed, game["sport"], split_observed)
+                board = betting_splits(game, split_feed, observed_at, as_of=self.clock())
                 if board.get("status") == "verified":
                     if self.propline is not None:
                         save_private(game, self.propline_vault, board)
@@ -695,8 +703,20 @@ class Pipeline:
                         game["betting_splits"] = board
                     split_sports.add(game["sport"])
         if splits_task is not None:
-            for sport in {game["sport"] for game, _ in entries.values()}:
+            for sport in {game["sport"] for game in split_games if self.propline is None or
+                          (split_feed or {}).get("checks", {}).get(game["sport"], {}).get("status") != "throttled"}:
                 sources.setdefault(sport, {})["sportsbook_splits"] = "verified" if sport in split_sports else "unavailable"
+        if self.propline is not None:
+            counts = defaultdict(Counter)
+            for game in games.values():
+                if (status := game.get(SPLIT_CAPTURE)) and day(game["start"]) == date:
+                    counts[game["sport"]][status] += 1
+            for sport in SPORTS:
+                status = sources.setdefault(sport, {})
+                if states := counts.get(sport):
+                    status[SPLIT_CAPTURE] = {"date": str(date), "games": dict(states)}
+                else:
+                    status.pop(SPLIT_CAPTURE, None)
         self.journal.trim_working(started)
         self._save_slate(previous, games, date, sources)
         if not active_only and forecast_upcoming and any(schedule is not None for schedule in schedules.values()):
@@ -724,10 +744,33 @@ class Pipeline:
                     [games[key] for key in candidate_inputs], research=research)
         _source("NFL role shadow evidence", self._capture_nfl_role_evidence, entries, quotes)
 
+    @staticmethod
+    def _in_split_window(game, observed):
+        cutoff = pregame_start(game) - FREEZE_LEAD
+        return cutoff - MAX_CANDIDATE_AGE <= observed < cutoff
+
+    def _split_games(self, entries, started, active_only, pregame_targets):
+        games = tuple(game for game, _ in entries.values())
+        if self.splits is not None:
+            return games
+        # Autopilot already serializes and persists the shared poll clock.
+        # The separate safety-backup workflow reuses the encrypted board.
+        if self.propline is None or pregame_targets is not None:
+            return ()
+        if not active_only:
+            return games
+        near_sports = {game["sport"] for game in games if self._in_split_window(game, started)}
+        return tuple(game for game in games if game["sport"] in near_sports)
+
+    @staticmethod
+    def _split_observed(feed, sport, fallback):
+        checked = ((feed or {}).get("checks", {}).get(sport) or {}).get("observed_at")
+        return instant(checked) if checked else fallback
+
     def _sportsbook_snapshot(self, games):
         if self.propline is not None:
             snapshot = _source("PropLine betting splits", self.propline.fetch,
-                               tuple(sorted({game["sport"] for game in games})), games=games)
+                               tuple(sorted({game["sport"] for game in games})), games=games, report_failures=True)
             if snapshot is not None:
                 LOG.info("PropLine verified DraftKings splits for %d scheduled fixtures", len(snapshot.get("fixtures", {})))
         else:
@@ -737,20 +780,42 @@ class Pipeline:
         return snapshot, self.clock()
 
     def _capture_split_candidate(self, view, prior, feed, observed, captured, fit):
+        if self.propline is not None:
+            candidate_clock = max(captured, observed) if observed is not None else captured
+            probe = (betting_splits(view, feed, observed, as_of=candidate_clock)
+                     if self._in_split_window(view, candidate_clock) else {"status": "unavailable"})
+            prior_board = read_private(prior, self.propline_vault).get("board")
+            board = probe if probe["status"] == "verified" else None
+            status = "stale_split" if (probe["status"] == "stale" or
+                                      (feed or {}).get("checks", {}).get(view["sport"], {}).get("status") == "stale"
+                                      ) else "missing_split"
+            if board is None and prior_board:
+                earlier_observed = instant(prior_board["observed_at"])
+                candidate_clock = max(captured, earlier_observed)
+                if (self._in_split_window(view, candidate_clock)
+                        and timedelta(0) <= candidate_clock - earlier_observed <= SPLIT_FRESHNESS
+                        and timedelta(0) <= candidate_clock - instant(prior_board["as_of"]) <= SPLIT_FRESHNESS):
+                    board = match_split_markets(prior_board, view["markets"])
+                else:
+                    status = "stale_split"
+            if board:
+                # The marker declares this a single-book test in the in-memory
+                # view. Neither the board nor the test inputs enter it in plaintext.
+                trial = {**view, PRIVATE_PROPLINE_SPLITS: True, "betting_splits": board}
+                candidate = split_forecast(trial, fit, captured, available_at=candidate_clock)
+                save_private(view, self.propline_vault, board, candidate)
+                matches = {row.get("match") for row in board["markets"]}
+                status = ("candidate" if candidate else next(
+                    (label for match, label in (("exact", "no_eligible_quote"), ("different_line", "different_line"),
+                                                ("different_terms", "different_terms")) if match in matches),
+                    "no_market_match"))
+            view[SPLIT_CAPTURE] = status
+            return
         board = None
         if feed is not None and observed <= captured:
             current = betting_splits(view, feed, observed, as_of=captured)
             if current.get("status") == "verified":
                 board = current
-        if self.propline is not None:
-            if board is None and (prior_board := read_private(prior, self.propline_vault).get("board")):
-                board = match_split_markets(prior_board, view["markets"])
-            if board:
-                # The marker declares this a single-book test in the in-memory
-                # view. Neither the board nor the test inputs enter it in plaintext.
-                trial = {**view, PRIVATE_PROPLINE_SPLITS: True, "betting_splits": board}
-                save_private(view, self.propline_vault, board, split_forecast(trial, fit, captured))
-            return
         if board is None and view.get("betting_splits"):
             board = match_split_markets(view["betting_splits"], view["markets"])
         if board:
@@ -899,7 +964,13 @@ class Pipeline:
 
     def _mark_boundaries(self, game, observed):
         if instant(game["start"]) - FREEZE_LEAD <= observed and game["status"] not in {"canceled", "postponed"}:
-            self.journal.freeze(game, observed)
+            frozen = self.journal.freeze(game, observed)
+            if frozen and self.propline is not None and (SPLIT_CAPTURE in game or frozen["recorded_at"] == stamp(observed)):
+                if frozen["status"] == "MISSED":
+                    game[SPLIT_CAPTURE] = "no_freeze"
+                else:
+                    state = frozen["game"].get(SPLIT_CAPTURE, "no_split_receipt")
+                    game[SPLIT_CAPTURE] = "frozen" if state == "candidate" else state
         self.journal.close(game, observed)
 
     def grade(self):
@@ -993,7 +1064,9 @@ class Pipeline:
         payload = _latest_fits(rebuild_learning(entries, observed=observed))
         payload["market_flow"] = _latest_fits(flow_learning(entries, observed=observed, training_entries=archived_inputs()))
         private_entries = with_private_splits(entries, self.propline_vault)
-        payload["sportsbook_splits"] = _latest_fits(split_learning(private_entries, observed=observed))
+        split_report = split_learning(private_entries, observed=observed)
+        payload["sportsbook_splits"] = {**_latest_fits(split_report),
+                                         "split_and_move": _latest_fits(split_report["split_and_move"])}
         write_json(path, payload)
         return payload
 

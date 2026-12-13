@@ -6,6 +6,7 @@ from datetime import timedelta
 from pipeline.common import stamp
 
 from .ratings import _location, _team_pace, identity, number, score_pair, sport_name, stat_value, team_stats, timestamp
+from .rebuild_context import _nba_roles
 from .settings import SPORTS
 
 SIDES = ("away", "home")
@@ -412,7 +413,7 @@ def _market_evidence(markets, captured):
     return _check(status, detail, sources=("Polymarket US",), markets=lines), prop_quotes
 
 
-def _player_roles(game, props, prop_quotes, nfl_roles, captured):
+def _player_roles(game, props, prop_quotes, nfl_roles, captured, conditions):
     if game["sport"] not in {"NBA", "NFL"}:
         return _check("not_applicable", "This sport does not publish player props.")
     entries = {key: (props or {}).get(key) or {} for key in prop_quotes}
@@ -428,7 +429,14 @@ def _player_roles(game, props, prop_quotes, nfl_roles, captured):
     if missing:
         evidence["projection_reasons"] = dict(missing.most_common(5))
     if game["sport"] == "NBA":
-        return _check(status, detail, **evidence)
+        matched = _nba_roles(conditions.get("nba_roles") or {}, {identity(game.get(side)) for side in SIDES},
+                             str(game.get("id")), _time(game.get("start")), captured)
+        if not matched:
+            return _check(status, detail, **evidence)
+        teams = len(matched["starters"])
+        detail += f" Confirmed NBA starting lineups cover {teams} of 2 teams."
+        return _check(status if status != "missing" else "partial", detail, sources=(matched["source"],),
+                      observed=_time(matched["observed_at"]), confirmed_lineup_teams=teams, **evidence)
     roles = nfl_roles or {}
     role_counts, role_teams = {}, {}
     role_sources = []
@@ -482,6 +490,6 @@ def build_pregame_inputs(game, history, conditions, captured, *, markets=None, t
             "schedule": schedule, "venue": venue, "team_history": _history_check(histories, training),
             "pace": pace, "efficiency": efficiency, "availability": _availability(game, conditions, captured),
             "rest": rest, "travel": travel, **_weather_and_roof(game, start, conditions, captured),
-            "quotes": quotes, "player_roles": _player_roles(game, props, prop_quotes, nfl_roles, captured),
+            "quotes": quotes, "player_roles": _player_roles(game, props, prop_quotes, nfl_roles, captured, conditions),
         },
     }

@@ -29,8 +29,12 @@ TEAM_NAMESPACES = {
     "NFL": "espn.nfl", "CFB": "espn.ncaaf", "CBB": "espn.ncaab", "WCBB": "espn.ncaaw",
 }
 ID_CACHE_AGE = timedelta(hours=1)
-SPLITS_POLL_GAP = timedelta(minutes=10)
+SPLITS_POLL_GAP = timedelta(minutes=12)
 NBA_BOARD_TIP_OFFSET = timedelta(minutes=10)
+
+
+class StaleBoard(SourceError):
+    """The provider returned a board without a current, verified timestamp."""
 
 # NBA Stats ID suffixes mapped to the ESPN team directory for the 30 active teams.
 # PropLine's NBA crosswalk uses NBA Stats team IDs and leaves ESPN event IDs empty.
@@ -205,7 +209,7 @@ def _fixtures(sport, payload, identities, games, observed):
     fetched = _time(payload.get("fetched_at", observed))
     if (updated is None or fetched is None or not updated <= fetched <= observed
             or observed - updated > FRESHNESS):
-        raise SourceError("PropLine DraftKings board is stale or lacks a valid source clock")
+        raise StaleBoard("PropLine DraftKings board is stale or lacks a valid source clock")
     leagues = _game_lookup(sport, games) if games is not None else None
     for row in payload["games"]:
         if not isinstance(row, dict) or not isinstance(row.get("markets"), dict):
@@ -233,11 +237,12 @@ def _read_cache(path):
 class PropLineSplits:
     """Acquire exact pregame readings without persisting ticket or money shares."""
 
-    def __init__(self, api_key, cache_dir, *, clock=now, opener=None):
+    def __init__(self, api_key, cache_dir, *, vault=None, clock=now, opener=None):
         if not isinstance(api_key, str) or not re.fullmatch(r"[!-~]{1,4096}", api_key):
             raise SourceError("PropLine API key is invalid")
         self._api_key = api_key
         self._cache = Path(cache_dir)
+        self._vault = vault
         self._clock = clock
         self._opener = opener if opener is not None else build_opener(_NoRedirect())
 
@@ -259,12 +264,15 @@ class PropLineSplits:
     def _read_identity_index(self, sport, checked):
         path = self._cache / f"{sport.lower()}-ids.json"
         cached = _read_cache(path)
+        if self._vault is not None:
+            cached = self._vault.open_crosswalk(sport, cached) or {}
         saved = _time(cached.get("checked_at"))
         if (saved is not None and timedelta(0) <= checked - saved < ID_CACHE_AGE
                 and isinstance(cached.get("events"), dict)):
             return cached["events"]
         index = _identities(self._read(sport, "ids"))
-        write_json(path, {"checked_at": _iso(checked), "events": index})
+        record = {"checked_at": _iso(checked), "events": index}
+        write_json(path, self._vault.seal_crosswalk(sport, record) if self._vault is not None else record)
         return index
 
     def _sport_fixtures(self, sport, games):
@@ -272,31 +280,41 @@ class PropLineSplits:
         poll_path = self._cache / f"{sport.lower()}-poll.json"
         previous = _time(_read_cache(poll_path).get("attempted_at"))
         if previous is not None and timedelta(0) <= checked - previous < SPLITS_POLL_GAP:
-            return []
+            return None
         write_json(poll_path, {"attempted_at": _iso(checked)})
         board = self._read(sport, "splits")
         identities = self._read_identity_index(sport, checked)
-        return list(_fixtures(sport, board, identities, games, self._clock()))
+        observed = self._clock()
+        return list(_fixtures(sport, board, identities, games, observed)), observed
 
-    def fetch(self, sports=SPORTS, *, games=None):
+    def fetch(self, sports=SPORTS, *, games=None, report_failures=False):
         requested = set(sports)
         selected = [sport for sport in SPORTS if sport in requested]
         games = tuple(games) if games is not None else None
-        fixtures, errors, successful = [], [], []
+        fixtures, errors, checks = [], [], {}
         if selected:
             with ThreadPoolExecutor(max_workers=3) as pool:
                 tasks = [pool.submit(self._sport_fixtures, sport, games) for sport in selected]
                 for sport, task in zip(selected, tasks, strict=True):
                     try:
-                        fixtures.extend(task.result())
-                        successful.append(sport)
+                        result = task.result()
+                        if result is None:
+                            checks[sport] = {"status": "throttled"}
+                        else:
+                            rows, observed = result
+                            fixtures.extend(rows)
+                            checks[sport] = {"status": "polled", "observed_at": _iso(observed)}
                     except SourceError as error:
                         LOG.warning("PropLine %s unavailable. %s", sport, error)
+                        checks[sport] = {"status": "stale" if isinstance(error, StaleBoard) else "unavailable"}
                         errors.append(error)
-        if errors and len(errors) == len(selected):
+        if not report_failures and errors and len(errors) == len(selected):
             raise errors[0]
-        feed = normalize_feed({"version": 1, "source": SOURCE, "fixtures": fixtures})
-        for sport in successful:
+        feed = normalize_feed({"version": 1, "source": SOURCE, "fixtures": fixtures}, preserve_reported=True)
+        for sport, check in checks.items():
+            if check["status"] != "polled":
+                continue
             count = sum(fixture["sport"] == sport and bool(fixture["markets"]) for fixture in feed["fixtures"].values())
             LOG.info("PropLine %s matched %d pregame fixtures", sport, count)
+        feed["checks"] = checks
         return feed

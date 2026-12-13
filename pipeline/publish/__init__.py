@@ -37,6 +37,7 @@ from pipeline.models.shadow import shadow_experiments, shadow_scorecard
 from pipeline.nuggets.miner import SlateMiner
 from pipeline.nuggets.presentation import load_nuggets, saved_nuggets
 from pipeline.publish.prop_records import game_line_and_signal_records, prop_records
+from pipeline.publish.splits_endpoint import configure_splits_endpoint
 from pipeline.sources.availability import name_key
 from pipeline.sources.sportsbook_splits import match_split_markets
 from pipeline.stats import stats_path, valid_stats
@@ -495,8 +496,12 @@ def _feed_files(state):
     archives, index, learning, market_signals, flow, splits = _archive(journal, results, result_observations, actual_starts, vault)
     inputs = rebuild_input_report(slate_games, frozen_records, generated_at=slate.get("generated_at"),
                                   checked_at=broad_refresh.get("checked_at"))
+    sources = slate.get("sources", {})
+    split_capture = {sport: sources[sport]["sportsbook_split_capture"] for sport in SPORTS
+                     if sources.get(sport, {}).get("sportsbook_split_capture")}
     rebuild = {"mode": "active", "as_of": inputs["as_of"], "inputs": inputs,
-               "learning": learning, "market": market_signals, "market_flow": flow, "sportsbook_splits": splits}
+               "learning": learning, "market": market_signals, "market_flow": flow, "sportsbook_splits": splits,
+               "split_capture": split_capture}
     rebuild_overview = {"mode": rebuild["mode"], "as_of": rebuild["as_of"],
                         "market_games": market_signals["totals"]["games"],
                         "freeze": inputs["freeze_window"],
@@ -508,7 +513,7 @@ def _feed_files(state):
     yield "data/slate.json", {"schema": SCHEMA, "generated_at": slate.get("generated_at"), "games": games,
                               "checked_at": broad_refresh.get("checked_at"), "rebuild": rebuild_overview,
                               "daily_play": next((row for row in daily["plays"] if row["date"] == today), None),
-                              "sources": slate.get("sources", {}), "nugget_coverage": nugget_coverage}
+                              "sources": sources, "nugget_coverage": nugget_coverage}
     index["rebuild"] = {"schema": SCHEMA, **rebuild}
     index["daily_plays"] = daily
     index["model_versions"] = RESULT_MODEL_VERSIONS
@@ -545,7 +550,7 @@ def _site_files():
         files[bundle / path.relative_to("js")] = content
 
     index_path = Path("index.html")
-    index = files.pop(index_path)
+    index = configure_splits_endpoint(files.pop(index_path))
     index = index.replace(b'src="./js/app.mjs"', f'src="./{bundle.as_posix()}/app.mjs"'.encode(), 1)
     for path, content in files.items():
         if path.parts[0] == "assets" and path.suffix == ".css":
