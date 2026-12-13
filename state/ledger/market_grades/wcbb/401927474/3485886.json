@@ -1,0 +1,1 @@
+{"payload":{"actual":{"away":42,"home":71,"total":113},"market_id":"3485886","reason":"verified_result","recorded_at":"2026-12-13T22:05:01Z","sides":{"over":{"grade":"LOSS","payout":0},"under":{"grade":"WIN","payout":1}},"source":"verified_final_score"},"schema":1,"sha256":"8fa7820de32e9faf39e13e95f1dd9ddcd7a74ef2703f9559c00e49278294fd03"}
