@@ -664,7 +664,7 @@ class Pipeline:
         if not active_only and forecast_upcoming and any(schedule is not None for schedule in schedules.values()):
             checked = self.clock()
             write_json(self.broad_refresh_path, {"started_at": stamp(started), "checked_at": stamp(checked)})
-            lock_daily_play(self.journal, (view for _, _, view in forecasts.values()), checked)
+            lock_daily_play(self.journal, (games[key] for key in candidate_inputs), checked)
         LOG.info("Refreshed %d upcoming projections from %d scheduled games", updated_count, len(games))
         research = []
         for key, (offered, quoted_at, conditions, conditions_at) in quotes.items():
