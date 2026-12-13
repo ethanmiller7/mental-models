@@ -51,6 +51,10 @@ The official ensemble refreshes team and player inputs as verified results arriv
 
 ## Sportsbook betting splits
 
+For the free DraftKings feed, create a [PropLine API key](https://prop-line.com/) and set the Actions repository secret `MM_PROPLINE_API_KEY`. The collector uses the exact fixture and line when available. It encrypts the snapshots and test forecasts before writing ledger records. The public matchup tab shows which side has a higher share of money than tickets and links to the full DraftKings readings. The sportsbook test reports aggregate grades and has zero official model weight pending review.
+
+An optional `MM_PROPLINE_ARCHIVE_KEY` can hold an independent, randomly generated secret to preserve archived evidence across PropLine API key rotations. Set it before the first collection if using it. Keep the archival secret consistent for the life of the captures. Without an independent archival secret, rotating the API key will make earlier PropLine snapshots unreadable.
+
 An optional sportsbook feed can supply ticket and money percentages for main moneylines, spreads, and totals. Use a source with permission to publish the percentages on a public dashboard and to retain the normalized observations in the public forecast ledger. Configure the normalized HTTPS endpoint in the repository secret `MM_SPORTSBOOK_SPLITS_URL` and its optional bearer token in `MM_SPORTSBOOK_SPLITS_TOKEN`.
 
 The endpoint returns the following data. IDs and scheduled time identify an exact ESPN fixture. `book` identifies a single sportsbook, and `aggregate` identifies an aggregate provided by a licensed source.

@@ -108,7 +108,8 @@ function marketTest(flow, sport, sportsbook = false) {
       <caption>${title} · Brier / log loss</caption>
       <thead><tr><th scope="col">Market</th><th scope="col">Captured games</th><th scope="col">Training games</th><th scope="col">Graded test games</th>
       <th scope="col">Live model</th><th scope="col">Test blend</th><th scope="col">Polymarket</th></tr></thead>
-      <tbody>${groups.map((group) => `<tr><th scope="row">${safe(marketName(group.family))}<small>${status[group.status] ?? "Collecting"}</small></th>
+      <tbody>${groups.map((group) => `<tr><th scope="row">${safe(marketName(group.family))}<small>${status[group.status] ?? "Collecting"}</small>
+        ${sportsbook && group.source ? `<small>${safe(group.source)}</small>` : ""}</th>
         <td>${decimal(group.candidate_games)}</td><td>${decimal(group.training_games)}</td>
         <td>${decimal(group.prospective?.settled_games)}</td>${modelScores(group.prospective)}</tr>`).join("")}</tbody>
     </table></div>` : `<p>${sportsbook ? "Waiting for a verified sportsbook split on an exact pregame line." : "Waiting for eligible pregame signals for this sport."}</p>`}`;
@@ -131,7 +132,7 @@ export function rebuildResults(rebuild, sport) {
     ${window && freeze ? `<p>Known cutoffs from ${safe(window.from)} to ${safe(window.through)} CT. ${decimal(freeze.frozen)} of ${decimal(freeze.cutoff_elapsed)} froze on time, ${decimal(freeze.missed)} missed, ${decimal(freeze.unrecorded)} unrecorded.${freeze.rescheduled ? ` ${decimal(freeze.rescheduled)} rescheduled.` : ""}</p>` : ""}
     ${coverageTable(input)}
     <h3>Market evidence</h3>
-    <p>Displayed order size measures offers. Verified ticket and money percentages appear on the matchup’s Betting Splits tab when available.</p>
+    <p>Displayed order size measures offers. The matchup’s Betting Splits tab shows available sportsbook readings and their sources.</p>
     ${marketTable(rebuild.market?.by_sport?.[sport] ?? {})}
     ${marketTest(rebuild.market_flow, sport)}
     ${marketTest(rebuild.sportsbook_splits, sport, true)}

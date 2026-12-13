@@ -8,6 +8,7 @@ from pipeline.common import SPORTS, stamp
 from pipeline.ledger.flow_learning import _baseline, _in_window, _settled
 from pipeline.ledger.journal import FREEZE_LEAD, MAX_CANDIDATE_AGE
 from pipeline.ledger.large_gaps import _probabilities, _time
+from pipeline.ledger.propline_evidence import FIELD as PRIVATE_PROPLINE_SPLITS, SOURCE as PROPLINE_SOURCE
 from pipeline.ledger.rebuild_learning import _losses, _markets, _passes_replay, _summary
 
 
@@ -72,7 +73,10 @@ def _snapshot(game, capture):
     for row in split.get("markets") or ():
         identifier = row.get("matched_market_id")
         as_of = row.get("as_of", row.get("quoted_at", split["as_of"]))
-        if (row.get("consensus") is True and row.get("comparable") is True and identifier and _fresh(as_of, capture)
+        eligible = row.get("consensus") is True or (
+            source == PROPLINE_SOURCE and game.get(PRIVATE_PROPLINE_SPLITS) and row.get("kind") == "book"
+            and row.get("provider_id") == "draftkings")
+        if (eligible and row.get("comparable") is True and identifier and _fresh(as_of, capture)
                 and _time(as_of) <= _time(observed)):
             by_contract[str(identifier)].append({**row, "as_of": as_of})
     return source, observed, {key: rows[0] for key, rows in by_contract.items() if len(rows) == 1}

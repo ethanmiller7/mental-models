@@ -1,4 +1,4 @@
-import {DASH, dateStamp, decimal, finite, hasStarted, marketCategory, marketFamily, pct, safe, timeLabel, validDate, valueOf} from "./data.mjs";
+import {DASH, dateStamp, decimal, finite, freezeView, hasStarted, marketCategory, marketFamily, pct, safe, timeLabel, validDate, valueOf} from "./data.mjs";
 
 const FAMILIES = [
   ["moneyline", "Moneyline", ["away", "home"]],
@@ -6,6 +6,13 @@ const FAMILIES = [
   ["total", "Over/Under Total", ["over", "under"]],
 ];
 const STALE_AFTER = 15 * 60_000;
+const DRAFTKINGS_SPLITS = "https://dknetwork.draftkings.com/draftkings-sportsbook-betting-splits/";
+const INSIGHT_MATCH_LABELS = {
+  exact: "Exact Polymarket line",
+  different_line: "Different line",
+  different_terms: "Different settlement rules",
+  no_match: "No matching Polymarket line",
+};
 
 function fraction(value) {
   return finite(value) && 0 <= value && value <= 1;
@@ -34,10 +41,13 @@ function signed(value) {
 }
 
 function sideLabel(game, market, side) {
-  if (market.family === "total") return `${side === "over" ? "Over" : "Under"} ${decimal(market.line)}`;
+  if (market.family === "total") {
+    const label = side === "over" ? "Over" : "Under";
+    return finite(market.line) ? `${label} ${decimal(market.line)}` : label;
+  }
   const team = game[side];
   const label = typeof team === "string" ? team : team?.name || team?.abbr || DASH;
-  if (market.family === "moneyline") return label;
+  if (market.family === "moneyline" || !finite(market.line)) return label;
   const line = side === "home" ? market.line : -market.line;
   return `${label} ${signed(line)}`;
 }
@@ -61,6 +71,12 @@ function ageLabel(game, at, now) {
   return now - observed > STALE_AFTER ? "Stale snapshot" : "";
 }
 
+function readingInfo(source, status, age) {
+  return `<div class="split-source-info">${source ? `<p class="inline-note">${source}</p>` : ""}
+    <span class="split-match${status.startsWith("Exact") ? " split-match-exact" : ""}">${status}</span>
+    ${age ? `<span class="split-match${age === "Pregame snapshot" ? " split-match-exact" : ""}">${age}</span>` : ""}</div>`;
+}
+
 function marketTable(game, feed, market, label, keys, now) {
   const source = sourceNote(feed, market);
   const status = matchStatus(game, market);
@@ -69,9 +85,7 @@ function marketTable(game, feed, market, label, keys, now) {
   const caption = `${label} betting splits${consensus ? " consensus" : market.provider ? ` from ${market.provider}` : ""}`;
   return `<div class="split-source">
     ${consensus ? '<h4 class="split-consensus">Sportsbook Consensus</h4>' : ""}
-    <div class="split-source-info">${source ? `<p class="inline-note">${source}</p>` : ""}
-      <span class="split-match${status.startsWith("Exact") ? " split-match-exact" : ""}">${status}</span>
-      ${age ? `<span class="split-match${age === "Pregame snapshot" ? " split-match-exact" : ""}">${age}</span>` : ""}</div>
+    ${readingInfo(source, status, age)}
     <table class="split-table"><caption class="sr-only">${safe(caption)}</caption>
       <thead><tr><th scope="col">Side</th><th scope="col">Tickets</th><th scope="col">Money</th><th scope="col" title="Money share minus ticket share">Gap</th></tr></thead>
       <tbody>${keys.map((key) => {
@@ -84,7 +98,6 @@ function marketTable(game, feed, market, label, keys, now) {
 }
 
 function marketSources(game, feed, rows, label, keys, now) {
-  if (!rows.length) return '<p class="inline-note">Splits unavailable.</p>';
   const consensus = rows.filter((market) => market.consensus === true);
   const books = rows.filter((market) => market.consensus !== true);
   const render = (rows) => rows.map((market) => marketTable(game, feed, market, label, keys, now)).join("");
@@ -92,19 +105,54 @@ function marketSources(game, feed, rows, label, keys, now) {
   return render(consensus) + (books.length ? `<details class="split-books"><summary>Sportsbook breakdown</summary>${render(books)}</details>` : "");
 }
 
+function propLineInsight(game, feed, family, keys, now) {
+  if (feed?.source !== "PropLine · DraftKings" || !Array.isArray(feed.markets)) return "";
+  const records = feed.markets.filter((record) => record?.family === family);
+  if (records.length !== 1) return "";
+  const [record] = records;
+  if ((record.side !== null && !keys.includes(record.side)) || !Object.hasOwn(INSIGHT_MATCH_LABELS, record.match)) return "";
+
+  let match = record.match;
+  let line;
+  if (match === "exact") {
+    const exchangeFamily = family === "moneyline" ? "winner" : family;
+    const matches = (game.markets ?? []).filter((market) => market.main !== false && marketCategory(market) === "Game Lines"
+      && marketFamily(market) === exchangeFamily && record.market_id && String(market.id) === String(record.market_id));
+    if (matches.length === 1) line = valueOf(matches[0].line, matches[0].threshold);
+    if (matches.length !== 1 || !freezeView(game, now).eligible || (family !== "moneyline" && !finite(line))) {
+      match = "no_match";
+      line = undefined;
+    }
+  }
+
+  const at = record.as_of ?? feed.as_of;
+  const age = ageLabel(game, at, now);
+  const reading = age.endsWith("unverified") || age.endsWith("unavailable") ? "No verified pregame reading."
+    : record.side === null ? "No clear gap between money and ticket shares."
+    : `<strong>${safe(sideLabel(game, {family, line}, record.side))}</strong> drew a greater share of money than tickets.`;
+  return `<div class="split-source">
+    ${readingInfo(sourceNote(feed, record), INSIGHT_MATCH_LABELS[match], age)}
+    <p>${reading}${match === "exact" ? "" : " This reading is for display only."}</p>
+  </div>`;
+}
+
 export function bettingSplits(game, now = Date.now()) {
   const feed = game.betting_splits ?? {};
   const markets = feed.status === "verified" && Array.isArray(feed.markets) ? feed.markets : [];
   const groups = FAMILIES.map(([family, label, keys]) => [family, label, keys, markets.filter((market) => verifiedMarket(market, family, keys))]);
   const hasMarkets = groups.some(([, , , rows]) => rows.length > 0);
+  const readings = new Map(groups.map(([family, , keys]) => [family, propLineInsight(game, game.propline_split_insight, family, keys, now)]));
+  const hasReading = [...readings.values()].some(Boolean);
   return `<section class="panel split-intro" aria-labelledby="betting-splits-title">
     <div class="section-title"><h2 id="betting-splits-title">Betting Splits</h2></div>
     <p class="inline-note">${hasMarkets
     ? "Tickets are the share of bets. Money is the share of dollars wagered. The gap is money share minus ticket share, in percentage points."
+    : hasReading ? "DraftKings readings compare a side’s share of money with its share of tickets."
     : "No verified sportsbook ticket and money splits are available for this matchup."}</p>
+    <p class="inline-note"><a href="${DRAFTKINGS_SPLITS}" target="_blank" rel="noopener noreferrer">View full DraftKings splits</a></p>
   </section>
   ${groups.map(([family, label, keys, rows]) => `<section class="panel split-panel" aria-labelledby="split-${family}">
     <div class="section-title"><h3 id="split-${family}">${label}</h3></div>
-    ${marketSources(game, feed, rows, label, keys, now)}
+    ${marketSources(game, feed, rows, label, keys, now)}${readings.get(family) || (!rows.length ? '<p class="inline-note">Splits unavailable.</p>' : "")}
   </section>`).join("")}`;
 }

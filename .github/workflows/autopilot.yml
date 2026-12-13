@@ -123,6 +123,8 @@ jobs:
       - name: Update forecasts and results
         env:
           CFBD_API_KEY: ${{ secrets.CFBD_API_KEY }}
+          MM_PROPLINE_API_KEY: ${{ secrets.MM_PROPLINE_API_KEY }}
+          MM_PROPLINE_ARCHIVE_KEY: ${{ secrets.MM_PROPLINE_ARCHIVE_KEY }}
           MM_SPORTSBOOK_SPLITS_URL: ${{ secrets.MM_SPORTSBOOK_SPLITS_URL }}
           MM_SPORTSBOOK_SPLITS_TOKEN: ${{ secrets.MM_SPORTSBOOK_SPLITS_TOKEN }}
           MM_PREGAME_BACKUP: '1'
@@ -221,6 +223,9 @@ jobs:
         timeout-minutes: 2
         run: python -m pipeline.nuggets.fixtures --state "$BUNDLE/state"
       - name: Build and validate the Pages site
+        env:
+          MM_PROPLINE_API_KEY: ${{ secrets.MM_PROPLINE_API_KEY }}
+          MM_PROPLINE_ARCHIVE_KEY: ${{ secrets.MM_PROPLINE_ARCHIVE_KEY }}
         run: |
           python -m pipeline.run publish --state "$BUNDLE/state" --site dist
           python -m pipeline.run validate --state "$BUNDLE/state" --site dist
