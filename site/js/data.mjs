@@ -10,7 +10,9 @@ export const TIERS = ["MENTAL PLAY", "STRONG PLAY", "PLAY", "UNDERDOG VALUE", "C
 export const GRADES = ["WIN", "LOSS", "PUSH", "VOID", "SPLIT", "PENDING", "NO FORECAST"];
 export const CENTRAL = "America/Chicago";
 export const DASH = "—";
-export const DAILY_PLAY_TAB = "play-of-the-day";
+export const DAILY_PLAY_TAB = "mental-lock-of-the-day";
+export const DAILY_PLAY_TITLE = "Mental Lock Of The Day";
+const OLD_DAILY_PLAY_TAB = "play-of-the-day";
 
 const esc = {"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"};
 const dateKeyFormatter = new Intl.DateTimeFormat("en-CA", {timeZone: CENTRAL, year: "numeric", month: "2-digit", day: "2-digit"});
@@ -58,6 +60,12 @@ export function readRoute(hash) {
   } catch {
     return {view: "home"};
   }
+  if (segments[0] === "results") {
+    const tab = segments[1];
+    return [DAILY_PLAY_TAB, OLD_DAILY_PLAY_TAB].includes(tab)
+      ? {view: "global-results", tab: DAILY_PLAY_TAB, legacyDailyPlay: tab === OLD_DAILY_PLAY_TAB}
+      : {view: "global-results"};
+  }
   const sport = SPORTS.find((item) => item.id === segments[0]?.toUpperCase())?.id;
   if (!sport) return {view: "home"};
   if (segments[1] === "game" && segments[2]) {
@@ -65,7 +73,9 @@ export function readRoute(hash) {
     return {sport, view: "game", id: segments[2], tab};
   }
   if (segments[1] === "stats") return {sport, view: "today", legacyStats: true};
-  if (segments[1] === "results" && segments[2] === DAILY_PLAY_TAB) return {sport, view: "results", tab: DAILY_PLAY_TAB};
+  if (segments[1] === "results" && [OLD_DAILY_PLAY_TAB, DAILY_PLAY_TAB].includes(segments[2])) {
+    return {view: "global-results", tab: DAILY_PLAY_TAB, legacyDailyPlay: true};
+  }
   return {sport, view: segments[1] === "results" ? "results" : "today"};
 }
 
@@ -76,8 +86,8 @@ export function routeLink(sport, view, id = "", tab = "lines") {
   return `${path}/${encodeURIComponent(id)}/${tab}`;
 }
 
-export function dailyPlayLink(sport = "NBA") {
-  return `${routeLink(sport, "results")}/${DAILY_PLAY_TAB}`;
+export function dailyPlayLink() {
+  return `#/results/${DAILY_PLAY_TAB}`;
 }
 
 export async function loadFeed(path) {

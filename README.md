@@ -49,6 +49,47 @@ The slate shows games for the current Central Time date. Results includes the fr
 
 The official ensemble refreshes team and player inputs as verified results arrive. Frozen forecasts carry model versions for grading. The weekly calibration audit still maintains legacy market-adjusted comparison coefficients from their matching receipts. Official ensemble weights come from the point-in-time sports data fits.
 
+## Sportsbook betting splits
+
+An optional sportsbook feed can supply ticket and money percentages for main moneylines, spreads, and totals. Use a source with permission to publish the percentages on a public dashboard and to retain the normalized observations in the public forecast ledger. Configure the normalized HTTPS endpoint in the repository secret `MM_SPORTSBOOK_SPLITS_URL` and its optional bearer token in `MM_SPORTSBOOK_SPLITS_TOKEN`.
+
+The endpoint returns the following data. IDs and scheduled time identify an exact ESPN fixture. `book` identifies a single sportsbook, and `aggregate` identifies an aggregate provided by a licensed source.
+
+```json
+{
+  "version": 1,
+  "source": "Licensed provider",
+  "fixtures": [
+    {
+      "sport": "NBA",
+      "game_id": "401000000",
+      "away_id": "1",
+      "home_id": "2",
+      "start": "2026-12-14T00:00:00Z",
+      "markets": [
+        {
+          "family": "spread",
+          "line": -3.5,
+          "kind": "book",
+          "provider": "Example sportsbook",
+          "provider_id": "example-book",
+          "as_of": "2026-12-13T23:34:00Z",
+          "scope": "full_game",
+          "includes_overtime": true,
+          "settlement": "binary",
+          "sides": [
+            {"key": "home", "tickets": 0.41, "handle": 0.65},
+            {"key": "away", "tickets": 0.59, "handle": 0.35}
+          ]
+        }
+      ]
+    }
+  ]
+}
+```
+
+Use the signed home handicap for a spread, a positive line for a total, or `null` for moneyline. Total sides are `over` and `under`. Both percentages are fractions. Preserve the source timestamp. The snapshot must be observed before the forecast to enter a test. Consensus prefers the supplied aggregate, or gives each distinct book reporting the same line equal weight. The tab shows different lines with their source thresholds. Only an exact, fresh match enters the sportsbook test. It learns from verified outcomes, can shift test forecasts by up to 3 percentage points, and has zero official weight pending review. The dashboard shows unavailable splits when a feed has no verified rows.
+
 ## Archive and operation
 
 The `data-ledger` branch holds frozen forecasts, grades, closing evidence, and the normalized working state needed between scheduled runs. Each update is a fast-forward commit. The workflow rejects edits or deletions to existing ledger files. State under `state/cache/` is eligible for the Actions cache and is excluded from ledger commits and Pages uploads. The default branch contains the application source.

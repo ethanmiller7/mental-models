@@ -3,7 +3,6 @@ import {
   marketFamily, normalizedTier, outcomeGrade, pct, routeLink, safe, stat, teamLabel,
 } from "./data.mjs";
 import {bindCalibration, calibrationChart} from "./calibration.mjs";
-import {resultsModeNav} from "./daily-play.mjs";
 import {empty} from "./games.mjs";
 import {marketName, paperScorecard} from "./paper.mjs";
 import {rebuildResults} from "./rebuild.mjs";
@@ -555,7 +554,10 @@ export function resultsShell(index, sport, filters, hasProps) {
   const health = index?.health?.[sport];
   const props = filters.mode === "props" && hasProps;
   return `<div class="section-stack results-layout">
-    ${resultsModeNav(sport, props ? "props" : "lines", hasProps)}
+    ${hasProps ? `<div class="results-mode result-type-nav" role="group" aria-label="Result type">
+      <button type="button" data-results-mode="lines" aria-pressed="${!props}">Game Lines</button>
+      <button type="button" data-results-mode="props" aria-pressed="${props}">Player Props</button>
+    </div>` : ""}
     ${rebuildResults(index?.rebuild, sport)}
     <section class="panel results-section" aria-labelledby="market-ledger-title">
       <div class="section-title"><h2 id="market-ledger-title" tabindex="-1">${props ? "Player prop results" : "Game line results"}</h2></div>

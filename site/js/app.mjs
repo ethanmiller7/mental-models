@@ -1,11 +1,11 @@
 import {
-  DAILY_PLAY_TAB, SPORTS, dateKey, dateLabel, freezeView, hasStarted, loadFeed, readRoute, routeLink, rowsForPendingGames,
+  DAILY_PLAY_TAB, DAILY_PLAY_TITLE, SPORTS, dailyPlayLink, dateKey, dateLabel, freezeView, hasStarted, loadFeed, readRoute, routeLink, rowsForPendingGames,
   scheduledForToday, sportName, timeLabel, validDate,
 } from "./data.mjs";
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
 import {resultsShell, selectedResultRecords, updateResults} from "./results.mjs";
 import {homePage} from "./home.mjs";
-import {dailyPlayResults} from "./daily-play.mjs";
+import {dailyPlayResults, resultsDirectory} from "./daily-play.mjs";
 
 const SLOT = 300_000;
 const STALE_AFTER = 25 * 60_000;
@@ -14,6 +14,7 @@ const view = document.querySelector("#view");
 const sports = document.querySelector("#sports");
 const sportStrip = sports.closest(".sport-strip");
 const brand = document.querySelector("#brand");
+const globalResults = document.querySelector("#global-results-link");
 const views = document.querySelector("#views");
 const statusDot = document.querySelector("#status-dot");
 const feedStatus = document.querySelector("#feed-status");
@@ -47,6 +48,7 @@ const chosenSport = () => SPORTS.find(({id}) => id === route.sport);
 const choices = () => slate?.games?.filter((game) => game.sport === route.sport) ?? [];
 const selectedGame = () => route.view === "game" ? choices().find((game) => String(game.id) === route.id) : null;
 const manifests = (sport) => index?.archives?.[sport] ?? [];
+const onDailyResults = () => route.view === "global-results" && route.tab === DAILY_PLAY_TAB;
 
 function filteredManifests(sport, filters) {
   const {mode, category, tier, signal, scope, propScope} = filters;
@@ -86,17 +88,27 @@ function setStatus(now) {
 
 function renderNav() {
   const home = route.view === "home";
-  sportStrip.hidden = home;
+  const global = route.view === "global-results";
+  sportStrip.hidden = home || global;
   views.hidden = home;
   if (home) brand.setAttribute("aria-current", "page");
   else brand.removeAttribute("aria-current");
+  if (global) globalResults.setAttribute("aria-current", route.tab ? "location" : "page");
+  else globalResults.removeAttribute("aria-current");
   for (const link of sports.querySelectorAll("[data-sport]")) {
     if (link.dataset.sport === route.sport) link.setAttribute("aria-current", "page");
     else link.removeAttribute("aria-current");
   }
   if (home) return;
+  if (global) {
+    views.setAttribute("aria-label", "Results views");
+    views.innerHTML = `<a class="view-link" href="#/results"${!route.tab ? ' aria-current="page"' : ""}>Sports</a>
+      <a class="view-link" href="${dailyPlayLink()}"${route.tab === DAILY_PLAY_TAB ? ' aria-current="page"' : ""}>${DAILY_PLAY_TITLE}</a>`;
+    return;
+  }
+  views.setAttribute("aria-label", "Sport views");
   views.innerHTML = [["today", "Today’s Games"], ["results", "Results"]].map(([id, label]) =>
-    `<a class="view-link" href="${routeLink(route.sport, id)}"${route.view === id ? ' aria-current="page"' : ""}>${label}</a>`).join("");
+    `<a class="view-link" href="${routeLink(route.sport, id)}"${id === "results" ? ` aria-label="${sportName(route.sport)} Results"` : ""}${route.view === id ? ' aria-current="page"' : ""}>${label}</a>`).join("");
 }
 
 function setPropExpanded(button, expanded) {
@@ -162,10 +174,6 @@ function renderMatchup(game, now) {
 
 function renderResults(now) {
   const state = perSport.get(route.sport);
-  if (route.tab === DAILY_PLAY_TAB) {
-    replaceView(dailyPlayResults(index?.daily_plays, route.sport, chosenSport().props, Boolean(index), indexFailed));
-    return;
-  }
   if (!renderedResults || renderedResults.sport !== route.sport || renderedResults.index !== index
       || renderedResults.mode !== state.filters.mode) {
     const focus = view.contains(document.activeElement) ? document.activeElement : null;
@@ -218,17 +226,20 @@ function render() {
   const now = Date.now();
   setStatus(now);
   const home = route.view === "home";
+  const global = route.view === "global-results";
   const game = selectedGame();
-  const title = {home: "Mental Models", results: "Results", game: "Matchup"}[route.view] ?? "Today’s Games";
+  const title = {home: "Mental Models", "global-results": "Results", results: "Results", game: "Matchup"}[route.view] ?? "Today’s Games";
   content.dataset.view = route.view;
   heading.textContent = title;
-  dateLine.textContent = home ? dateLabel(now)
+  dateLine.textContent = home ? dateLabel(now) : global ? "All sports"
     : route.view === "today" ? `${sportName(route.sport)} · ${dateLabel(now)}` : sportName(route.sport);
-  document.title = home ? title : route.tab === DAILY_PLAY_TAB ? "Play of the Day Results | Mental Models" : `${route.sport} ${title} | Mental Models`;
-  view.setAttribute("aria-busy", String(!slate && !slateFailed && !home && route.view !== "results"));
+  document.title = home ? title : global ? `${onDailyResults() ? DAILY_PLAY_TITLE : title} | Mental Models` : `${route.sport} ${title} | Mental Models`;
+  view.setAttribute("aria-busy", String(!slate && !slateFailed && !home && !global && route.view !== "results"));
 
   if (home) {
     replaceView(homePage(slate, now, slateFailed));
+  } else if (global) {
+    replaceView(onDailyResults() ? dailyPlayResults(index?.daily_plays, Boolean(index), indexFailed) : resultsDirectory());
   } else if (route.view === "results") {
     renderResults(now);
   } else if (!slate && !slateFailed) {
@@ -318,10 +329,10 @@ async function fetchIndex() {
       indexFailed = true;
     } finally {
       indexRequest = null;
-      if (route.view === "results") render();
+      if (route.view === "results" || onDailyResults()) render();
     }
   })();
-  if (route.view === "results") render();
+  if (route.view === "results" || onDailyResults()) render();
   return indexRequest;
 }
 
@@ -357,7 +368,6 @@ async function loadChunks(sport, retries = false) {
 
 async function loadResults(sport, {refresh = false, retries = false} = {}) {
   if (!index || refresh || indexFailed) await fetchIndex();
-  if (route.view === "results" && route.sport === sport && route.tab === DAILY_PLAY_TAB) return;
   await loadChunks(sport, retries);
 }
 
@@ -372,15 +382,19 @@ document.addEventListener("error", (event) => {
 }, true);
 
 function changeRoute() {
-  const resultTabFocused = document.activeElement?.closest(".result-type-nav");
+  const viewsFocused = views.contains(document.activeElement);
   route = readRoute(location.hash);
   if (route.legacyStats) history.replaceState(null, "", routeLink(route.sport, "today"));
+  if (route.legacyDailyPlay) history.replaceState(null, "", dailyPlayLink());
   clearTimeout(searchTimer);
   renderNav();
   render();
-  if (resultTabFocused) view.querySelector('.result-type-nav :is([aria-current="page"], [aria-pressed="true"])')?.focus({preventScroll: true});
-  announcement.textContent = route.view === "home" ? "Mental Models home" : route.tab === DAILY_PLAY_TAB ? "Play of the Day results" : `${sportName(route.sport)} ${heading.textContent}`;
+  if (viewsFocused) views.querySelector('[aria-current="page"]')?.focus({preventScroll: true});
+  announcement.textContent = route.view === "home" ? "Mental Models home"
+    : onDailyResults() ? `${DAILY_PLAY_TITLE} results` : route.view === "global-results" ? "Sports results"
+    : `${sportName(route.sport)} ${heading.textContent}`;
   if (route.view === "results") void loadResults(route.sport);
+  else if (onDailyResults() && (!index || indexFailed)) void fetchIndex();
   else void fetchMatchupDetail();
 }
 
@@ -423,17 +437,10 @@ view.addEventListener("click", (event) => {
     return;
   }
   if (button.dataset.action === "retry-slate") void fetchSlate();
+  if (onDailyResults() && button.dataset.action === "retry-daily-plays") void fetchIndex();
   if (route.view !== "results") return;
   const state = perSport.get(route.sport);
   const mode = button.dataset.resultsMode;
-  if (route.tab === DAILY_PLAY_TAB) {
-    if (button.dataset.action === "retry-daily-plays") void fetchIndex();
-    if (mode === "lines" || (mode === "props" && chosenSport().props)) {
-      Object.assign(state.filters, {mode, category: "", scope: "tracked", page: 1});
-      location.hash = routeLink(route.sport, "results");
-    }
-    return;
-  }
   if ((mode === "lines" || mode === "props") && mode !== state.filters.mode) {
     if (mode === "props" && !chosenSport().props) return;
     Object.assign(state.filters, {mode, category: "", scope: "tracked", page: 1});
@@ -489,6 +496,7 @@ function poll() {
   if (Date.now() - lastFetch < SLOT) return;
   void fetchSlate();
   if (route.view === "results") void loadResults(route.sport, {refresh: true});
+  else if (onDailyResults()) void fetchIndex();
 }
 
 document.addEventListener("visibilitychange", poll);
