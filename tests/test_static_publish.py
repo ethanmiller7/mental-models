@@ -10,6 +10,27 @@ from pipeline.publish import publish, validate
 
 
 class StaticPublishTests(unittest.TestCase):
+    def test_display_relay_metadata_publishes_only_bare_https_origin(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            state, site = root / "state", root / "site"
+            with patch.dict("os.environ", {"MM_PROPLINE_DISPLAY_URL": "https://Splits.example.test:443/",
+                                          "MM_PROPLINE_DISPLAY_TOKEN": "private-display-credential"}):
+                publish(state, site)
+                validate(state, site)
+                index = (site / "index.html").read_text(encoding="utf-8")
+                self.assertIn('<meta name="mental-models-splits-endpoint" content="https://splits.example.test">', index)
+                self.assertNotIn("private-display-credential", index)
+
+            for invalid in ("http://splits.example.test", "https://key@split.example.test", "https://example.test?token=key",
+                            "https://splits.example.test/v1/ingest", "https://splits.example.test:8443"):
+                with self.subTest(invalid=invalid), patch.dict("os.environ", {"MM_PROPLINE_DISPLAY_URL": invalid}):
+                    publish(state, site)
+                    validate(state, site)
+                    index = (site / "index.html").read_text(encoding="utf-8")
+                    self.assertIn('<meta name="mental-models-splits-endpoint" content="">', index)
+                    self.assertNotIn(invalid, index)
+
     def test_rebuild_publishes_missed_freezes_without_counting_them_as_forecasts(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary)

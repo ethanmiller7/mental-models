@@ -3,6 +3,7 @@ import {
   scheduledForToday, sportName, timeLabel, validDate,
 } from "./data.mjs";
 import {bindChart, empty, gameCard, gameHub} from "./games.mjs";
+import {splitMatchupFeed, splitMatchupUrl} from "./betting-splits.mjs";
 import {resultsShell, selectedResultRecords, updateResults} from "./results.mjs";
 import {homePage} from "./home.mjs";
 import {dailyPlayResults, resultsDirectory} from "./daily-play.mjs";
@@ -22,6 +23,7 @@ const rebuildIndicator = document.querySelector("#rebuild-indicator");
 const heading = document.querySelector("#page-title");
 const dateLine = document.querySelector("#date-line");
 const announcement = document.querySelector("#announcement");
+const splitsEndpoint = document.querySelector('meta[name="mental-models-splits-endpoint"]')?.content;
 const defaultFilters = () => ({mode: "lines", category: "", scope: "tracked", propScope: "main", search: "", grade: "", tier: "", signal: "", page: 1});
 
 let route = readRoute(location.hash);
@@ -37,6 +39,7 @@ let renderedResults = null;
 let matchupDetail = null;
 let matchupRequest = null;
 let matchupVisualState = null;
+let matchupSplits = null;
 let clockTimer;
 let searchTimer;
 
@@ -136,9 +139,14 @@ function replaceView(html) {
 }
 
 function renderMatchup(game, now) {
-  const hub = gameHub(game, route, now, chosenSport().props);
+  const url = route.tab === "betting-splits" ? splitMatchupUrl(splitsEndpoint, game) : null;
+  const reveal = matchupSplits?.url === url?.href ? matchupSplits : null;
+  const hub = gameHub(game, route, now, chosenSport().props, {
+    ...reveal, canLoad: Boolean(url) && game.status === "upcoming" && !hasStarted(game, now),
+  });
   if (hub.tab !== "visuals") {
-    replaceView(hub.html);
+    const splitFocus = hub.tab === "betting-splits" && document.activeElement?.dataset?.action === "reveal-draftkings";
+    if (replaceView(hub.html) && splitFocus) view.querySelector('[data-action="reveal-draftkings"]')?.focus({preventScroll: true});
     return;
   }
   const key = `${game.sport}/${game.id}`;
@@ -298,6 +306,38 @@ async function fetchMatchupDetail() {
   }
 }
 
+async function revealDraftKings() {
+  const game = selectedGame();
+  const url = game && splitMatchupUrl(splitsEndpoint, game);
+  if (route.tab !== "betting-splits" || !url || game.status !== "upcoming" || hasStarted(game, Date.now())
+      || (matchupSplits?.url === url.href && matchupSplits.status === "loading")) return;
+  matchupSplits?.controller.abort();
+  const controller = new AbortController();
+  const request = {url: url.href, status: "loading", controller};
+  matchupSplits = request;
+  render();
+  const timeout = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const response = await fetch(url, {
+      cache: "no-store", credentials: "omit", redirect: "error", signal: controller.signal,
+      headers: {Accept: "application/json"},
+    });
+    if (response.status === 404 || response.status === 410) {
+      request.status = "unavailable";
+      return;
+    }
+    if (!response.ok) throw new Error("DraftKings splits unavailable");
+    const data = await response.json();
+    request.feed = splitMatchupFeed(data, game, Date.now());
+    request.status = request.feed ? "ready" : "unavailable";
+  } catch {
+    request.status = "error";
+  } finally {
+    clearTimeout(timeout);
+    if (matchupSplits === request) render();
+  }
+}
+
 async function fetchSlate() {
   if (fetching) return;
   fetching = true;
@@ -384,6 +424,8 @@ document.addEventListener("error", (event) => {
 function changeRoute() {
   const viewsFocused = views.contains(document.activeElement);
   route = readRoute(location.hash);
+  matchupSplits?.controller.abort();
+  matchupSplits = null;
   if (route.legacyStats) history.replaceState(null, "", routeLink(route.sport, "today"));
   if (route.legacyDailyPlay) history.replaceState(null, "", dailyPlayLink());
   clearTimeout(searchTimer);
@@ -434,6 +476,10 @@ view.addEventListener("click", (event) => {
     const current = view.querySelector('.prop-row-toggle[aria-expanded="true"]');
     if (current) setPropExpanded(current, false);
     if (current !== button) setPropExpanded(button, true);
+    return;
+  }
+  if (button.dataset.action === "reveal-draftkings") {
+    void revealDraftKings();
     return;
   }
   if (button.dataset.action === "retry-slate") void fetchSlate();

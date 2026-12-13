@@ -27,8 +27,8 @@ export function rebuildHome(summary) {
   </section>`;
 }
 
-function modelScores(test) {
-  return ["live", "candidate", "polymarket"].map((name) => {
+function modelScores(test, names = ["live", "candidate", "polymarket"]) {
+  return names.map((name) => {
     const scores = test?.metrics?.[name];
     if (!Number.isFinite(scores?.brier)) return `<td>${DASH}</td>`;
     return `<td>${stat(scores.brier)} <small>/ ${stat(scores.log_loss)}</small></td>`;
@@ -94,25 +94,51 @@ function marketTable(markets) {
   </table></div>`;
 }
 
-function marketTest(flow, sport, sportsbook = false) {
+const testLabels = {
+  flow: ["Market-flow forecast test", "verified price moves and displayed order sizes"],
+  splits: ["Sportsbook splits forecast test", "the difference between money share and ticket share on the exact line"],
+  joint: ["Betting splits and price movement test", "verified splits and pregame price changes on the same contract"],
+};
+
+function splitCapture(coverage) {
+  const reasons = {candidate: "Pregame test saved", frozen: "Test frozen on time", stale_split: "Stale split",
+    missing_split: "Missing split", different_line: "Different line", different_terms: "Different settlement rules",
+    no_market_match: "Missing matching market", no_eligible_quote: "Missing eligible quote",
+    no_eligible_forecast: "Missing eligible forecast", no_freeze: "Missed freeze", no_split_receipt: "Freeze without a splits test"};
+  const counts = Object.entries(reasons).filter(([key]) => coverage?.games?.[key] > 0);
+  if (!counts.length) return "";
+  return `<div class="scroll-table"><table><caption>Splits capture on ${safe(coverage.date)} CT</caption>
+    <tbody>${counts.map(([key, label]) => `<tr><th scope="row">${label}</th><td>${decimal(coverage.games[key])} games</td></tr>`).join("")}</tbody>
+  </table></div>`;
+}
+
+function marketTest(flow, sport, kind = "flow") {
   if (!flow) return "";
   const groups = flow.sports?.[sport]?.groups ?? [];
   const status = {collecting: "Collecting", testing: "Testing", eligible_for_review: "Ready for review",
     insufficient_evidence: "Insufficient evidence"};
-  const title = sportsbook ? "Sportsbook splits forecast test" : "Market-flow forecast test";
-  const inputs = sportsbook ? "the difference between money share and ticket share on the exact line"
-    : "verified price moves and displayed order sizes";
+  const [title, inputs] = testLabels[kind];
+  const joint = kind === "joint";
+  const scoreColumns = joint ? ["live", "candidate", "split_only", "polymarket"] : undefined;
+  const largeGaps = joint ? groups.filter(group => group.prospective?.large_gaps?.settled_games > 0) : [];
+  const groupName = group => `${safe(marketName(group.family))}${group.source ? `<small>${safe(group.source)}</small>` : ""}`;
   return `<h3>${title}</h3>
     <p>Test forecasts learn from ${inputs}. Fitting starts at ${decimal(flow.minimum_training_games)} settled games per market and model version. The adjustment is capped at ${decimal(flow.adjustment_cap_pp)} percentage points and needs ${decimal(flow.minimum_test_games)} later games for review. Its live weight is zero.</p>
     ${groups.length ? `<div class="scroll-table"><table>
       <caption>${title} · Brier / log loss</caption>
       <thead><tr><th scope="col">Market</th><th scope="col">Captured games</th><th scope="col">Training games</th><th scope="col">Graded test games</th>
-      <th scope="col">Live model</th><th scope="col">Test blend</th><th scope="col">Polymarket</th></tr></thead>
-      <tbody>${groups.map((group) => `<tr><th scope="row">${safe(marketName(group.family))}<small>${status[group.status] ?? "Collecting"}</small>
-        ${sportsbook && group.source ? `<small>${safe(group.source)}</small>` : ""}</th>
+      <th scope="col">Live model</th><th scope="col">Test blend</th>${joint ? '<th scope="col">Splits only</th>' : ""}
+      <th scope="col">Polymarket</th></tr></thead>
+      <tbody>${groups.map((group) => `<tr><th scope="row">${groupName(group)}<small>${status[group.status] ?? "Collecting"}</small></th>
         <td>${decimal(group.candidate_games)}</td><td>${decimal(group.training_games)}</td>
-        <td>${decimal(group.prospective?.settled_games)}</td>${modelScores(group.prospective)}</tr>`).join("")}</tbody>
-    </table></div>` : `<p>${sportsbook ? "Waiting for a verified sportsbook split on an exact pregame line." : "Waiting for eligible pregame signals for this sport."}</p>`}`;
+        <td>${decimal(group.prospective?.settled_games)}</td>${modelScores(group.prospective, scoreColumns)}</tr>`).join("")}</tbody>
+    </table></div>` : `<p>${kind === "splits" ? "Waiting for a verified sportsbook split on an exact pregame line." : "Waiting for eligible pregame signals for this sport."}</p>`}
+    ${largeGaps.length ? `<div class="scroll-table"><table>
+      <caption>Games where the live model and Polymarket differed by at least 10 percentage points · Brier / log loss</caption>
+      <thead><tr><th scope="col">Market</th><th scope="col">Graded games</th><th scope="col">Live model</th>
+      <th scope="col">Test blend</th><th scope="col">Splits only</th><th scope="col">Polymarket</th></tr></thead>
+      <tbody>${largeGaps.map(group => `<tr><th scope="row">${groupName(group)}</th><td>${decimal(group.prospective.large_gaps.settled_games)}</td>
+        ${modelScores(group.prospective.large_gaps, scoreColumns)}</tr>`).join("")}</tbody></table></div>` : ""}`;
 }
 
 export function rebuildResults(rebuild, sport) {
@@ -135,6 +161,8 @@ export function rebuildResults(rebuild, sport) {
     <p>Displayed order size measures offers. The matchup’s Betting Splits tab shows available sportsbook readings and their sources.</p>
     ${marketTable(rebuild.market?.by_sport?.[sport] ?? {})}
     ${marketTest(rebuild.market_flow, sport)}
-    ${marketTest(rebuild.sportsbook_splits, sport, true)}
+    ${marketTest(rebuild.sportsbook_splits, sport, "splits")}
+    ${splitCapture(rebuild.split_capture?.[sport])}
+    ${marketTest(rebuild.sportsbook_splits?.split_and_move, sport, "joint")}
   </details>`;
 }

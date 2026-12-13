@@ -9,7 +9,7 @@ from pipeline.ledger.propline_vault import PropLineVault
 from pipeline.ledger.split_learning import split_learning
 from pipeline.publish import _game
 from pipeline.sources.sportsbook_splits import normalize_feed
-from pipeline.stages import Pipeline
+from pipeline.stages import Pipeline, SPLIT_CAPTURE
 
 
 class PropLinePublicationTests(unittest.TestCase):
@@ -37,14 +37,20 @@ class PropLinePublicationTests(unittest.TestCase):
             pipeline = Pipeline(state)
             pipeline.propline = object()
             pipeline.propline_vault = PropLineVault("test-key-for-a-private-splits-snapshot")
-            pipeline._capture_split_candidate(game, game, feed, instant("2026-12-13T18:39:20Z"), captured, {})
+            after_cutoff = {**game}
+            pipeline._capture_split_candidate(after_cutoff, game, feed, instant("2026-12-13T18:45:01Z"), captured, {})
+            self.assertNotIn(FIELD, after_cutoff)
+            clock = instant("2026-12-13T18:40:04Z")
+            pipeline._capture_split_candidate(game, game, feed, clock, captured, {})
+            self.assertEqual(game[SPLIT_CAPTURE], "candidate")
             self.assertEqual(set(game[FIELD]), {"version", "data"})
             self.assertNotIn("betting_splits", game)
             self.assertNotIn("split_candidate", game)
-            journal.save_candidate(game, game, captured, ready_at=captured)
-            journal.freeze(game, instant("2026-12-13T18:45:00Z"))
+            journal.save_candidate(game, game, captured, ready_at=clock)
+            pipeline._mark_boundaries(game, instant("2026-12-13T18:45:00Z"))
             frozen = journal.at("frozen", game)
             self.assertEqual(frozen["status"], "FROZEN")
+            self.assertEqual(game[SPLIT_CAPTURE], "frozen")
             self.assertNotIn(b"0.41723", json_bytes(frozen))
             restored = with_private_splits([(frozen, {}, None)], pipeline.propline_vault)
             result = split_learning(restored)["sports"]["NFL"]
@@ -58,3 +64,16 @@ class PropLinePublicationTests(unittest.TestCase):
                                         "as_of": "2026-12-13T18:38:00Z"}])
             for private in (b"propline_private", b"split_candidate", b"0.41723", b"0.68723"):
                 self.assertNotIn(private, json_bytes(pub))
+
+    def test_active_runs_only_poll_sports_with_an_approaching_freeze(self):
+        with TemporaryDirectory() as temporary:
+            pipeline = Pipeline(Path(temporary))
+            pipeline.propline = object()
+            clock = instant("2026-12-13T18:20:00Z")
+            near = {"sport": "NBA", "id": "11", "start": "2026-12-13T18:45:00Z"}
+            same_sport = {"sport": "NBA", "id": "12", "start": "2026-12-13T19:00:00Z"}
+            far = {"sport": "CBB", "id": "99", "start": "2026-12-13T19:00:00Z"}
+            entries = {game["id"]: (game, True) for game in (near, same_sport, far)}
+            self.assertEqual(pipeline._split_games(entries, clock, True, None), (near, same_sport))
+            self.assertEqual(pipeline._split_games(entries, clock, False, None), (near, same_sport, far))
+            self.assertEqual(pipeline._split_games(entries, clock, True, {"11": near["start"]}), ())

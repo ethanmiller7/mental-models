@@ -587,7 +587,7 @@ export function bindChart(root, game, markets) {
   });
 }
 
-export function gameHub(game, route, now, hasProps) {
+export function gameHub(game, route, now, hasProps, reveal) {
   const visible = freezeView(game, now);
   const markets = visible.eligible ? (game.markets ?? []).filter((market) => market.main !== false) : [];
   const tabs = gameTabs(hasProps, Boolean(game.pregame_inputs));
@@ -596,7 +596,7 @@ export function gameHub(game, route, now, hasProps) {
     lines: () => linesTab(game, markets.filter((market) => marketCategory(market) === "Game Lines"),
         visible.eligible ? game.projection : null),
     props: () => propsTab(markets.filter((market) => marketCategory(market) === "Player Props"), route.sport),
-    "betting-splits": () => bettingSplits(game, now),
+    "betting-splits": () => bettingSplits(game, now, reveal),
     visuals: () => visualsTab(visible.eligible ? game : {...game, visuals: {}}, markets),
     nuggets: () => nuggetsTab(game),
     injuries: () => injuriesTab(game, visible.eligible),

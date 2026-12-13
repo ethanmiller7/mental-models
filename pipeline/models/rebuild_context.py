@@ -7,6 +7,7 @@ from pipeline.common import SPORTS, day, stamp
 from pipeline.sources.availability import ESPN_NFL, NFL_URL, REPORT_LINK, STATUS
 from pipeline.sources.cfb_availability import CFP_REPORTS
 from pipeline.sources.college_availability import CONFERENCE_REPORTS
+from pipeline.sources.nba_lineups import NBA_LINEUP_LINK
 from pipeline.sources.nfl_starters import CLUBS
 from pipeline.sources.sports import ESPN, SPORT_PATHS
 from pipeline.sources.torvik import BASE as TORVIK
@@ -107,7 +108,7 @@ def _availability_source(sport, game_id, value):
     if not _public_host(value):
         return False
     if sport == "NBA":
-        return REPORT_LINK.fullmatch(value) is not None
+        return REPORT_LINK.fullmatch(value) is not None or NBA_LINEUP_LINK.fullmatch(value) is not None
     if sport == "NFL":
         return value in {NFL_URL, f"{ESPN_NFL}?event={game_id}"} or value.startswith("https://www.nfl.com/news/")
     if sport == "CFB" and value == CFP_REPORTS:
@@ -205,6 +206,23 @@ def _nfl_roles(roles, teams, game_id, start, captured):
     return evidence
 
 
+def _nba_roles(roles, teams, game_id, start, captured):
+    dated = _dated_fact(roles, captured, "observed_at") if NBA_LINEUP_LINK.fullmatch(roles.get("source") or "") else None
+    if (not dated or _id(roles.get("game_id")) != game_id or _time(roles.get("scheduled_start")) != start
+            or captured - dated[1] > timedelta(minutes=90)):
+        return {}
+    confirmed = {}
+    for team, rows in (roles.get("teams") or {}).items():
+        if team not in teams or not isinstance(rows, list):
+            continue
+        players = [row for row in rows if isinstance(row, dict) and row.get("role") == "starter"
+                   and _text(row.get("name")) and _id(row.get("nba_player_id"))
+                   and (reported := _time(row.get("reported_at"))) and reported <= dated[1]]
+        if len(players) == len({row["nba_player_id"] for row in players}) == 5:
+            confirmed[team] = [{field: row[field] for field in ("name", "nba_player_id", "reported_at")} for row in players]
+    return {**dated[0], "starters": confirmed} if confirmed else {}
+
+
 def rebuild_context(game, conditions, captured, nfl_roles=None):
     """Record source-stamped evidence for the exact fixture before play begins."""
     captured, start = _time(captured), _time(game.get("start"))
@@ -229,4 +247,6 @@ def rebuild_context(game, conditions, captured, nfl_roles=None):
         evidence.update(_football_weather(game, conditions, start, captured))
     if sport == "NFL" and (roles := _nfl_roles(nfl_roles or {}, set(teams.values()), game_id, start, captured)):
         evidence["nfl_roles"] = roles
+    if sport == "NBA" and (roles := _nba_roles(conditions.get("nba_roles") or {}, set(teams.values()), game_id, start, captured)):
+        evidence["nba_roles"] = roles
     return evidence

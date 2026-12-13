@@ -13,10 +13,15 @@ from pipeline.common import SourceError, instant, now, stamp
 from .cfb_availability import cfp_availability
 from .college_availability import CONFERENCE_REPORTS, documented_player_name, load_conference_report, match_conference_report
 from .gamebooks import pdf_text
+from .nba_lineups import NBA_LINEUPS, NBA_SCOREBOARD, confirmed_nba_roles
 
 EASTERN = ZoneInfo("America/New_York")
 NFL_URL = "https://www.nfl.com/injuries/"
 ESPN_NFL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl/summary"
+ESPN_ROSTERS = {
+    "CFB": "football/college-football", "CBB": "basketball/mens-college-basketball",
+    "WCBB": "basketball/womens-college-basketball", "NFL": "football/nfl", "NBA": "basketball/nba",
+}
 HALF_GAME_ABSENCES = {"out (1st half)", "out (first half)", "out - (1st half)"}
 CONFERENCE_CACHE_SECONDS = 90
 NBA_ALIASES = {"WSH": "WAS", "UTAH": "UTA", "NO": "NOP", "SA": "SAS", "NY": "NYK",
@@ -67,6 +72,28 @@ def _entry(name, status, team, source, reported_at, *, player_id=None, position=
 
 def _coverage(state, message, source=None, **evidence):
     return {"state": state, "message": message, "source": source, **evidence}
+
+
+def _roster_names(data, team_id, season):
+    team = data.get("team") if isinstance(data, dict) else None
+    actual = data.get("season") if team else None
+    if (not isinstance(team, dict) or str(team.get("id")) != team_id
+            or not isinstance(actual, dict) or actual.get("year") != season or not isinstance(data.get("athletes"), list)):
+        return {}
+    names = {}
+    for group in data["athletes"]:
+        if not isinstance(group, dict):
+            continue
+        items = group.get("items") if "items" in group else [group]
+        if not isinstance(items, list):
+            continue
+        for player in items:
+            if not isinstance(player, dict) or not re.fullmatch(r"[0-9]{1,20}", str(player.get("id"))):
+                continue
+            for label in ("displayName", "fullName"):
+                if key := name_key(player.get(label)):
+                    names.setdefault(key, set()).add(str(player["id"]))
+    return {key: next(iter(ids)) for key, ids in names.items() if len(ids) == 1}
 
 
 def _nba_pdf_links(html, cutoff):
@@ -175,6 +202,7 @@ class Availability:
         self.client = client
         self._conference_locks = {feed: Lock() for sources in CONFERENCE_REPORTS.values() for feed in sources.values()}
         self._conference_cache = {}
+        self._nba_roles_lock = Lock()
 
     @lru_cache(maxsize=4)
     def _text(self, url):
@@ -183,6 +211,62 @@ class Availability:
     @lru_cache(maxsize=5)
     def _pdf(self, url):
         return pdf_text(self.client.get_bytes(url))
+
+    @lru_cache(maxsize=256)
+    def _roster(self, sport, team_id, season):
+        if self.client is None or not re.fullmatch(r"[0-9]{1,12}", team_id) or type(season) is not int:
+            return {}
+        url = f"https://site.api.espn.com/apis/site/v2/sports/{ESPN_ROSTERS[sport]}/teams/{team_id}/roster"
+        try:
+            data = self.client.get_json(url, {"season": season}, timeout=4, retry=False)
+        except (SourceError, OSError, ValueError):
+            return {}
+        return _roster_names(data, team_id, season)
+
+    def _link_roster(self, game, rows):
+        sport, season = game.get("sport"), game.get("season")
+        if sport not in ESPN_ROSTERS or type(season) is not int:
+            return rows
+        unlinked = {str(row["team_id"]) for row in rows if not row.get("id")}
+        rosters = {team_id: self._roster(sport, team_id, season) for team_id in unlinked}
+        return [{**row, "id": player_id} if not row.get("id") and
+                (player_id := rosters[str(row["team_id"])].get(name_key(row["name"]))) else row for row in rows]
+
+    @lru_cache(maxsize=4)
+    def _nba_role_files(self, date, refresh_slot):
+        opts = {"timeout": 4, "retry": False, "headers": {"Referer": "https://www.nba.com/", "Origin": "https://www.nba.com"}}
+        try:
+            return self.client.get_json(NBA_SCOREBOARD, **opts), self.client.get_json(NBA_LINEUPS.format(date=date), **opts)
+        except (SourceError, OSError, ValueError, AttributeError):
+            return None, None
+
+    def _nba_roles(self, game, cutoff):
+        start = instant(game["start"])
+        if game.get("status") != "upcoming" or not timedelta() < start - cutoff <= timedelta(minutes=90):
+            return {}
+        try:
+            with self._nba_roles_lock:
+                scoreboard, payload = self._nba_role_files(start.astimezone(EASTERN).strftime("%Y%m%d"),
+                                                           int(cutoff.timestamp()) // 120)
+            return confirmed_nba_roles(game, scoreboard, payload, now())
+        except (SourceError, OSError, ValueError, TypeError, AttributeError, KeyError):
+            return {}
+
+    def _merge_nba_roles(self, game, rows, roles):
+        teams = {str(game[side]["id"]): game[side] for side in ("away", "home")}
+        by_name = {(str(row["team_id"]), name_key(row["name"])): row for row in rows}
+        for team_id, players in roles["teams"].items():
+            for player in players:
+                key = team_id, name_key(player["name"])
+                previous = by_name.get(key, {})
+                status = previous.get("status", "").casefold()
+                if (previous.get("reported_at", "") > player["reported_at"]
+                        or player["role"] != "inactive" and status not in {"probable", "questionable", "doubtful", "game time decision"}):
+                    continue
+                by_name[key] = {**_entry(player["name"], "Inactive" if player["role"] == "inactive" else "Active",
+                                          teams[team_id], roles["source"], player["reported_at"],
+                                          player_id=previous.get("id")), "observed_at": roles["observed_at"]}
+        return list(by_name.values())
 
     def _nba(self, game, cutoff):
         season = int(game.get("season") or instant(game["start"]).astimezone(EASTERN).year)
@@ -274,8 +358,15 @@ class Availability:
                 rows, coverage = self._college(game, cutoff)
         except (SourceError, OSError, ValueError):
             rows, coverage = [], _coverage("unavailable", "The official availability feed is temporarily unavailable.")
+        roles = self._nba_roles(game, cutoff) if game["sport"] == "NBA" else {}
+        if roles:
+            rows = self._merge_nba_roles(game, rows, roles)
+            if coverage["state"] not in {"official", "partial"}:
+                coverage = _coverage("partial", "Confirmed NBA game-day lineup lists disclosed player roles.", roles["source"],
+                                     observed_at=roles["observed_at"], covered_team_ids=sorted(roles["teams"]))
+        rows = self._link_roster(game, rows)
         rows.sort(key=lambda row: (row["team_id"], row["play_probability"], row["name"]))
-        return {"injuries": rows, "injury_coverage": coverage}
+        return {"injuries": rows, "injury_coverage": coverage, **({"nba_roles": roles} if roles else {})}
 
     def _conference(self, feed):
         with self._conference_locks[feed]:
