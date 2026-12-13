@@ -30,6 +30,7 @@ TEAM_NAMESPACES = {
 }
 ID_CACHE_AGE = timedelta(hours=1)
 SPLITS_POLL_GAP = timedelta(minutes=10)
+NBA_BOARD_TIP_OFFSET = timedelta(minutes=10)
 
 # NBA Stats ID suffixes mapped to the ESPN team directory for the 30 active teams.
 # PropLine's NBA crosswalk uses NBA Stats team IDs and leaves ESPN event IDs empty.
@@ -112,9 +113,13 @@ def _game_lookup(sport, games):
 
 
 def _resolve_fixture(sport, row, identity, leagues):
-    start = _time(row.get("commence_time"))
-    if (start is None or start != _time(identity.get("commence_time"))
-            or _digits(row.get("dk_event_id")) != identity["dk_event_id"]):
+    start = _time(identity.get("commence_time"))
+    board_start = _time(row.get("commence_time"))
+    if start is None or board_start is None or _digits(row.get("dk_event_id")) != identity["dk_event_id"]:
+        return None
+    # DraftKings' NBA splits clock can be 10 minutes after the official
+    # schedule. Only permit that observed offset against an exact ESPN fixture.
+    if board_start != start and (sport != "NBA" or leagues is None or board_start - start != NBA_BOARD_TIP_OFFSET):
         return None
     names = tuple(_name(row.get(f"{side}_team")) for side in ("home", "away"))
     if not all(names) or names != tuple(_name(identity.get(f"{side}_team")) for side in ("home", "away")):
@@ -129,7 +134,7 @@ def _resolve_fixture(sport, row, identity, leagues):
     by_espn_id, by_teams = leagues
     if espn_id:
         candidates = by_espn_id.get(espn_id, ())
-    elif sport == "NBA" and all(teams):
+    elif all(teams):
         candidates = by_teams.get((start, *teams), ())
     else:
         return None
