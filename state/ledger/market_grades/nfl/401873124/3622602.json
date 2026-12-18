@@ -1,0 +1,1 @@
+{"payload":{"actual":null,"market_id":"3622602","reason":"fractional_exchange_payout","recorded_at":"2026-12-18T12:45:25Z","sides":{"no":{"grade":"SPLIT","payout":0.97},"yes":{"grade":"SPLIT","payout":0.03}},"source":"polymarket_us"},"schema":1,"sha256":"daabeb9b385fdf11c220daa370e9d1457a3ea4feee436d25682521f7cab50677"}
