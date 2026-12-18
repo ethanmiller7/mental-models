@@ -1,0 +1,1 @@
+{"payload":{"actual":"Postponed","market_id":"3544102","reason":"fractional_exchange_payout","recorded_at":"2026-12-18T05:53:05Z","sides":{"over":{"grade":"SPLIT","payout":0.47},"under":{"grade":"SPLIT","payout":0.53}},"source":"polymarket_us"},"schema":1,"sha256":"c02105c8cd79f0b2abbb239ed02c7055fb592eacba9bcde98a96354cba4f2090"}
