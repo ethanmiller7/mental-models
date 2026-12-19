@@ -1,0 +1,1 @@
+{"payload":{"actual":{"away":123,"home":112},"market_id":"3611234","reason":"verified_result","recorded_at":"2026-12-19T04:29:10Z","sides":{"away":{"grade":"WIN","payout":1},"home":{"grade":"LOSS","payout":0}},"source":"verified_final_score"},"schema":1,"sha256":"984d2d3d0dde3019c32b7b155079819a8037a1a8657c9b499345477360840192"}
