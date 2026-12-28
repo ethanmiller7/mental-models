@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css" />
+  <link rel="stylesheet" href="/styles.css?v=3.2.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -91,6 +91,15 @@
           <button class="tg-chip tg-reas" data-tier-filter="REASONABLE EDGE">REASONABLE <span>3.5%+</span></button>
           <button class="tg-chip tg-small" data-tier-filter="SMALL EDGE">SMALL <span>1.5%+</span></button>
           <button class="tg-chip tg-pass" data-tier-filter="ALL">ALL</button>
+        </div>
+        <div class="mobile-tools">
+          <select id="feeTierSelectMobile" class="fee-select mono" aria-label="Polymarket US Fee Tier Mobile">
+            <option value="0.11" selected>Fee 0.11</option>
+            <option value="0.10">Fee 0.10</option>
+            <option value="0.09">Fee 0.09</option>
+            <option value="0.0695">API 0.0695</option>
+          </select>
+          <button class="sync-btn" id="refreshBtnMobile">Sync</button>
         </div>
       </header>
 
@@ -388,6 +397,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js"></script>
+  <script type="module" src="/app.js?v=3.2.0"></script>
 </body>
 </html>

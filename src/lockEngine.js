@@ -1,13 +1,9 @@
 /**
- * src/lockEngine.js - Universal 6-Sport Adaptive Lock-In Engine (v3.1)
- * Applies to ALL models (NBA, NFL, NHL, CFB, MCBB, TENNIS).
- *
- * Instead of an arbitrary single timer or locking hours too early:
- *  1) Respects each league's real official lineup/inactive/warmup deadline.
- *  2) Enforces market liquidity quality (max bid-ask spread check).
- *  3) Requires 2 consecutive scan confirmations (anti-glitch persistence) unless in Last-Call.
- *  4) Supports Confirmed-OUT Shock Fast-Track for massive (>= +6.0%) mispricings.
- *  5) Drives Adaptive Cron Cadence: 5-minute hot-window polling near tip-off, 15-minute idle polling.
+ * src/lockEngine.js - Universal 6-Sport Adaptive Lock-In Engine (v3.2 Audited)
+ * Fixes all 3 audit loopholes:
+ *  1) Requires verified live BBO bid-ask spread (pmSpread != null) before locking — never locks ghost/fallback quotes.
+ *  2) Enforces >= 4-minute minimum gap between persistence scans so clicking "Sync Now" twice cannot spoof 2/2.
+ *  3) Only treats confirmed OUT shocks as hot-cron triggers when the game is still pre-tip (status === "pre").
  */
 
 import { DEFAULT_THETA, calcNetEdge, classifyEdgeTier, r4 } from "./math.js";
@@ -16,14 +12,15 @@ export const LOCK_POLICIES = {
   NBA: {
     sport: "NBA",
     mode: "LINEUP_GATED",
-    officialDeadlineMin: 30, // NBA requires starting lineups 30m before tip-off
-    windowOpenMin: 26,       // Open lock 4m after lineup submission so feeds propagate
+    officialDeadlineMin: 30,
+    windowOpenMin: 26,
     windowCloseMin: 2,
-    lastCallMin: 11,         // Final 11m: lock on first valid scan so no game is missed
+    lastCallMin: 11,
     minConfirmScans: 2,
+    minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.05,
     maxSpreadProp: 0.06,
-    shockFastTrackEdge: 0.060, // MENTAL+ edge on confirmed OUT shock can fast-track
+    shockFastTrackEdge: 0.060,
     shockMaxLeadMin: 240,
     clvTrackMin: 120,
     windowLabel: "T-26m (post-lineups)"
@@ -31,11 +28,12 @@ export const LOCK_POLICIES = {
   NFL: {
     sport: "NFL",
     mode: "LINEUP_GATED",
-    officialDeadlineMin: 90, // NFL inactive lists are released 90m before kickoff
-    windowOpenMin: 82,       // Open lock 8m after inactives post
+    officialDeadlineMin: 90,
+    windowOpenMin: 82,
     windowCloseMin: 5,
     lastCallMin: 20,
     minConfirmScans: 2,
+    minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.04,
     maxSpreadProp: 0.06,
     shockFastTrackEdge: 0.060,
@@ -46,11 +44,12 @@ export const LOCK_POLICIES = {
   NHL: {
     sport: "NHL",
     mode: "LINEUP_GATED",
-    officialDeadlineMin: 30, // NHL pregame warmups (~30m pre-start) confirm starting goalies
+    officialDeadlineMin: 30,
     windowOpenMin: 24,
     windowCloseMin: 2,
     lastCallMin: 10,
     minConfirmScans: 2,
+    minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.05,
     maxSpreadProp: 0.06,
     shockFastTrackEdge: 0.060,
@@ -61,13 +60,14 @@ export const LOCK_POLICIES = {
   CFB: {
     sport: "CFB",
     mode: "HYBRID_AVAILABILITY",
-    officialDeadlineMin: 90, // Final availability reports drop 90m before kickoff
+    officialDeadlineMin: 90,
     windowOpenMin: 80,
     windowCloseMin: 5,
     lastCallMin: 20,
-    earlyWindowOpenMin: 240, // Allow early lock on soft openers if edge >= +5% persists
+    earlyWindowOpenMin: 240,
     earlyMinEdge: 0.050,
     minConfirmScans: 2,
+    minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.05,
     maxSpreadProp: 0.06,
     shockFastTrackEdge: 0.065,
@@ -78,11 +78,12 @@ export const LOCK_POLICIES = {
   MCBB: {
     sport: "MCBB",
     mode: "SOFT_OPENER",
-    officialDeadlineMin: null, // Soft pregame openers sharpen toward tip-off
-    windowOpenMin: 180,        // Up to 3h before tip once liquidity & persistence confirm
+    officialDeadlineMin: null,
+    windowOpenMin: 180,
     windowCloseMin: 3,
     lastCallMin: 20,
     minConfirmScans: 2,
+    minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.05,
     maxSpreadProp: 0.06,
     shockFastTrackEdge: 0.070,
@@ -93,11 +94,12 @@ export const LOCK_POLICIES = {
   TENNIS: {
     sport: "TENNIS",
     mode: "SOFT_OPENER",
-    officialDeadlineMin: null, // Rolling court start times
+    officialDeadlineMin: null,
     windowOpenMin: 90,
     windowCloseMin: 2,
     lastCallMin: 15,
     minConfirmScans: 2,
+    minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.04,
     maxSpreadProp: 0.04,
     shockFastTrackEdge: 0.070,
@@ -112,23 +114,23 @@ export function getLockPolicy(sport) {
   return LOCK_POLICIES[sp] || LOCK_POLICIES.NBA;
 }
 
-/**
- * Determines whether the 5-minute cron should run immediately (Hot Window)
- * or defer to the 15-minute idle cadence to save API calls when games are hours away.
- */
 export function isHotWindowActive(matchups, shocks, nowMs = Date.now()) {
+  const preGameKeys = new Set();
   for (const m of (matchups || [])) {
     if (m.status && m.status !== "pre") continue;
+    const gKey = m.game_key || m.gameKey || "";
+    if (gKey) preGameKeys.add(gKey);
     const startMs = Number(m.start_ms ?? m.startMs ?? 0);
     if (!startMs) continue;
     const mins = (startMs - nowMs) / 60000;
     const pol = getLockPolicy(m.sport);
-    // Hot window starts 15m before lock window opens (to build scan #1 before window) and runs to tip-off
     const hotLead = Math.max(pol.windowOpenMin + 15, 40);
     if (mins > -5 && mins <= hotLead) return true;
   }
-  // Also stay on 5-minute polling whenever a HIGH-severity confirmed OUT shock is active pre-tip
+  // Only stay in 5m hot mode for HIGH confirmed-OUT shocks on games that are still PRE-TIP
   for (const sh of (shocks || [])) {
+    const gKey = sh.game_key || sh.gameKey || "";
+    if (gKey && !preGameKeys.has(gKey)) continue;
     if (String(sh.status || "").toUpperCase() === "OUT" && String(sh.severity || "").toUpperCase() === "HIGH") {
       return true;
     }
@@ -141,11 +143,7 @@ function hasConfirmedOutShock(signal, shocksByGame) {
   return list.some((sh) => String(sh.status || "").toUpperCase() === "OUT");
 }
 
-/**
- * Evaluates a single signal against its sport's Lock Policy, spread guardrail, and persistence streak.
- * Pure function — used both by the Worker locking loop and the API board status projector.
- */
-export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedReason, hasOutShock }) {
+export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedReason, hasOutShock, theta = DEFAULT_THETA }) {
   const pol = getLockPolicy(signal.sport);
   if (alreadyLockedReason) {
     return {
@@ -166,24 +164,32 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
     return { state: "NO_PRICE", shouldLock: false, lockReason: "", label: "NO ASK", detail: "Waiting for Polymarket US ask" };
   }
 
-  const edge = isFinite(Number(signal.baseEdge))
-    ? Number(signal.baseEdge)
-    : calcNetEdge(signal.modelProb, ask, DEFAULT_THETA);
+  const edge = calcNetEdge(signal.modelProb, ask, theta);
   const tier = classifyEdgeTier(edge).tier;
 
   if (tier === "PASS") {
     return { state: "PASS", shouldLock: false, lockReason: "", label: "PASS", detail: "Below +1.5% fee-adjusted edge" };
   }
 
-  // Spread / liquidity guardrail (prevents locking fake edges on wide ghost books)
+  // Strict Live-BBO Spread Guardrail: never lock unverified fallback quotes (pmSpread == null) or wide books
   const maxSp = signal.marketCat === "PROP" ? pol.maxSpreadProp : pol.maxSpreadLine;
-  if (signal.pmSpread != null && isFinite(Number(signal.pmSpread)) && Number(signal.pmSpread) > maxSp) {
+  const spreadVal = signal.pmSpread != null ? Number(signal.pmSpread) : NaN;
+  if (!isFinite(spreadVal)) {
+    return {
+      state: "UNVERIFIED_BOOK",
+      shouldLock: false,
+      lockReason: "",
+      label: "AWAITING LIVE BBO",
+      detail: "Holding lock until live Polymarket US bid/ask spread is verified"
+    };
+  }
+  if (spreadVal > maxSp) {
     return {
       state: "WIDE_BOOK",
       shouldLock: false,
       lockReason: "",
       label: "WIDE BOOK · HOLD",
-      detail: `Spread ${(Number(signal.pmSpread) * 100).toFixed(1)}¢ exceeds ${(maxSp * 100).toFixed(0)}¢ lock cap`
+      detail: `Spread ${(spreadVal * 100).toFixed(1)}¢ exceeds ${(maxSp * 100).toFixed(0)}¢ lock cap`
     };
   }
 
@@ -198,12 +204,12 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
   const inLastCall = minsToTip <= pol.lastCallMin;
   const inPrimaryWindow = minsToTip <= pol.windowOpenMin && minsToTip > pol.windowCloseMin;
 
-  // 1) Confirmed-OUT Shock Fast-Track (captures massive stale lines before market finishes repricing)
+  // 1) Confirmed-OUT Shock Fast-Track (requires verified tight BBO <= 4c + 2-scan persistence unless >= 9.5%)
   const shockFastEligible =
     hasOutShock &&
     edge >= pol.shockFastTrackEdge &&
     minsToTip <= pol.shockMaxLeadMin &&
-    (signal.pmSpread == null || Number(signal.pmSpread) <= 0.04);
+    spreadVal <= 0.04;
 
   if (shockFastEligible) {
     if (streak >= 2 || edge >= 0.095) {
@@ -220,11 +226,11 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
       shouldLock: false,
       lockReason: "",
       label: `CONFIRMING SHOCK (${streak}/2)`,
-      detail: "Verifying shock edge holds on next 5m scan"
+      detail: "Verifying shock edge holds across consecutive 5m scans"
     };
   }
 
-  // 2) Hybrid Early Opener Lock (CFB only: strong +5% edge persisting before final availability report)
+  // 2) Hybrid Early Opener Lock (CFB only)
   if (pol.mode === "HYBRID_AVAILABILITY" && !inPrimaryWindow && minsToTip <= pol.earlyWindowOpenMin && edge >= pol.earlyMinEdge) {
     if (streak >= pol.minConfirmScans) {
       return {
@@ -265,11 +271,11 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
       shouldLock: false,
       lockReason: "",
       label: `CONFIRMING (${streak}/${pol.minConfirmScans})`,
-      detail: `Inside ${pol.windowLabel} — waiting for 2nd consecutive scan`
+      detail: `Inside ${pol.windowLabel} — waiting for 2nd timed scan`
     };
   }
 
-  // 4) Pre-Window Watch State (Displayed live on Board, NOT prematurely locked into Public Record)
+  // 4) Pre-Window Watch State
   const minsUntilOpen = Math.max(1, Math.round(minsToTip - pol.windowOpenMin));
   const waitText = minsUntilOpen >= 60
     ? `${Math.floor(minsUntilOpen / 60)}h ${minsUntilOpen % 60}m`
@@ -284,15 +290,10 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
   };
 }
 
-/**
- * Updates persistence streaks, locks qualified signals into public_record,
- * and continuously tracks pre-tip closing ask (CLV) for all pending locked picks.
- */
 export async function runUniversalLockEngine(db, { dateIso, signals, shocks, genNum, nowMs, kvGetJson, kvSetJson }) {
   const prevWatchRaw = await kvGetJson(db, "SIGNAL_WATCH", { dateIso, items: {} });
   const prevItems = (prevWatchRaw && prevWatchRaw.dateIso === dateIso && prevWatchRaw.items) ? prevWatchRaw.items : {};
 
-  // Fetch already-locked keys for today so we never re-lock or overwrite entry_ask
   const existingRows = (await db.prepare(
     "SELECT rec_key, lock_reason FROM public_record WHERE date_iso = ?"
   ).bind(dateIso).all()).results || [];
@@ -316,23 +317,34 @@ export async function runUniversalLockEngine(db, { dateIso, signals, shocks, gen
     const pol = getLockPolicy(s.sport);
     const minsToTip = s.startMs ? ((Number(s.startMs) - nowMs) / 60000) : 999;
 
-    // Maintain persistence streak only for valid actionable edges passing spread checks
     const maxSp = s.marketCat === "PROP" ? pol.maxSpreadProp : pol.maxSpreadLine;
-    const spreadOk = s.pmSpread == null || !isFinite(Number(s.pmSpread)) || Number(s.pmSpread) <= maxSp;
-    const isCandidate = hasValidAsk && s.tier !== "PASS" && spreadOk && minsToTip > pol.windowCloseMin;
+    const spreadVal = s.pmSpread != null ? Number(s.pmSpread) : NaN;
+    const spreadVerifiedOk = isFinite(spreadVal) && spreadVal <= maxSp;
+    const isCandidate = hasValidAsk && s.tier !== "PASS" && spreadVerifiedOk && minsToTip > pol.windowCloseMin;
 
     let watchEntry = null;
     if (isCandidate) {
       const prev = prevItems[s.sigKey];
-      // Increment streak if previously seen within the last 35 minutes
-      const contiguous = prev && (nowMs - Number(prev.lastSeenMs || 0)) <= 35 * 60000;
-      watchEntry = {
-        streak: contiguous ? Math.min(20, Number(prev.streak || 0) + 1) : 1,
-        firstSeenMs: contiguous ? Number(prev.firstSeenMs || nowMs) : nowMs,
-        lastSeenMs: nowMs,
-        lastAsk: ask,
-        lastEdge: r4(s.baseEdge)
-      };
+      const elapsed = prev ? (nowMs - Number(prev.lastSeenMs || 0)) : Infinity;
+      if (prev && elapsed <= 35 * 60000) {
+        // Require >= 4 minutes between scans to increment streak (prevents double-click Sync Now spoofing)
+        const canIncrement = elapsed >= (pol.minConfirmGapMs || 240000);
+        watchEntry = {
+          streak: canIncrement ? Math.min(20, Number(prev.streak || 0) + 1) : Number(prev.streak || 1),
+          firstSeenMs: Number(prev.firstSeenMs || nowMs),
+          lastSeenMs: canIncrement ? nowMs : Number(prev.lastSeenMs || nowMs),
+          lastAsk: ask,
+          lastEdge: r4(s.baseEdge)
+        };
+      } else {
+        watchEntry = {
+          streak: 1,
+          firstSeenMs: nowMs,
+          lastSeenMs: nowMs,
+          lastAsk: ask,
+          lastEdge: r4(s.baseEdge)
+        };
+      }
       nextItems[s.sigKey] = watchEntry;
     }
 
@@ -340,30 +352,30 @@ export async function runUniversalLockEngine(db, { dateIso, signals, shocks, gen
       nowMs,
       watchEntry,
       alreadyLockedReason: lockedMap.get(recKey) || "",
-      hasOutShock: hasConfirmedOutShock(s, shocksByGame)
+      hasOutShock: hasConfirmedOutShock(s, shocksByGame),
+      theta: DEFAULT_THETA
     });
 
     if (decision.shouldLock && hasValidAsk) {
       stmts.push(db.prepare(
         `INSERT OR IGNORE INTO public_record (
           rec_key, date_iso, sport, market_cat, market_type, espn_id, pm_slug,
-          matchup, pick_label, line_val, tier_at_lock, model_prob, entry_ask, close_ask,
-          net_edge_at_lock, features_json, generation_num, result, final_score,
-          start_ms, locked_at, lock_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?)`
+          matchup, pick_label, player_name, stat_type, side, line_val,
+          tier_at_lock, model_prob, entry_ask, close_ask, net_edge_at_lock,
+          features_json, generation_num, result, final_score, start_ms, locked_at, lock_reason
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?)`
       ).bind(
         recKey, dateIso, s.sport, s.marketCat, s.marketType, s.espnId || "", s.pmSlug || "",
-        s.matchup, s.pickLabel, isFinite(Number(s.lineVal)) ? Number(s.lineVal) : null,
-        s.tier, Number(s.modelProb), ask, ask,
-        Number(s.baseEdge), JSON.stringify(s.featureVec || {}), genNum,
-        Number(s.startMs || 0), nowMs, decision.lockReason
+        s.matchup, s.pickLabel, s.playerName || "", s.statType || "", s.side || "",
+        isFinite(Number(s.lineVal)) ? Number(s.lineVal) : null,
+        s.tier, Number(s.modelProb), ask, ask, Number(s.baseEdge),
+        JSON.stringify(s.featureVec || {}), genNum, Number(s.startMs || 0), nowMs, decision.lockReason
       ));
       lockedMap.set(recKey, decision.lockReason);
       newlyLocked++;
     }
 
-    // Continuous pre-tip CLV tracking for already-locked picks right up to T-1m
-    if (lockedMap.has(recKey) && hasValidAsk && minsToTip > 0.5 && minsToTip <= pol.clvTrackMin) {
+    if (lockedMap.has(recKey) && hasValidAsk && spreadVerifiedOk && minsToTip > 0.5 && minsToTip <= pol.clvTrackMin) {
       stmts.push(db.prepare(
         "UPDATE public_record SET close_ask = ? WHERE rec_key = ? AND result = 'Pending'"
       ).bind(ask, recKey));

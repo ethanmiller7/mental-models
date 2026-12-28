@@ -1,20 +1,20 @@
 /**
- * src/db.js - Mental Models V3 D1 Persistence & Self-Learning State Layer
+ * src/db.js - Audited Mental Models V3.2 D1 Persistence & Self-Learning Layer
  */
 
-import { DEFAULT_THETA, effectiveCost, r4 } from "./math.js";
 import { LOCK_POLICIES, evaluateSignalLock, runUniversalLockEngine } from "./lockEngine.js";
+import { DEFAULT_THETA, effectiveCost, r4 } from "./math.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
 export const DEFAULT_NBA_WEIGHTS = {
-  w_net_rating: 1.00,
-  w_home_court: 2.40,
-  w_recent_form: 0.35,
-  w_rest_fatigue: 1.60,
+  w_net_rating: 0.72,
+  w_home_court: 2.20,
+  w_recent_form: 0.30,
+  w_rest_fatigue: 1.40,
   w_injury_shock: 1.00,
   w_total_pace: 1.00,
-  sigma_margin: 11.8,
-  sigma_total: 14.6
+  sigma_margin: 12.2,
+  sigma_total: 14.8
 };
 
 let _schemaReady = false;
@@ -65,6 +65,7 @@ export async function ensureSchema(db) {
       rec_key TEXT PRIMARY KEY, date_iso TEXT NOT NULL, sport TEXT NOT NULL,
       market_cat TEXT NOT NULL, market_type TEXT NOT NULL, espn_id TEXT DEFAULT '',
       pm_slug TEXT DEFAULT '', matchup TEXT NOT NULL, pick_label TEXT NOT NULL,
+      player_name TEXT DEFAULT '', stat_type TEXT DEFAULT '', side TEXT DEFAULT '',
       line_val REAL, tier_at_lock TEXT NOT NULL, model_prob REAL NOT NULL,
       entry_ask REAL NOT NULL, close_ask REAL, net_edge_at_lock REAL NOT NULL,
       features_json TEXT DEFAULT '{}', generation_num INTEGER NOT NULL DEFAULT 1,
@@ -73,30 +74,83 @@ export async function ensureSchema(db) {
       lock_reason TEXT DEFAULT ''
     )`),
     db.prepare("CREATE INDEX IF NOT EXISTS idx_record_status ON public_record(result, date_iso)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_record_sport ON public_record(sport, result)"),
     db.prepare(`CREATE TABLE IF NOT EXISTS model_generations (
-      gen_num INTEGER PRIMARY KEY, sport TEXT NOT NULL DEFAULT 'NBA',
+      sport TEXT NOT NULL DEFAULT 'NBA', gen_num INTEGER NOT NULL,
       created_at INTEGER NOT NULL, settled_n INTEGER NOT NULL DEFAULT 0,
       model_brier REAL, poly_brier REAL, avg_clv REAL,
       weights_json TEXT NOT NULL, deltas_json TEXT NOT NULL DEFAULT '[]',
-      summary TEXT NOT NULL DEFAULT ''
+      summary TEXT NOT NULL DEFAULT '',
+      PRIMARY KEY (sport, gen_num)
     )`)
   ]);
 
-  // Safe runtime migration for existing live D1 databases (no manual SQL needed)
-  try {
-    await db.prepare("ALTER TABLE public_record ADD COLUMN lock_reason TEXT DEFAULT ''").run();
-  } catch {}
+  // Safe runtime column migrations for existing v3.0 / v3.1 D1 databases
+  for (const colDef of [
+    "lock_reason TEXT DEFAULT ''",
+    "player_name TEXT DEFAULT ''",
+    "stat_type TEXT DEFAULT ''",
+    "side TEXT DEFAULT ''"
+  ]) {
+    try { await db.prepare(`ALTER TABLE public_record ADD COLUMN ${colDef}`).run(); } catch {}
+  }
 
-  const g1 = await db.prepare("SELECT gen_num FROM model_generations WHERE gen_num = 1").first();
+  // One-time v3.2.0 migration:
+  // 1) Rebuild model_generations with composite PRIMARY KEY (sport, gen_num) so Models #2-6 plug in cleanly.
+  // 2) Clear the 2 bad pre-v3.2 Pending picks locked when standings were 0.0 / before lock-window rules.
+  // 3) Reset Gen 1 baseline priors (if 0 picks settled) and force a fresh live scan on next page load.
+  const migDone = await db.prepare("SELECT value FROM kv_state WHERE key = 'V3_2_0_MIGRATION_DONE'").first();
+  if (!migDone) {
+    try {
+      const oldGens = (await db.prepare("SELECT * FROM model_generations").all()).results || [];
+      await db.batch([
+        db.prepare("DROP TABLE IF EXISTS model_generations_new"),
+        db.prepare(`CREATE TABLE model_generations_new (
+          sport TEXT NOT NULL DEFAULT 'NBA', gen_num INTEGER NOT NULL,
+          created_at INTEGER NOT NULL, settled_n INTEGER NOT NULL DEFAULT 0,
+          model_brier REAL, poly_brier REAL, avg_clv REAL,
+          weights_json TEXT NOT NULL, deltas_json TEXT NOT NULL DEFAULT '[]',
+          summary TEXT NOT NULL DEFAULT '',
+          PRIMARY KEY (sport, gen_num)
+        )`)
+      ]);
+      for (const g of oldGens) {
+        await db.prepare(
+          `INSERT OR IGNORE INTO model_generations_new
+           (sport, gen_num, created_at, settled_n, model_brier, poly_brier, avg_clv, weights_json, deltas_json, summary)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        ).bind(
+          g.sport || "NBA", Number(g.gen_num || 1), Number(g.created_at || Date.now()),
+          Number(g.settled_n || 0), g.model_brier, g.poly_brier, g.avg_clv,
+          g.weights_json || JSON.stringify(DEFAULT_NBA_WEIGHTS), g.deltas_json || "[]", g.summary || ""
+        ).run();
+      }
+      await db.batch([
+        db.prepare("DROP TABLE model_generations"),
+        db.prepare("ALTER TABLE model_generations_new RENAME TO model_generations")
+      ]);
+    } catch {}
+
+    await db.batch([
+      db.prepare("DELETE FROM public_record WHERE result = 'Pending'"),
+      db.prepare("DELETE FROM kv_state WHERE key IN ('LAST_SCAN_META', 'SIGNAL_WATCH')"),
+      db.prepare("UPDATE model_generations SET weights_json = ? WHERE sport = 'NBA' AND gen_num = 1 AND settled_n = 0")
+        .bind(JSON.stringify(DEFAULT_NBA_WEIGHTS)),
+      db.prepare("INSERT OR REPLACE INTO kv_state (key, value, updated_at) VALUES ('V3_2_0_MIGRATION_DONE', 'true', ?)")
+        .bind(Date.now())
+    ]);
+  }
+
+  const g1 = await db.prepare("SELECT gen_num FROM model_generations WHERE sport = 'NBA' AND gen_num = 1").first();
   if (!g1) {
     await db.prepare(
       `INSERT OR IGNORE INTO model_generations
-       (gen_num, sport, created_at, settled_n, model_brier, poly_brier, avg_clv, weights_json, deltas_json, summary)
-       VALUES (1, 'NBA', ?, 0, NULL, NULL, NULL, ?, '[]', ?)`
+       (sport, gen_num, created_at, settled_n, model_brier, poly_brier, avg_clv, weights_json, deltas_json, summary)
+       VALUES ('NBA', 1, ?, 0, NULL, NULL, NULL, ?, '[]', ?)`
     ).bind(
       Date.now(),
       JSON.stringify(DEFAULT_NBA_WEIGHTS),
-      "Baseline Gen 1 bottom-up priors active. Automatic Ridge retraining activates once 10+ locked picks settle."
+      "Audited Gen 1 calibrated priors active. Sign-aware Ridge retraining activates once 10+ locked game lines settle."
     ).run();
   }
   _schemaReady = true;
@@ -213,20 +267,14 @@ export async function saveTodaySlate(db, dateIso, { matchups, signals, shocks, s
 
 export async function lockSignalsAndTrackClose(db, dateIso, signals, shocks, genNum, nowMs) {
   return runUniversalLockEngine(db, {
-    dateIso,
-    signals,
-    shocks,
-    genNum,
-    nowMs,
-    kvGetJson,
-    kvSetJson
+    dateIso, signals, shocks, genNum, nowMs, kvGetJson, kvSetJson
   });
 }
 
 export async function getTodayScheduleForCadence(db, dateIso) {
   const [mRes, shRes] = await Promise.all([
-    db.prepare("SELECT sport, start_ms, status FROM matchups WHERE date_iso = ?").bind(dateIso).all(),
-    db.prepare("SELECT sport, status, severity FROM shocks WHERE date_iso = ?").bind(dateIso).all()
+    db.prepare("SELECT game_key, sport, start_ms, status FROM matchups WHERE date_iso = ?").bind(dateIso).all(),
+    db.prepare("SELECT game_key, sport, status, severity FROM shocks WHERE date_iso = ?").bind(dateIso).all()
   ]);
   return { matchups: mRes.results || [], shocks: shRes.results || [] };
 }
@@ -245,7 +293,6 @@ export async function getBoardPayload(db, dateIso) {
   const lockedMap = new Map((lockedRes.results || []).map((r) => [r.rec_key, r.lock_reason || "LINEUP_WINDOW"]));
   const watchItems = (watchRaw && watchRaw.dateIso === dateIso && watchRaw.items) ? watchRaw.items : {};
   const nowMs = Date.now();
-
   const safeJson = (s, fb) => { try { return JSON.parse(s); } catch { return fb; } };
 
   const matchups = (matchupsRes.results || []).map((r) => ({
@@ -271,60 +318,62 @@ export async function getBoardPayload(db, dateIso) {
     meta: safeJson(r.meta_json, {})
   }));
 
-  const signals = (signalsRes.results || []).map((r) => ({
-    sigKey: r.sig_key,
-    gameKey: r.game_key,
-    dateIso: r.date_iso,
-    sport: r.sport,
-    marketCat: r.market_cat,
-    marketType: r.market_type,
-    matchup: r.matchup,
-    awayTeam: r.away_team,
-    homeTeam: r.home_team,
-    awayLogo: r.away_logo,
-    homeLogo: r.home_logo,
-    pickLabel: r.pick_label,
-    playerName: r.player_name,
-    statType: r.stat_type,
-    lineVal: r.line_val,
-    side: r.side,
-    pmSlug: r.pm_slug,
-    modelProb: Number(r.model_prob),
-    pmAsk: r.pm_ask != null ? Number(r.pm_ask) : null,
-    pmBid: r.pm_bid != null ? Number(r.pm_bid) : null,
-    pmSpread: r.pm_spread != null ? Number(r.pm_spread) : null,
-    baseEdge: Number(r.base_edge),
-    tier: r.tier,
-    distType: r.dist_type,
-    projMu: r.proj_mu != null ? Number(r.proj_mu) : null,
-    projSigma: r.proj_sigma != null ? Number(r.proj_sigma) : null,
-    factors: safeJson(r.factors_json, []),
-    whatIf: safeJson(r.whatif_json, null),
-    shockTag: r.shock_tag,
-    startMs: Number(r.start_ms || 0),
-    timeStr: r.time_str,
-    isStarted: Number(r.is_started || 0) === 1
-  }));
-
   const shocksByGame = new Map();
   for (const r of (shocksRes.results || [])) {
     if (!shocksByGame.has(r.game_key)) shocksByGame.set(r.game_key, []);
     shocksByGame.get(r.game_key).push({ status: r.status, severity: r.severity });
   }
-  for (const s of signals) {
+
+  const signals = (signalsRes.results || []).map((r) => {
+    const s = {
+      sigKey: r.sig_key,
+      gameKey: r.game_key,
+      dateIso: r.date_iso,
+      sport: r.sport,
+      marketCat: r.market_cat,
+      marketType: r.market_type,
+      matchup: r.matchup,
+      awayTeam: r.away_team,
+      homeTeam: r.home_team,
+      awayLogo: r.away_logo,
+      homeLogo: r.home_logo,
+      pickLabel: r.pick_label,
+      playerName: r.player_name,
+      statType: r.stat_type,
+      lineVal: r.line_val,
+      side: r.side,
+      pmSlug: r.pm_slug,
+      modelProb: Number(r.model_prob),
+      pmAsk: r.pm_ask != null ? Number(r.pm_ask) : null,
+      pmBid: r.pm_bid != null ? Number(r.pm_bid) : null,
+      pmSpread: r.pm_spread != null ? Number(r.pm_spread) : null,
+      baseEdge: Number(r.base_edge),
+      tier: r.tier,
+      distType: r.dist_type,
+      projMu: r.proj_mu != null ? Number(r.proj_mu) : null,
+      projSigma: r.proj_sigma != null ? Number(r.proj_sigma) : null,
+      factors: safeJson(r.factors_json, []),
+      whatIf: safeJson(r.whatif_json, null),
+      shockTag: r.shock_tag,
+      startMs: Number(r.start_ms || 0),
+      timeStr: r.time_str,
+      isStarted: Number(r.is_started || 0) === 1
+    };
     const recKey = `${dateIso}|${s.sigKey}`;
     const hasOutShock = (shocksByGame.get(s.gameKey) || []).some((x) => String(x.status || "").toUpperCase() === "OUT");
     const lInfo = evaluateSignalLock(s, {
       nowMs,
       watchEntry: watchItems[s.sigKey] || null,
       alreadyLockedReason: lockedMap.get(recKey) || "",
-      hasOutShock
+      hasOutShock,
+      theta: DEFAULT_THETA
     });
     s.lockState = lInfo.state;
     s.lockLabel = lInfo.label;
     s.lockDetail = lInfo.detail;
     s.lockReason = lInfo.lockReason;
-  }
+    return s;
+  });
 
   const shocks = (shocksRes.results || []).map((r) => ({
     shockKey: r.shock_key,
@@ -366,7 +415,7 @@ export async function getBoardPayload(db, dateIso) {
 export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
   const [recRes, gensRes] = await Promise.all([
     db.prepare("SELECT * FROM public_record ORDER BY locked_at DESC LIMIT 400").all(),
-    db.prepare("SELECT * FROM model_generations ORDER BY gen_num ASC LIMIT 40").all()
+    db.prepare("SELECT * FROM model_generations ORDER BY sport ASC, gen_num ASC LIMIT 60").all()
   ]);
 
   const rows = recRes.results || [];

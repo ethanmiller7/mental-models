@@ -1,12 +1,12 @@
 /**
- * src/math.js - Mental Models V3 Core Math, Probability Distributions & Polymarket US Fee Engine
+ * src/math.js - Mental Models V3.2 Core Math, Probability Distributions & Polymarket US Fee Engine
  */
 
 export const FEE_TIERS = {
-  APP_11: { id: "APP_11", label: "App / Web Tier 1 (0.11)", theta: 0.11 },
-  APP_10: { id: "APP_10", label: "App / Web Tier 2 (0.10)", theta: 0.10 },
-  APP_09: { id: "APP_09", label: "App / Web Tier 3 (0.09)", theta: 0.09 },
-  API_0695: { id: "API_0695", label: "API Taker (0.0695)", theta: 0.0695 }
+  APP_11:   { id: "APP_11",   label: "App / Web Tier 1 (0.11)", theta: 0.11 },
+  APP_10:   { id: "APP_10",   label: "App / Web Tier 2 (0.10)", theta: 0.10 },
+  APP_09:   { id: "APP_09",   label: "App / Web Tier 3 (0.09)", theta: 0.09 },
+  API_0695: { id: "API_0695", label: "API Taker (0.0695)",      theta: 0.0695 }
 };
 
 export const DEFAULT_THETA = 0.11;
@@ -81,7 +81,7 @@ export function probOverNormal(line, mu, sigma) {
   return clampP(1 - normCdf((line - mu) / sigma));
 }
 
-export function probSpreadCover(teamLine, teamExpectedMargin, sigma = 11.8) {
+export function probSpreadCover(teamLine, teamExpectedMargin, sigma = 12.2) {
   if (!isFinite(teamLine) || !isFinite(teamExpectedMargin) || sigma <= 0) return 0.5;
   return clampP(1 - normCdf((-teamLine - teamExpectedMargin) / sigma));
 }
@@ -110,7 +110,7 @@ export function negBinOverProb(line, mu, dispersionR = 8.0) {
   const q = 1 - p;
   let pmf = Math.pow(p, r);
   let cdf = pmf;
-  for (let k = 1; k <= Math.min(kMax, 140); k++) {
+  for (let k = 1; k <= Math.min(kMax, 160); k++) {
     pmf *= ((k + r - 1) / k) * q;
     cdf += pmf;
     if (cdf >= 0.999999) break;
@@ -164,8 +164,11 @@ export function isPolymarketMaintenance(dateObj = new Date()) {
 
 export function norm(s) {
   return String(s || "")
+    .normalize("NFD")
+    .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/&/g, " and ")
+    .replace(/\b(jr|sr|ii|iii|iv)\b/g, " ")
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
@@ -188,7 +191,7 @@ export function sgn(v) {
 }
 
 export class SubrequestBudget {
-  constructor(max = 42) {
+  constructor(max = 44) {
     this.max = max;
     this.used = 0;
   }

@@ -1,5 +1,4 @@
--- Mental Models V3 · Clean-Slate D1 Schema (Zero-API + Self-Learning Lab)
--- Note: The Worker also runs CREATE TABLE IF NOT EXISTS automatically on first load.
+-- Mental Models V3.2 · Audited Multi-Sport D1 Schema
 
 CREATE TABLE IF NOT EXISTS kv_state (
   key TEXT PRIMARY KEY,
@@ -102,6 +101,9 @@ CREATE TABLE IF NOT EXISTS public_record (
   pm_slug TEXT DEFAULT '',
   matchup TEXT NOT NULL,
   pick_label TEXT NOT NULL,
+  player_name TEXT DEFAULT '',
+  stat_type TEXT DEFAULT '',
+  side TEXT DEFAULT '',
   line_val REAL,
   tier_at_lock TEXT NOT NULL,
   model_prob REAL NOT NULL,
@@ -121,8 +123,8 @@ CREATE INDEX IF NOT EXISTS idx_record_status ON public_record(result, date_iso);
 CREATE INDEX IF NOT EXISTS idx_record_sport ON public_record(sport, result);
 
 CREATE TABLE IF NOT EXISTS model_generations (
-  gen_num INTEGER PRIMARY KEY,
   sport TEXT NOT NULL DEFAULT 'NBA',
+  gen_num INTEGER NOT NULL,
   created_at INTEGER NOT NULL,
   settled_n INTEGER NOT NULL DEFAULT 0,
   model_brier REAL,
@@ -130,5 +132,6 @@ CREATE TABLE IF NOT EXISTS model_generations (
   avg_clv REAL,
   weights_json TEXT NOT NULL,
   deltas_json TEXT NOT NULL DEFAULT '[]',
-  summary TEXT NOT NULL DEFAULT ''
+  summary TEXT NOT NULL DEFAULT '',
+  PRIMARY KEY (sport, gen_num)
 );

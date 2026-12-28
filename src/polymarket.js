@@ -1,5 +1,11 @@
 /**
- * src/polymarket.js - Zero-API-Key Public Polymarket US Data Gateway Client (v3.0)
+ * src/polymarket.js - Audited Zero-Key Polymarket US Public Gateway Client (v3.2)
+ * Upgrades:
+ *  - Hydrates each of today's matched NBA games directly via /v1/events/slug/{slug}
+ *    so full Spreads, Totals, and Player Props are never crowded out by other leagues.
+ *  - Fixes spread sign alignment when side0IsLong === false.
+ *  - Enforces 18-hour start-time guard so back-to-back rematches never cross-wire.
+ *  - Parses PTS, REB, AST, 3PM, PRA, DD, TD props and filters out 1Q/1H/team-total noise cleanly.
  */
 
 import { isPolymarketMaintenance, norm, r3, tokMatch } from "./math.js";
@@ -37,41 +43,54 @@ function extractEventsList(json) {
   return out;
 }
 
+function isPeriodOrSubGameMarket(m) {
+  const blob = `${m.slug || ""} ${m.sportsMarketTypeV2 || ""} ${m.sportsMarketType || ""} ${m.question || ""} ${m.title || ""} ${m.groupItemTitle || ""}`.toLowerCase();
+  if (/\b(1st half|2nd half|first half|second half|1h|2h|1st quarter|2nd quarter|3rd quarter|4th quarter|1q|2q|3q|4q|first quarter|race to|odd\/even|team total)\b/.test(blob)) {
+    return true;
+  }
+  if (/-(1h|2h|1q|2q|3q|4q)-/.test(String(m.slug || "").toLowerCase())) return true;
+  return false;
+}
+
 function detectStatType(text) {
   const s = String(text || "").toLowerCase();
-  if (/\b(three[- ]?pointers?|3[- ]?pointers?|3pm|threes made|3-pt)\b/.test(s)) return "3PM";
+  if (/\b(points?\s*\+\s*rebounds?\s*\+\s*assists?|pts\s*\+\s*reb\s*\+\s*ast|pra)\b/.test(s)) return "PRA";
+  if (/\b(double[- ]?double)\b/.test(s)) return "DD";
+  if (/\b(triple[- ]?double)\b/.test(s)) return "TD";
+  if (/\b(three[- ]?pointers?|3[- ]?pointers?|3pm|threes made|3-pt|3pt)\b/.test(s)) return "3PM";
   if (/\b(rebounds?|rebs?)\b/.test(s)) return "REB";
   if (/\b(assists?|asts?)\b/.test(s)) return "AST";
   if (/\b(points?|pts)\b/.test(s)) return "PTS";
-  if (/\b(double[- ]?double)\b/.test(s)) return "DD";
-  if (/\b(triple[- ]?double)\b/.test(s)) return "TD";
   return "";
 }
 
 function parsePlayerProp(m, evTitle) {
   const q = String(m.question || m.title || m.groupItemTitle || "").trim();
-  const stat = detectStatType(q + " " + String(m.slug || ""));
+  const stat = detectStatType(`${q} ${m.slug || ""}`);
   if (!stat) return null;
 
   let player = "";
   let line = (m.line != null && isFinite(Number(m.line))) ? Number(m.line) : NaN;
 
-  const p1 = q.match(/^([A-Z][a-zA-Z.'-]+(?:\s+[A-Z][a-zA-Z.'-]+){1,2})\s*(?::|-|\s+over|\s+under|\s+to\s+record|\s+to\s+score|\s+\d)/);
-  if (p1) player = p1[1].trim();
+  if (m.playerName) player = String(m.playerName).trim();
+  if (!player) {
+    const p1 = q.match(/^([A-Z][a-zA-Z.'-]+(?:\s+[A-Z][a-zA-Z.'-]+){1,2})\s*(?::|-|\s+over|\s+under|\s+to\s+record|\s+to\s+score|\s+\d)/);
+    if (p1) player = p1[1].trim();
+  }
   if (!player) {
     const p2 = q.match(/will\s+([A-Z][a-zA-Z.'-]+(?:\s+[A-Z][a-zA-Z.'-]+){1,2})\s+(?:score|record|have|get|make|hit)/i);
     if (p2) player = p2[1].trim();
   }
-  if (!player && m.playerName) player = String(m.playerName).trim();
 
   if (!isFinite(line)) {
-    const lm = q.match(/(\d+(?:\.\d+)?)\+?\s*(?:points?|pts|rebounds?|rebs?|assists?|asts?|threes?|3pm|three)/i)
+    const lm = q.match(/(\d+(?:\.\d+)?)\+?\s*(?:points?\s*\+\s*rebounds?\s*\+\s*assists?|points?|pts|rebounds?|rebs?|assists?|asts?|threes?|3pm|three|pra)/i)
       || q.match(/(?:over|under|o\/u)\s+(\d+(?:\.\d+)?)/i);
     if (lm) {
       line = Number(lm[1]);
       if (q.includes(`${lm[1]}+`) && Number.isInteger(line)) line = line - 0.5;
     }
   }
+
   if (!player) return null;
   if ((stat === "DD" || stat === "TD") && !isFinite(line)) line = 0.5;
   if (!isFinite(line) || line <= 0) return null;
@@ -117,6 +136,7 @@ function parseSpreadFromMarket(m, sInfo) {
       line1: Number(m1[1])
     };
   }
+
   let mag = (m.line != null && isFinite(Number(m.line)) && Number(m.line) !== 0) ? Number(m.line) : NaN;
   const sl = String(m.slug || "").toLowerCase();
   if (!isFinite(mag)) {
@@ -133,26 +153,32 @@ function parseSpreadFromMarket(m, sInfo) {
     if (qm) mag = Number(qm[1]);
   }
   if (!isFinite(mag) || mag === 0) return null;
+
   const t0 = norm(sInfo.o0.replace(/[+-]\d+(?:\.\d+)?/, ""));
   const t1 = norm(sInfo.o1.replace(/[+-]\d+(?:\.\d+)?/, ""));
-  return { team0: t0, line0: mag, team1: t1, line1: -mag };
+
+  // Correctly assign `mag` to the LONG side (fixes sign inversion when side0IsLong === false)
+  if (sInfo.side0IsLong) {
+    return { team0: t0, line0: mag, team1: t1, line1: -mag };
+  }
+  return { team0: t0, line0: -mag, team1: t1, line1: mag };
 }
 
 function parseTotalFromMarket(m, sInfo) {
-  if (m.line != null && isFinite(Number(m.line)) && Number(m.line) > 50) return Number(m.line);
+  if (m.line != null && isFinite(Number(m.line)) && Number(m.line) > 80) return Number(m.line);
   const blob = `${m.question || ""} ${m.title || ""} ${m.groupItemTitle || ""} ${sInfo.o0} ${sInfo.o1}`;
   const tm = blob.match(/(?:o\/u|over\/under|total|over|under)\s*:?\s*(\d{2,3}(?:\.\d+)?)/i);
-  if (tm && Number(tm[1]) > 50) return Number(tm[1]);
+  if (tm && Number(tm[1]) > 80) return Number(tm[1]);
   const sl = String(m.slug || "");
   const m2 = sl.match(/-(\d{2,3})pt(\d+)$/i);
-  if (m2) return Number(`${m2[1]}.${m2[2]}`);
+  if (m2 && Number(m2[1]) > 80) return Number(`${m2[1]}.${m2[2]}`);
   return null;
 }
 
 function classifyMarketKind(m, sInfo) {
   const smt = String(m.sportsMarketTypeV2 || m.sportsMarketType || m.marketType || "").toLowerCase();
   const sl = String(m.slug || "").toLowerCase();
-  const q = String(m.question || m.title || "").toLowerCase();
+  const q = String(m.question || m.title || m.groupItemTitle || "").toLowerCase();
   if (smt.includes("prop") || smt.includes("stat") || sl.includes("astatc") || detectStatType(q)) return "prop";
   if (smt.includes("spread") || sl.includes("-pos-") || sl.includes("-neg-") || /\bspread\b/.test(q)) return "spread";
   if (smt.includes("total") || /\b(over\/under|o\/u|total points)\b/.test(q) || (/^over\b/i.test(sInfo.o0) && /^under\b/i.test(sInfo.o1))) return "total";
@@ -161,6 +187,7 @@ function classifyMarketKind(m, sInfo) {
 
 function buildParsedRecord(m, ev, sport) {
   if (!m || m.closed === true) return null;
+  if (isPeriodOrSubGameMarket(m)) return null;
   const slug = String(m.slug || m.marketSlug || "").trim();
   if (!slug) return null;
   const sInfo = extractMarketSides(m);
@@ -213,82 +240,140 @@ function buildParsedRecord(m, ev, sport) {
   if (kind === "prop") {
     const pr = parsePlayerProp(m, evTitle);
     if (!pr) return null;
-    return { ...base, ...pr };
+    const is0Over = /^(over|yes)\b/i.test(sInfo.o0) || !/^(under|no)\b/i.test(sInfo.o0);
+    return { ...base, ...pr, is0Over };
   }
   return base;
 }
 
-export async function fetchPolymarketNba(budget) {
+/**
+ * Matches a Polymarket market/event to an ESPN game with an 18-hour start-time guard
+ * so back-to-back rematches within 48 hours never cross-wire.
+ */
+export function matchEventMarketToGame(pm, awayTeam, homeTeam, awayAbbr, homeAbbr, gameStartMs = 0) {
+  if (gameStartMs && pm.startMs && Math.abs(pm.startMs - gameStartMs) > 18 * 3600000) {
+    return false;
+  }
+  const aN = norm(awayTeam), hN = norm(homeTeam);
+  const aShort = aN.split(" ").pop(), hShort = hN.split(" ").pop();
+  const blob = `${pm.evTitleNorm} ${pm.o0N} ${pm.o1N} ${String(pm.slug || "").replace(/-/g, " ")} ${String(pm.evSlug || "").replace(/-/g, " ")}`;
+  const hitA = tokMatch(blob, aN) || (aShort && aShort.length >= 4 && blob.includes(aShort)) || (awayAbbr && blob.includes(` ${awayAbbr.toLowerCase()} `));
+  const hitH = tokMatch(blob, hN) || (hShort && hShort.length >= 4 && blob.includes(hShort)) || (homeAbbr && blob.includes(` ${homeAbbr.toLowerCase()} `));
+  return hitA && hitH;
+}
+
+/**
+ * Fetches live NBA game lines & player props from Polymarket US Public Gateway.
+ * Uses todayGames[] from ESPN to hydrate ONLY today's exact event slugs via /v1/events/slug/{slug}.
+ */
+export async function fetchPolymarketNba(budget, todayGames = []) {
   if (isPolymarketMaintenance()) {
     return { ok: false, maintenance: true, markets: [], summary: "PM-US Weekly Maintenance (Thu 6–8 AM ET)" };
   }
 
-  const urls = [
-    `${GW_BASE}/v2/leagues/nba/events?limit=150&active=true&closed=false`,
-    `${GW_BASE}/v1/markets?active=true&closed=false&categories=sports&sportsMarketTypes=SPORTS_MARKET_TYPE_SPREAD&limit=100&offset=0`,
-    `${GW_BASE}/v1/markets?active=true&closed=false&categories=sports&sportsMarketTypes=SPORTS_MARKET_TYPE_TOTAL&limit=100&offset=0`,
-    `${GW_BASE}/v1/markets?active=true&closed=false&categories=sports&sportsMarketTypes=SPORTS_MARKET_TYPE_PROP&limit=100&offset=0`
-  ];
-
-  const granted = budget.take(urls.length, 16);
-  const resps = await Promise.allSettled(urls.slice(0, granted).map((u) => fetch(u, {
-    headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.0" }
-  })));
-
   const bySlug = new Map();
-  const isNbaBlob = (obj) => {
-    const txt = [obj?.league, obj?.sport, obj?.seriesSlug, obj?.slug, obj?.eventSlug, obj?.title, obj?.question].join(" ").toLowerCase();
-    return /(^|[-_\s/])nba([-_\s/]|$)/.test(txt);
+  const todayEventSlugs = new Set();
+
+  // 1) Primary league events discovery (1 subrequest)
+  if (budget.take(1, 20) >= 1) {
+    try {
+      const r = await fetch(`${GW_BASE}/v2/leagues/nba/events?limit=150&active=true&closed=false`, {
+        headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.2" }
+      });
+      if (r.ok) {
+        const evs = extractEventsList(await r.json());
+        const nowMs = Date.now();
+        for (const ev of evs) {
+          const evStartMs = Date.parse(ev.startTime || ev.startDate || "") || 0;
+          const evTitle = String(ev.title || ev.name || "");
+          const evSlug = String(ev.slug || "");
+
+          // Parse any inline markets already attached to the event
+          for (const m of (ev.markets || [])) {
+            const rec = buildParsedRecord(m, ev, "NBA");
+            if (rec) bySlug.set(rec.slug, rec);
+          }
+
+          // Identify today's exact game slugs so we hydrate their full Spread/Total/Prop groups next
+          if (evSlug) {
+            const matchesToday = todayGames.length
+              ? todayGames.some((g) => matchEventMarketToGame(
+                  { evTitleNorm: norm(evTitle), o0N: "", o1N: "", slug: evSlug, evSlug, startMs: evStartMs },
+                  g.awayTeam, g.homeTeam, g.awayAbbr, g.homeAbbr, g.startMs
+                ))
+              : (evStartMs && evStartMs >= nowMs - 4 * 3600000 && evStartMs <= nowMs + 28 * 3600000);
+            if (matchesToday) todayEventSlugs.add(evSlug);
+          }
+        }
+      }
+    } catch {}
+  }
+
+  // 2) Direct Per-Game Event Group Hydration (/v1/events/slug/{slug})
+  // Pulls ALL spreads, totals, and player props for today's NBA games cleanly!
+  const slugList = Array.from(todayEventSlugs);
+  const hydGrant = Math.min(slugList.length, budget.remaining(18));
+  let hydOk = 0;
+
+  if (hydGrant > 0) {
+    budget.take(hydGrant);
+    const hResps = await Promise.allSettled(
+      slugList.slice(0, hydGrant).map((sl) =>
+        fetch(`${GW_BASE}/v1/events/slug/${encodeURIComponent(sl)}`, {
+          headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.2" }
+        })
+      )
+    );
+    for (const hr of hResps) {
+      if (hr.status !== "fulfilled" || !hr.value.ok) continue;
+      try {
+        const j = await hr.value.json();
+        const evObj = (j && j.event) ? j.event : j;
+        if (!evObj) continue;
+        hydOk++;
+        const allMkts = [];
+        if (Array.isArray(evObj.markets)) allMkts.push(...evObj.markets);
+        // Also collect nested market groups (spreads/totals/props) if returned in `groups` or `marketGroups`
+        for (const grp of (evObj.groups || evObj.marketGroups || [])) {
+          if (grp && Array.isArray(grp.markets)) allMkts.push(...grp.markets);
+        }
+        for (const m of allMkts) {
+          const rec = buildParsedRecord(m, evObj, "NBA");
+          if (rec && (!bySlug.has(rec.slug) || rec.pxSrc === "inline_bbo")) {
+            bySlug.set(rec.slug, rec);
+          }
+        }
+      } catch {}
+    }
+  }
+
+  // 3) Live BBO Hydration strictly for today's matched markets (gives verified bid-ask spread for lock engine)
+  const all = Array.from(bySlug.values());
+  const isTodayMarket = (m) => {
+    if (m.evSlug && todayEventSlugs.has(m.evSlug)) return true;
+    if (todayGames.length) {
+      return todayGames.some((g) => matchEventMarketToGame(m, g.awayTeam, g.homeTeam, g.awayAbbr, g.homeAbbr, g.startMs));
+    }
+    return true;
   };
 
-  if (resps[0] && resps[0].status === "fulfilled" && resps[0].value.ok) {
-    try {
-      const evs = extractEventsList(await resps[0].value.json());
-      for (const ev of evs) {
-        for (const m of (ev.markets || [])) {
-          const rec = buildParsedRecord(m, ev, "NBA");
-          if (rec) bySlug.set(rec.slug, rec);
-        }
-      }
-    } catch {}
-  }
-
-  for (let i = 1; i < granted; i++) {
-    const r = resps[i];
-    if (!r || r.status !== "fulfilled" || !r.value.ok) continue;
-    try {
-      const j = await r.value.json();
-      const mkts = Array.isArray(j) ? j : (j.markets || j.data || []);
-      for (const m of mkts) {
-        if (!isNbaBlob(m)) continue;
-        const ev0 = (Array.isArray(m.events) && m.events[0]) ? m.events[0] : null;
-        const rec = buildParsedRecord(m, ev0, "NBA");
-        if (rec && (!bySlug.has(rec.slug) || rec.pxSrc === "inline_bbo")) {
-          bySlug.set(rec.slug, rec);
-        }
-      }
-    } catch {}
-  }
-
-  const all = Array.from(bySlug.values());
-  const nowMs = Date.now();
-  const needBbo = all
-    .filter((m) => m.pxSrc !== "inline_bbo" && (!m.startMs || (m.startMs >= nowMs - 3600000 && m.startMs <= nowMs + 30 * 3600000)))
+  const bboCandidates = all
+    .filter((m) => isTodayMarket(m) && m.pxSrc !== "inline_bbo")
     .sort((a, b) => {
       const rankKind = (k) => k === "ml" ? 1 : (k === "spread" ? 2 : (k === "total" ? 3 : 4));
       if (rankKind(a.kind) !== rankKind(b.kind)) return rankKind(a.kind) - rankKind(b.kind);
       return (b.liq || 0) - (a.liq || 0);
     });
 
-  const maxBbo = Math.min(16, budget.remaining(12));
-  const targets = needBbo.slice(0, maxBbo);
+  const maxBbo = Math.min(20, budget.remaining(4));
+  const targets = bboCandidates.slice(0, maxBbo);
   let bboOk = 0;
 
   if (targets.length) {
     budget.take(targets.length);
     const bResps = await Promise.allSettled(
       targets.map((t) => fetch(`${GW_BASE}/v1/markets/${encodeURIComponent(t.slug)}/bbo`, {
-        headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.0" }
+        headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.2" }
       }))
     );
     for (let i = 0; i < targets.length; i++) {
@@ -319,19 +404,11 @@ export async function fetchPolymarketNba(budget) {
     }
   }
 
+  const todayCount = all.filter(isTodayMarket).length;
   return {
     ok: true,
     maintenance: false,
     markets: all,
-    summary: `${all.length} PM-US NBA mkts (BBO ${bboOk}/${targets.length})`
+    summary: `${todayCount} today mkts (${hydOk} games hyd · BBO ${bboOk}/${targets.length})`
   };
-}
-
-export function matchEventMarketToGame(pm, awayTeam, homeTeam, awayAbbr, homeAbbr) {
-  const aN = norm(awayTeam), hN = norm(homeTeam);
-  const aShort = aN.split(" ").pop(), hShort = hN.split(" ").pop();
-  const blob = `${pm.evTitleNorm} ${pm.o0N} ${pm.o1N} ${pm.slug.replace(/-/g, " ")}`;
-  const hitA = tokMatch(blob, aN) || (aShort && aShort.length >= 4 && blob.includes(aShort)) || (awayAbbr && pm.slug.toLowerCase().includes(`-${awayAbbr.toLowerCase()}-`));
-  const hitH = tokMatch(blob, hN) || (hShort && hShort.length >= 4 && blob.includes(hShort)) || (homeAbbr && pm.slug.toLowerCase().includes(`-${homeAbbr.toLowerCase()}-`));
-  return hitA && hitH;
 }

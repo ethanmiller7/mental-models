@@ -8,7 +8,7 @@ export const SPORT_REGISTRY = [
     name: "NBA",
     active: true,
     markets: ["ML", "Spread", "Total", "Player Props"],
-    modelDesc: "Bottom-up Net Rating + Pace + ESPN Injury Shock Redistribution + NegBin Props",
+    modelDesc: "Bottom-up Net Rating + Pace + Full-Roster Props + Injury Shock Redistribution",
     color: "#F97316"
   },
   {

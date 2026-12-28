@@ -880,3 +880,9 @@ h1, h2, h3, h4, .brand-name {
 .lp-confirm { background: var(--cyan-bg); color: var(--cyan); border: 1px solid var(--cyan-bd); }
 .lp-watch { background: var(--surface-3); color: var(--muted); border: 1px solid var(--border-hi); }
 .lp-warn { background: var(--amber-bg); color: #FCD34D; border: 1px solid var(--amber-bd); }
+
+.mobile-tools { display: none; align-items: center; gap: 8px; }
+@media (max-width: 1020px) {
+  .mobile-tools { display: flex; width: 100%; justify-content: space-between; }
+  .mobile-tools .fee-select { width: auto; flex: 1; padding: 6px 9px; font-size: 12px; }
+}

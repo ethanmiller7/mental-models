@@ -1,5 +1,5 @@
 /**
- * src/index.js - Mental Models V3 Cloudflare Worker (Zero-API + Self-Learning)
+ * src/index.js - Mental Models V3.2 Audited Cloudflare Worker (Zero-API + Self-Learning)
  */
 
 import {
@@ -12,7 +12,7 @@ import { DEFAULT_THETA, SubrequestBudget, getCstParts, prevYmd } from "./math.js
 import { runNbaModel } from "./models/nba.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.1.0";
+const VERSION = "3.2.0";
 
 function jsonResp(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -28,10 +28,10 @@ async function runSlateScan(db) {
   await ensureSchema(db);
   const cst = getCstParts();
   const prev = prevYmd(cst.ymd);
-  const budget = new SubrequestBudget(42);
+  const budget = new SubrequestBudget(44);
   const gen = await getActiveGeneration(db, "NBA");
 
-  const nbaRes = await runNbaModel(cst.dateIso, cst.ymd, prev, gen.weights, budget);
+  const nbaRes = await runNbaModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget);
 
   await saveTodaySlate(db, cst.dateIso, {
     matchups: nbaRes.matchups,
@@ -120,7 +120,7 @@ export default {
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
-    return new Response("Mental Models V3 Worker Online", { status: 200 });
+    return new Response("Mental Models V3.2 Worker Online", { status: 200 });
   },
 
   async scheduled(event, env, ctx) {
@@ -132,9 +132,6 @@ export default {
         return;
       }
 
-      // Adaptive Cron Cadence:
-      // - 5-minute precision whenever any game is inside its pre-tip lineup/lock hot window
-      // - 15-minute idle cadence (:00, :15, :30, :45) when all games are hours away
       const sched = await getTodayScheduleForCadence(env.DB, cst.dateIso);
       const hot = isHotWindowActive(sched.matchups, sched.shocks, Date.now());
       const isQuarterHour = (cst.min % 15) === 0;

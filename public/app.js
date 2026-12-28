@@ -79,12 +79,29 @@ function toast(msg, type = "ok") {
   setTimeout(() => el.remove(), 3400);
 }
 
+function sportColor(sportId) {
+  const sp = (state.board?.sports || []).find((x) => x.id === sportId);
+  return sp?.color || "#F97316";
+}
+
 function renderLockPill(s) {
-  if (!s || !s.lockState || s.lockState === "PASS" || s.lockState === "NO_PRICE" || s.lockState === "STARTED") return "";
-  const cls = s.lockState === "LOCKED" ? "lp-locked"
-    : (s.lockState === "CONFIRMING" ? "lp-confirm"
-    : (s.lockState === "WIDE_BOOK" ? "lp-warn" : "lp-watch"));
-  return `<span class="lock-pill ${cls}" title="${esc(s.lockDetail || "")}">${esc(s.lockLabel || s.lockState)}</span>`;
+  if (!s || s.isStarted) return "";
+  let st = s.lockState || "";
+  let lbl = s.lockLabel || st;
+  let det = s.lockDetail || "";
+
+  // If user lowered fee tier locally so a PASS play became playable, show fee-tier watch status
+  if ((!st || st === "PASS") && s.liveTier && s.liveTier !== "PASS" && s.pmAsk != null) {
+    const pol = state.board?.lockPolicies?.[s.sport];
+    st = "WATCHING";
+    lbl = pol ? `TIER ${state.theta} · LOCKS T-${pol.windowOpenMin}m` : "WATCHING";
+    det = "Actionable at your selected fee tier (public record locks on App 0.11 baseline)";
+  }
+  if (!st || st === "PASS" || st === "NO_PRICE" || st === "STARTED") return "";
+  const cls = st === "LOCKED" ? "lp-locked"
+    : (st === "CONFIRMING" ? "lp-confirm"
+    : ((st === "WIDE_BOOK" || st === "UNVERIFIED_BOOK") ? "lp-warn" : "lp-watch"));
+  return `<span class="lock-pill ${cls}" title="${esc(det)}">${esc(lbl)}</span>`;
 }
 
 function logoHtml(url, name) {
@@ -248,7 +265,7 @@ function renderBoard() {
     return `<article class="sig-card ${s.cardCls}">
       <div class="card-head">
         <div class="card-tags">
-          <span class="league-chip"><span class="sp-dot" style="background:#F97316"></span>${esc(s.sport)}</span>
+          <span class="league-chip"><span class="sp-dot" style="background:${esc(sportColor(s.sport))}"></span>${esc(s.sport)}</span>
           <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? `PROP · ${s.statType}` : s.marketType)}</span>
         </div>
         <span class="time-chip">${esc(s.timeStr)}</span>
@@ -353,7 +370,7 @@ function renderMatchups() {
     return `<div class="game-card ${best ? "has-edge" : ""}">
       <div class="game-summary" data-game-toggle="${esc(g.gameKey)}">
         <div class="gs-teams">
-          <span class="league-chip"><span class="sp-dot" style="background:#F97316"></span>${esc(g.sport)}</span>
+          <span class="league-chip"><span class="sp-dot" style="background:${esc(sportColor(g.sport))}"></span>${esc(g.sport)}</span>
           <div class="gs-team">
             <div class="logo-box">${logoHtml(g.awayLogo, g.awayTeam)}</div>
             <div>
@@ -503,16 +520,27 @@ function renderSimChart(sig, mu, prob) {
   const targetThreshold = isSpreadOrMl ? -line : line;
   const winAbove = isSpreadOrMl ? true : (sig.side !== "under");
 
+  const isDiscreteSkew = (sig.distType === "negbin" || sig.distType === "poisson") && center > 0;
   const bins = 28;
-  const lo = center - (2.6 * sigma), hi = center + (2.6 * sigma);
-  const step = (hi - lo) / bins;
+  const lo = isDiscreteSkew ? Math.max(0, center - (2.1 * sigma)) : (center - (2.6 * sigma));
+  const hi = isDiscreteSkew ? (center + (3.1 * sigma)) : (center + (2.6 * sigma));
+  const step = Math.max(0.15, (hi - lo) / bins);
   const bars = [];
   let maxD = 0;
 
   for (let i = 0; i < bins; i++) {
     const x = lo + (i + 0.5) * step;
-    const z = (x - center) / sigma;
-    const d = Math.exp(-0.5 * z * z);
+    let d = 0;
+    if (isDiscreteSkew && x >= 0) {
+      // Smooth Gamma/Negative-Binomial right-skewed density matching mean=center, variance=sigma^2
+      const shape = Math.max(1.2, (center * center) / (sigma * sigma));
+      const scale = (sigma * sigma) / Math.max(0.25, center);
+      const logD = (shape - 1) * Math.log(Math.max(0.05, x)) - (x / scale);
+      d = Math.exp(Math.max(-40, Math.min(40, logD - ((shape - 1) * Math.log(Math.max(0.05, center)) - (center / scale)))));
+    } else {
+      const z = (x - center) / sigma;
+      d = Math.exp(-0.5 * z * z);
+    }
     if (d > maxD) maxD = d;
     const isHit = winAbove ? (x >= targetThreshold) : (x <= targetThreshold);
     bars.push({ x, d, isHit });
@@ -545,9 +573,11 @@ function renderSimChart(sig, mu, prob) {
   </svg>`;
 
   $("#visMathFormula").classList.toggle("hidden", !state.showMath);
-  $("#visMathFormula").textContent = sig.distType === "negbin"
-    ? `Distribution: Negative Binomial (μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`
-    : `Distribution: Normal(μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · P(Hit) = 1 - Φ((${targetThreshold.toFixed(1)} - ${center.toFixed(2)}) / ${sigma.toFixed(2)}) = ${fmtPct(prob, 2)}`;
+  $("#visMathFormula").textContent = sig.distType === "poisson"
+    ? `Distribution: Poisson(λ = ${center.toFixed(2)}) · Right-Skewed Count Model · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`
+    : (sig.distType === "negbin"
+      ? `Distribution: Negative Binomial (μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · Right-Skewed Stat Model · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`
+      : `Distribution: Normal(μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · P(Hit) = ${fmtPct(prob, 2)} · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`);
 }
 
 function renderSlateMap(signals) {
@@ -606,7 +636,7 @@ function renderShocks() {
     return `<article class="sig-card ${sh.severity === "HIGH" ? "is-mental" : ""}">
       <div class="card-head">
         <div class="card-tags">
-          <span class="league-chip"><span class="sp-dot" style="background:#F97316"></span>${esc(sh.sport)}</span>
+          <span class="league-chip"><span class="sp-dot" style="background:${esc(sportColor(sh.sport))}"></span>${esc(sh.sport)}</span>
           <span class="cat-chip">${esc(sh.team)}</span>
         </div>
         <span class="tier-pill ${sevCls}">${esc(sh.status)}</span>
@@ -684,7 +714,7 @@ function renderLab() {
           <span class="tier-pill ${d.delta > 0 ? "tp-reas" : "tp-pass"}">${esc(d.direction)}</span>
         </div>`).join("")
       : `<div class="roster-row">
-          <span class="muted">Active NBA Priors: Net Rating ×${w.w_net_rating ?? 1} · Home Court +${w.w_home_court ?? 2.4} · Form ×${w.w_recent_form ?? 0.35} · Rest +${w.w_rest_fatigue ?? 1.6} · Injury ×${w.w_injury_shock ?? 1}</span>
+          <span class="muted">Active NBA Priors: Net Rating ×${w.w_net_rating ?? 0.72} · Home Court +${w.w_home_court ?? 2.20} · Form ×${w.w_recent_form ?? 0.30} · Rest +${w.w_rest_fatigue ?? 1.40} · Injury ×${w.w_injury_shock ?? 1.00}</span>
           <span class="mono muted">${r.settled}/10 to Gen ${latest.genNum + 1}</span>
         </div>`;
 
@@ -751,18 +781,22 @@ function renderLab() {
 function bindEvents() {
   $$(".rail-btn, .dock-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
 
-  $("#feeTierSelect").addEventListener("change", async (e) => {
-    state.theta = Number(e.target.value);
+  const onFeeChange = async (val) => {
+    state.theta = Number(val);
+    if ($("#feeTierSelect")) $("#feeTierSelect").value = String(val);
+    if ($("#feeTierSelectMobile")) $("#feeTierSelectMobile").value = String(val);
     const rResp = await fetch(`/api/record?theta=${encodeURIComponent(state.theta)}`);
     if (rResp.ok) state.record = await rResp.json();
     renderAll();
     toast(`Fee tier switched to ${state.theta}`, "ok");
-  });
+  };
+  $("#feeTierSelect").addEventListener("change", (e) => onFeeChange(e.target.value));
+  $("#feeTierSelectMobile")?.addEventListener("change", (e) => onFeeChange(e.target.value));
 
-  $("#refreshBtn").addEventListener("click", async () => {
-    const btn = $("#refreshBtn");
-    btn.disabled = true;
-    btn.textContent = "Syncing...";
+  const onSyncClick = async () => {
+    const b1 = $("#refreshBtn"), b2 = $("#refreshBtnMobile");
+    if (b1) { b1.disabled = true; b1.textContent = "Syncing..."; }
+    if (b2) { b2.disabled = true; b2.textContent = "..."; }
     try {
       const resp = await fetch("/api/refresh", { method: "POST" });
       if (resp.ok) {
@@ -772,10 +806,12 @@ function bindEvents() {
         toast("Refresh failed", "err");
       }
     } finally {
-      btn.disabled = false;
-      btn.textContent = "Sync Now";
+      if (b1) { b1.disabled = false; b1.textContent = "Sync Now"; }
+      if (b2) { b2.disabled = false; b2.textContent = "Sync"; }
     }
-  });
+  };
+  $("#refreshBtn").addEventListener("click", onSyncClick);
+  $("#refreshBtnMobile")?.addEventListener("click", onSyncClick);
 
   $$("#tierGuideBar .tg-chip").forEach((btn) => btn.addEventListener("click", () => {
     state.tierFilter = btn.dataset.tierFilter;
