@@ -4,14 +4,15 @@
 
 import {
   ensureSchema, getActiveGeneration, getBoardPayload, getRecordAndLabPayload,
-  kvGetJson, lockSignalsAndTrackClose, saveTodaySlate
+  getTodayScheduleForCadence, kvGetJson, lockSignalsAndTrackClose, saveTodaySlate
 } from "./db.js";
 import { runGradingAndLearning } from "./grading.js";
+import { isHotWindowActive } from "./lockEngine.js";
 import { DEFAULT_THETA, SubrequestBudget, getCstParts, prevYmd } from "./math.js";
 import { runNbaModel } from "./models/nba.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.0.0";
+const VERSION = "3.1.0";
 
 function jsonResp(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -48,7 +49,7 @@ async function runSlateScan(db) {
     }
   });
 
-  await lockSignalsAndTrackClose(db, cst.dateIso, nbaRes.signals, gen.genNum, Date.now());
+  const lockStats = await lockSignalsAndTrackClose(db, cst.dateIso, nbaRes.signals, nbaRes.shocks, gen.genNum, Date.now());
 
   return {
     ok: true,
@@ -59,6 +60,7 @@ async function runSlateScan(db) {
     signals: nbaRes.signals.length,
     shocks: nbaRes.shocks.length,
     pmSummary: nbaRes.pmSummary,
+    lockStats,
     subrequests: budget.summary()
   };
 }
@@ -127,7 +129,18 @@ export default {
       const cst = getCstParts();
       if (event.cron === "10 * * * *") {
         await runGradingAndLearning(env.DB, cst.ymd);
-      } else {
+        return;
+      }
+
+      // Adaptive Cron Cadence:
+      // - 5-minute precision whenever any game is inside its pre-tip lineup/lock hot window
+      // - 15-minute idle cadence (:00, :15, :30, :45) when all games are hours away
+      const sched = await getTodayScheduleForCadence(env.DB, cst.dateIso);
+      const hot = isHotWindowActive(sched.matchups, sched.shocks, Date.now());
+      const isQuarterHour = (cst.min % 15) === 0;
+      const noGamesCachedYet = sched.matchups.length === 0;
+
+      if (hot || isQuarterHour || noGamesCachedYet) {
         await runSlateScan(env.DB);
       }
     })());

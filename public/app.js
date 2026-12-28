@@ -79,6 +79,14 @@ function toast(msg, type = "ok") {
   setTimeout(() => el.remove(), 3400);
 }
 
+function renderLockPill(s) {
+  if (!s || !s.lockState || s.lockState === "PASS" || s.lockState === "NO_PRICE" || s.lockState === "STARTED") return "";
+  const cls = s.lockState === "LOCKED" ? "lp-locked"
+    : (s.lockState === "CONFIRMING" ? "lp-confirm"
+    : (s.lockState === "WIDE_BOOK" ? "lp-warn" : "lp-watch"));
+  return `<span class="lock-pill ${cls}" title="${esc(s.lockDetail || "")}">${esc(s.lockLabel || s.lockState)}</span>`;
+}
+
 function logoHtml(url, name) {
   const init = String(name || "MM").split(/\s+/).map((w) => w[0]).join("").slice(0, 3).toUpperCase();
   if (url && /^https:\/\//i.test(url)) {
@@ -280,6 +288,7 @@ function renderBoard() {
 
       <div class="card-foot">
         <span class="mono muted" style="font-size:12px;">Max Buy ≤ ${fmtPct(maxBuy, 1)}</span>
+        ${renderLockPill(s)}
         ${s.shockTag ? `<span class="shock-pill">⚡ ${esc(s.shockTag)}</span>` : ""}
         <button class="inspect-btn" data-inspect="${esc(s.sigKey)}">Inspect in Visuals →</button>
       </div>
@@ -328,6 +337,7 @@ function renderMatchups() {
             <div class="gm-left">
               <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? s.statType : s.marketType)}</span>
               <span class="gm-pick">${esc(s.pickLabel)}</span>
+              ${renderLockPill(s)}
             </div>
             <div class="gm-nums">
               <span>Model <strong style="color:var(--text)">${fmtPct(s.modelProb, 1)}</strong></span>
@@ -729,7 +739,7 @@ function renderLab() {
           <td class="num" style="color:var(--cyan)">${fmtPct(p.entryAsk, 1)}</td>
           <td class="num">${fmtPct(p.closeAsk, 1)}</td>
           <td class="num ${p.clv != null ? (p.clv >= 0 ? "pos" : "neg") : ""}">${p.clv != null ? fmtSignedPct(p.clv, 1) : "-"}</td>
-          <td class="mono">G${p.generation}</td>
+          <td class="mono">G${p.generation} <span class="muted" style="font-size:11px;">· ${esc(String(p.lockReason || "LINEUP").split("_")[0])}</span></td>
           <td class="mono ${resCls}" style="font-weight:700;">${esc(p.result)}${p.finalScore ? ` · ${esc(p.finalScore)}` : ""}</td>
         </tr>`;
       }).join("")

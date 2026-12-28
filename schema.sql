@@ -114,7 +114,8 @@ CREATE TABLE IF NOT EXISTS public_record (
   final_score TEXT DEFAULT '',
   start_ms INTEGER NOT NULL DEFAULT 0,
   locked_at INTEGER NOT NULL,
-  graded_at INTEGER
+  graded_at INTEGER,
+  lock_reason TEXT DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_record_status ON public_record(result, date_iso);
 CREATE INDEX IF NOT EXISTS idx_record_sport ON public_record(sport, result);

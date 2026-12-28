@@ -865,3 +865,18 @@ h1, h2, h3, h4, .brand-name {
   .dock-btn small { font-size: 10.5px; font-weight: 600; }
   .dock-btn.active { background: var(--surface-2); color: var(--mint); }
 }
+
+/* Lock-In Engine Status Pills */
+.lock-pill {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 3px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
+.lp-locked { background: var(--mint-bg); color: var(--mint); border: 1px solid var(--mint-bd); }
+.lp-confirm { background: var(--cyan-bg); color: var(--cyan); border: 1px solid var(--cyan-bd); }
+.lp-watch { background: var(--surface-3); color: var(--muted); border: 1px solid var(--border-hi); }
+.lp-warn { background: var(--amber-bg); color: #FCD34D; border: 1px solid var(--amber-bd); }

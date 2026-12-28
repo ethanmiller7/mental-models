@@ -3,6 +3,7 @@
  */
 
 import { DEFAULT_THETA, effectiveCost, r4 } from "./math.js";
+import { LOCK_POLICIES, evaluateSignalLock, runUniversalLockEngine } from "./lockEngine.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
 export const DEFAULT_NBA_WEIGHTS = {
@@ -68,7 +69,8 @@ export async function ensureSchema(db) {
       entry_ask REAL NOT NULL, close_ask REAL, net_edge_at_lock REAL NOT NULL,
       features_json TEXT DEFAULT '{}', generation_num INTEGER NOT NULL DEFAULT 1,
       result TEXT NOT NULL DEFAULT 'Pending', final_score TEXT DEFAULT '',
-      start_ms INTEGER NOT NULL DEFAULT 0, locked_at INTEGER NOT NULL, graded_at INTEGER
+      start_ms INTEGER NOT NULL DEFAULT 0, locked_at INTEGER NOT NULL, graded_at INTEGER,
+      lock_reason TEXT DEFAULT ''
     )`),
     db.prepare("CREATE INDEX IF NOT EXISTS idx_record_status ON public_record(result, date_iso)"),
     db.prepare(`CREATE TABLE IF NOT EXISTS model_generations (
@@ -79,6 +81,11 @@ export async function ensureSchema(db) {
       summary TEXT NOT NULL DEFAULT ''
     )`)
   ]);
+
+  // Safe runtime migration for existing live D1 databases (no manual SQL needed)
+  try {
+    await db.prepare("ALTER TABLE public_record ADD COLUMN lock_reason TEXT DEFAULT ''").run();
+  } catch {}
 
   const g1 = await db.prepare("SELECT gen_num FROM model_generations WHERE gen_num = 1").first();
   if (!g1) {
@@ -204,47 +211,40 @@ export async function saveTodaySlate(db, dateIso, { matchups, signals, shocks, s
   await kvSetJson(db, "LAST_SCAN_META", { ...scanMeta, updatedAtMs: now });
 }
 
-export async function lockSignalsAndTrackClose(db, dateIso, signals, genNum, nowMs) {
-  const stmts = [];
-  for (const s of signals) {
-    if (s.isStarted || !isFinite(Number(s.pmAsk)) || Number(s.pmAsk) <= 0.02 || Number(s.pmAsk) >= 0.98) continue;
-    const recKey = `${dateIso}|${s.sigKey}`;
-    const minsToTip = s.startMs ? ((Number(s.startMs) - nowMs) / 60000) : 999;
+export async function lockSignalsAndTrackClose(db, dateIso, signals, shocks, genNum, nowMs) {
+  return runUniversalLockEngine(db, {
+    dateIso,
+    signals,
+    shocks,
+    genNum,
+    nowMs,
+    kvGetJson,
+    kvSetJson
+  });
+}
 
-    if (s.tier !== "PASS") {
-      stmts.push(db.prepare(
-        `INSERT OR IGNORE INTO public_record (
-          rec_key, date_iso, sport, market_cat, market_type, espn_id, pm_slug,
-          matchup, pick_label, line_val, tier_at_lock, model_prob, entry_ask, close_ask,
-          net_edge_at_lock, features_json, generation_num, result, final_score, start_ms, locked_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', '', ?, ?)`
-      ).bind(
-        recKey, dateIso, s.sport, s.marketCat, s.marketType, s.espnId || "", s.pmSlug || "",
-        s.matchup, s.pickLabel, isFinite(Number(s.lineVal)) ? Number(s.lineVal) : null,
-        s.tier, Number(s.modelProb), Number(s.pmAsk), Number(s.pmAsk),
-        Number(s.baseEdge), JSON.stringify(s.featureVec || {}), genNum, Number(s.startMs || 0), nowMs
-      ));
-    }
-
-    if (minsToTip > 0 && minsToTip <= 90) {
-      stmts.push(db.prepare(
-        "UPDATE public_record SET close_ask = ? WHERE rec_key = ? AND result = 'Pending'"
-      ).bind(Number(s.pmAsk), recKey));
-    }
-  }
-  for (let i = 0; i < stmts.length; i += 50) {
-    await db.batch(stmts.slice(i, i + 50));
-  }
+export async function getTodayScheduleForCadence(db, dateIso) {
+  const [mRes, shRes] = await Promise.all([
+    db.prepare("SELECT sport, start_ms, status FROM matchups WHERE date_iso = ?").bind(dateIso).all(),
+    db.prepare("SELECT sport, status, severity FROM shocks WHERE date_iso = ?").bind(dateIso).all()
+  ]);
+  return { matchups: mRes.results || [], shocks: shRes.results || [] };
 }
 
 export async function getBoardPayload(db, dateIso) {
-  const [matchupsRes, signalsRes, shocksRes, meta, gen] = await Promise.all([
+  const [matchupsRes, signalsRes, shocksRes, lockedRes, watchRaw, meta, gen] = await Promise.all([
     db.prepare("SELECT * FROM matchups WHERE date_iso = ? ORDER BY start_ms ASC, game_key ASC").bind(dateIso).all(),
     db.prepare("SELECT * FROM signals WHERE date_iso = ? ORDER BY base_edge DESC, start_ms ASC").bind(dateIso).all(),
     db.prepare("SELECT * FROM shocks WHERE date_iso = ? ORDER BY ABS(spread_delta) DESC").bind(dateIso).all(),
+    db.prepare("SELECT rec_key, lock_reason FROM public_record WHERE date_iso = ?").bind(dateIso).all(),
+    kvGetJson(db, "SIGNAL_WATCH", null),
     kvGetJson(db, "LAST_SCAN_META", null),
     getActiveGeneration(db, "NBA")
   ]);
+
+  const lockedMap = new Map((lockedRes.results || []).map((r) => [r.rec_key, r.lock_reason || "LINEUP_WINDOW"]));
+  const watchItems = (watchRaw && watchRaw.dateIso === dateIso && watchRaw.items) ? watchRaw.items : {};
+  const nowMs = Date.now();
 
   const safeJson = (s, fb) => { try { return JSON.parse(s); } catch { return fb; } };
 
@@ -306,6 +306,26 @@ export async function getBoardPayload(db, dateIso) {
     isStarted: Number(r.is_started || 0) === 1
   }));
 
+  const shocksByGame = new Map();
+  for (const r of (shocksRes.results || [])) {
+    if (!shocksByGame.has(r.game_key)) shocksByGame.set(r.game_key, []);
+    shocksByGame.get(r.game_key).push({ status: r.status, severity: r.severity });
+  }
+  for (const s of signals) {
+    const recKey = `${dateIso}|${s.sigKey}`;
+    const hasOutShock = (shocksByGame.get(s.gameKey) || []).some((x) => String(x.status || "").toUpperCase() === "OUT");
+    const lInfo = evaluateSignalLock(s, {
+      nowMs,
+      watchEntry: watchItems[s.sigKey] || null,
+      alreadyLockedReason: lockedMap.get(recKey) || "",
+      hasOutShock
+    });
+    s.lockState = lInfo.state;
+    s.lockLabel = lInfo.label;
+    s.lockDetail = lInfo.detail;
+    s.lockReason = lInfo.lockReason;
+  }
+
   const shocks = (shocksRes.results || []).map((r) => ({
     shockKey: r.shock_key,
     dateIso: r.date_iso,
@@ -336,6 +356,7 @@ export async function getBoardPayload(db, dateIso) {
     subrequests: meta ? (meta.subrequests || "") : "",
     activeGeneration: gen.genNum,
     sports: SPORT_REGISTRY,
+    lockPolicies: LOCK_POLICIES,
     matchups,
     signals,
     shocks
@@ -446,6 +467,7 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
     clv: r.close_ask != null ? r4(Number(r.close_ask) - Number(r.entry_ask)) : null,
     netEdge: Number(r.net_edge_at_lock),
     generation: Number(r.generation_num || 1),
+    lockReason: r.lock_reason || "LINEUP_WINDOW",
     result: r.result,
     finalScore: r.final_score || ""
   }));
