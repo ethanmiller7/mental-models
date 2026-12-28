@@ -1,0 +1,827 @@
+/**
+ * public/app.js - Mental Models V3 Client (Zero-API + Visuals Studio + Self-Learning Lab)
+ */
+
+const state = {
+  tab: "board",
+  theta: 0.11,
+  sportFilter: "ALL",
+  matchupSportFilter: "ALL",
+  catFilter: "ALL",
+  tierFilter: "ALL",
+  showPass: false,
+  search: "",
+  visMode: "EXPLORER",
+  selectedSigKey: "",
+  simAskOverride: null,
+  whatIfActive: false,
+  showMath: false,
+  selectedGen: null,
+  expandedGames: new Set(),
+  board: null,
+  record: null
+};
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" }[c]));
+
+const fmtPct = (v, d = 1) => (v == null || !isFinite(Number(v))) ? "-" : `${(Number(v) * 100).toFixed(d)}%`;
+const fmtSignedPct = (v, d = 1) => {
+  if (v == null || !isFinite(Number(v))) return "-";
+  const n = Number(v) * 100;
+  return `${n >= 0 ? "+" : ""}${n.toFixed(d)}%`;
+};
+
+function effectiveCost(ask, theta) {
+  const p = Number(ask);
+  if (!isFinite(p) || p <= 0 || p >= 1) return NaN;
+  return p + (Number(theta) * p * (1 - p));
+}
+
+function calcEdge(modelProb, ask, theta) {
+  const c = effectiveCost(ask, theta);
+  if (!isFinite(Number(modelProb)) || !isFinite(c)) return -9;
+  return Number(modelProb) - c;
+}
+
+function calcMaxBuy(modelProb, theta, minEdge = 0.015) {
+  const target = Number(modelProb) - minEdge;
+  if (!isFinite(target) || target <= 0.01) return 0.01;
+  if (target >= 0.98) return 0.98;
+  const th = Number(theta);
+  if (th <= 0) return target;
+  const b = 1 + th;
+  const disc = (b * b) - (4 * th * target);
+  if (disc < 0) return 0.01;
+  return Math.max(0.01, Math.min(0.98, (b - Math.sqrt(disc)) / (2 * th)));
+}
+
+function classifyTier(edge) {
+  if (!isFinite(edge) || edge < 0.015) return { tier: "PASS", rank: 5, cls: "tp-pass", cardCls: "" };
+  if (edge >= 0.095) return { tier: "ABSOLUTELY MENTAL", rank: 1, cls: "tp-abs", cardCls: "is-abs" };
+  if (edge >= 0.060) return { tier: "MENTAL", rank: 2, cls: "tp-mental", cardCls: "is-mental" };
+  if (edge >= 0.035) return { tier: "REASONABLE EDGE", rank: 3, cls: "tp-reas", cardCls: "is-reas" };
+  return { tier: "SMALL EDGE", rank: 4, cls: "tp-small", cardCls: "" };
+}
+
+function enrichSignal(s) {
+  const edge = (s.pmAsk != null && isFinite(Number(s.pmAsk))) ? calcEdge(s.modelProb, s.pmAsk, state.theta) : -9;
+  const t = classifyTier(edge);
+  return { ...s, liveEdge: edge, liveTier: t.tier, liveRank: t.rank, tierCls: t.cls, cardCls: t.cardCls };
+}
+
+function toast(msg, type = "ok") {
+  const el = document.createElement("div");
+  el.className = `toast ${type}`;
+  el.textContent = msg;
+  $("#toastStack").appendChild(el);
+  setTimeout(() => el.remove(), 3400);
+}
+
+function logoHtml(url, name) {
+  const init = String(name || "MM").split(/\s+/).map((w) => w[0]).join("").slice(0, 3).toUpperCase();
+  if (url && /^https:\/\//i.test(url)) {
+    return `<img src="${esc(url)}" alt="${esc(name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode('${esc(init)}'))" />`;
+  }
+  return esc(init);
+}
+
+/* ==================== NAVIGATION ==================== */
+
+const TAB_TITLES = {
+  board: "Today's Board",
+  matchups: "All Matchups Today",
+  visuals: "Visuals Studio",
+  shocks: "Injury & Scratch Shocks",
+  lab: "Public Record & Self-Learning Lab"
+};
+
+function switchTab(tab) {
+  state.tab = tab;
+  $("#pageTitle").textContent = TAB_TITLES[tab] || "Mental Models";
+  $$(".rail-btn, .dock-btn").forEach((b) => {
+    const active = b.dataset.tab === tab;
+    b.classList.toggle("active", active);
+    b.setAttribute("aria-selected", String(active));
+  });
+  $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
+  if (tab === "visuals") renderVisuals();
+}
+
+function openSignalInVisuals(sigKey) {
+  state.selectedSigKey = sigKey;
+  state.simAskOverride = null;
+  state.whatIfActive = false;
+  state.visMode = "EXPLORER";
+  $$("#visModeCtrl .seg").forEach((b) => b.classList.toggle("active", b.dataset.vmode === "EXPLORER"));
+  switchTab("visuals");
+}
+
+/* ==================== DATA LOADING ==================== */
+
+async function loadAllData() {
+  try {
+    const [bResp, rResp] = await Promise.all([
+      fetch("/api/board"),
+      fetch(`/api/record?theta=${encodeURIComponent(state.theta)}`)
+    ]);
+    if (bResp.ok) state.board = await bResp.json();
+    if (rResp.ok) state.record = await rResp.json();
+    renderAll();
+  } catch (err) {
+    toast("Failed to reach Worker API", "err");
+  }
+}
+
+function renderAll() {
+  renderChrome();
+  renderSportPills();
+  renderBoard();
+  renderMatchups();
+  renderVisuals();
+  renderShocks();
+  renderLab();
+}
+
+function renderChrome() {
+  const b = state.board;
+  if (!b) return;
+  $("#genBadge").textContent = `GEN ${b.activeGeneration || 1} · ZERO-API`;
+  $("#slateDatePill").textContent = `${b.dateIso || "Today"} · ${b.pmSummary || "Public Gateway"}`;
+  $("#syncStamp").textContent = b.pTime ? `${b.pTime} CST` : "LIVE";
+  $("#liveDot").classList.toggle("idle", !b.ready);
+  $("#maintBanner").classList.toggle("hidden", !b.maintenance);
+
+  const preSignals = (b.signals || []).filter((s) => !s.isStarted).map(enrichSignal);
+  const edges = preSignals.filter((s) => s.liveTier !== "PASS");
+  $("#navCountBoard").textContent = String(edges.length);
+  $("#navCountMatchups").textContent = String((b.matchups || []).length);
+  $("#navCountShocks").textContent = String((b.shocks || []).length);
+}
+
+function renderSportPills() {
+  const sports = state.board?.sports || [];
+  const makePills = (activeVal) => [
+    `<button class="sp-pill ${activeVal === "ALL" ? "active" : ""}" data-sport="ALL">All Sports</button>`,
+    ...sports.map((sp) => `
+      <button class="sp-pill ${activeVal === sp.id ? "active" : ""} ${sp.active ? "" : "soon"}" data-sport="${esc(sp.id)}" title="${esc(sp.modelDesc)}">
+        <span class="sp-dot" style="background:${esc(sp.color)}"></span>${esc(sp.name)}${sp.active ? "" : " · Next"}
+      </button>
+    `)
+  ].join("");
+
+  $("#boardSportPills").innerHTML = makePills(state.sportFilter);
+  $("#matchupSportPills").innerHTML = makePills(state.matchupSportFilter);
+
+  $$("#boardSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
+    state.sportFilter = btn.dataset.sport;
+    renderSportPills();
+    renderBoard();
+  }));
+  $$("#matchupSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
+    state.matchupSportFilter = btn.dataset.sport;
+    renderSportPills();
+    renderMatchups();
+  }));
+}
+
+/* ==================== TAB 1: BOARD ==================== */
+
+function renderBoard() {
+  const b = state.board;
+  if (!b) return;
+  const allPre = (b.signals || []).filter((s) => !s.isStarted).map(enrichSignal);
+  const actionable = allPre.filter((s) => s.liveTier !== "PASS");
+
+  const cMental = actionable.filter((s) => s.liveTier === "ABSOLUTELY MENTAL" || s.liveTier === "MENTAL").length;
+  const cReas = actionable.filter((s) => s.liveTier === "REASONABLE EDGE").length;
+  const cSmall = actionable.filter((s) => s.liveTier === "SMALL EDGE").length;
+
+  $("#kpiEdgeTotal").textContent = String(actionable.length);
+  $("#kpiEdgeBreakdown").textContent = `${cMental} Mental+ · ${cReas} Reasonable · ${cSmall} Small`;
+  $("#kpiGamesToday").textContent = String((b.matchups || []).length);
+  const preGames = (b.matchups || []).filter((m) => m.status === "pre").length;
+  $("#kpiGamesMeta").textContent = `${preGames} upcoming · ${(b.matchups || []).length - preGames} started/final`;
+  $("#kpiShockCount").textContent = String((b.shocks || []).length);
+
+  if (state.record) {
+    $("#kpiPublicRec").textContent = `${state.record.wins}-${state.record.losses}`;
+    $("#kpiPublicSub").textContent = `Gen ${b.activeGeneration || 1} · ${state.record.pending} pending`;
+  }
+
+  const q = state.search.trim().toLowerCase();
+  const list = allPre
+    .filter((s) => {
+      if (state.sportFilter !== "ALL" && s.sport !== state.sportFilter) return false;
+      if (state.catFilter !== "ALL" && s.marketCat !== state.catFilter) return false;
+      if (state.tierFilter !== "ALL") {
+        if (s.liveTier !== state.tierFilter) return false;
+      } else if (!state.showPass && s.liveTier === "PASS") {
+        return false;
+      }
+      if (q && !`${s.matchup} ${s.pickLabel} ${s.playerName} ${s.shockTag}`.toLowerCase().includes(q)) return false;
+      return true;
+    })
+    .sort((a, b) => (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge));
+
+  const box = $("#boardCards");
+  if (!list.length) {
+    box.innerHTML = `<div class="empty-card">
+      <strong style="color:var(--text);display:block;margin-bottom:6px;">No edges clear the current Polymarket US fee tier right now</strong>
+      Toggle <strong>Include Pass</strong> above or open the <strong>Matchups</strong> tab to inspect every scheduled game and live model price.
+    </div>`;
+    return;
+  }
+
+  box.innerHTML = list.map((s) => {
+    const hasAsk = s.pmAsk != null && isFinite(s.pmAsk);
+    const maxBuy = calcMaxBuy(s.modelProb, state.theta, 0.015);
+    return `<article class="sig-card ${s.cardCls}">
+      <div class="card-head">
+        <div class="card-tags">
+          <span class="league-chip"><span class="sp-dot" style="background:#F97316"></span>${esc(s.sport)}</span>
+          <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? `PROP · ${s.statType}` : s.marketType)}</span>
+        </div>
+        <span class="time-chip">${esc(s.timeStr)}</span>
+      </div>
+
+      <div class="matchup-bar">
+        <div class="t-side ${s.side === "away" ? "backed" : ""}">
+          <div class="logo-box">${logoHtml(s.awayLogo, s.awayTeam)}</div>
+          <div style="min-width:0"><div class="t-name">${esc(s.awayTeam)}</div><div class="t-role">Away</div></div>
+        </div>
+        <span class="at-sep">@</span>
+        <div class="t-side home ${s.side === "home" ? "backed" : ""}">
+          <div class="logo-box">${logoHtml(s.homeLogo, s.homeTeam)}</div>
+          <div style="min-width:0"><div class="t-name">${esc(s.homeTeam)}</div><div class="t-role">Home</div></div>
+        </div>
+      </div>
+
+      <div class="pick-row">
+        <div class="pick-title">${esc(s.pickLabel)}</div>
+        <span class="tier-pill ${s.tierCls}">${esc(s.liveTier)}</span>
+      </div>
+
+      <div class="nums-3">
+        <div class="num-cell">
+          <span class="num-lbl">Model Win %</span>
+          <span class="num-val mono">${fmtPct(s.modelProb, 1)}</span>
+        </div>
+        <div class="num-cell">
+          <span class="num-lbl">PM-US Ask</span>
+          <span class="num-val mono" style="color:var(--cyan)">${hasAsk ? fmtPct(s.pmAsk, 1) : "Open Soon"}</span>
+        </div>
+        <div class="num-cell">
+          <span class="num-lbl">Net Edge</span>
+          <span class="num-val mono ${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "-"}</span>
+        </div>
+      </div>
+
+      <div class="card-foot">
+        <span class="mono muted" style="font-size:12px;">Max Buy ≤ ${fmtPct(maxBuy, 1)}</span>
+        ${s.shockTag ? `<span class="shock-pill">⚡ ${esc(s.shockTag)}</span>` : ""}
+        <button class="inspect-btn" data-inspect="${esc(s.sigKey)}">Inspect in Visuals →</button>
+      </div>
+    </article>`;
+  }).join("");
+
+  box.querySelectorAll("[data-inspect]").forEach((btn) =>
+    btn.addEventListener("click", () => openSignalInVisuals(btn.dataset.inspect))
+  );
+}
+
+/* ==================== TAB 2: MATCHUPS (EVERY GAME TODAY) ==================== */
+
+function renderMatchups() {
+  const b = state.board;
+  if (!b) return;
+  const games = (b.matchups || []).filter((g) => state.matchupSportFilter === "ALL" || g.sport === state.matchupSportFilter);
+  const sigByGame = new Map();
+  for (const raw of (b.signals || [])) {
+    const s = enrichSignal(raw);
+    if (!sigByGame.has(s.gameKey)) sigByGame.set(s.gameKey, []);
+    sigByGame.get(s.gameKey).push(s);
+  }
+
+  const box = $("#matchupsContainer");
+  if (!games.length) {
+    box.innerHTML = `<div class="empty-card">No scheduled games for this sport filter today.</div>`;
+    return;
+  }
+
+  box.innerHTML = games.map((g) => {
+    const gSigs = (sigByGame.get(g.gameKey) || []).sort((a, b) => (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge));
+    const edges = gSigs.filter((s) => s.liveTier !== "PASS");
+    const best = edges[0];
+    const open = state.expandedGames.has(g.gameKey);
+    const statusLabel = g.status === "post" ? "FINAL" : (g.status === "in" ? "LIVE" : g.timeStr);
+
+    const statusBadge = best
+      ? `<span class="tier-pill ${best.tierCls}">${edges.length} EDGE${edges.length > 1 ? "S" : ""} · ${esc(best.liveTier)}</span>`
+      : `<span class="tier-pill tp-pass">NO EDGES · PASS</span>`;
+
+    const rowsHtml = gSigs.length
+      ? gSigs.map((s) => {
+          const hasAsk = s.pmAsk != null && isFinite(s.pmAsk);
+          return `<div class="gm-row">
+            <div class="gm-left">
+              <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? s.statType : s.marketType)}</span>
+              <span class="gm-pick">${esc(s.pickLabel)}</span>
+            </div>
+            <div class="gm-nums">
+              <span>Model <strong style="color:var(--text)">${fmtPct(s.modelProb, 1)}</strong></span>
+              <span>PM-US <strong style="color:var(--cyan)">${hasAsk ? fmtPct(s.pmAsk, 1) : "-"}</strong></span>
+              <span class="${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "No Ask"}</span>
+              <span class="tier-pill ${s.tierCls}">${esc(s.liveTier)}</span>
+              <button class="inspect-btn" data-inspect="${esc(s.sigKey)}">Visuals →</button>
+            </div>
+          </div>`;
+        }).join("")
+      : `<div class="muted" style="font-size:13px;">Awaiting Polymarket US market open for this game.</div>`;
+
+    return `<div class="game-card ${best ? "has-edge" : ""}">
+      <div class="game-summary" data-game-toggle="${esc(g.gameKey)}">
+        <div class="gs-teams">
+          <span class="league-chip"><span class="sp-dot" style="background:#F97316"></span>${esc(g.sport)}</span>
+          <div class="gs-team">
+            <div class="logo-box">${logoHtml(g.awayLogo, g.awayTeam)}</div>
+            <div>
+              <div class="t-name">${esc(g.awayTeam)}</div>
+              <div class="gs-rec">${esc(g.awayRecord)}${g.meta?.awayB2b ? " · B2B" : ""}</div>
+            </div>
+            ${g.awayScore != null && g.status !== "pre" ? `<span class="gs-score">${g.awayScore}</span>` : ""}
+          </div>
+          <span class="at-sep">@</span>
+          <div class="gs-team">
+            <div class="logo-box">${logoHtml(g.homeLogo, g.homeTeam)}</div>
+            <div>
+              <div class="t-name">${esc(g.homeTeam)}</div>
+              <div class="gs-rec">${esc(g.homeRecord)}${g.meta?.homeB2b ? " · B2B" : ""}</div>
+            </div>
+            ${g.homeScore != null && g.status !== "pre" ? `<span class="gs-score">${g.homeScore}</span>` : ""}
+          </div>
+        </div>
+
+        <div class="gs-right">
+          <span class="time-chip">${esc(statusLabel)}</span>
+          ${statusBadge}
+          <span class="mono muted" style="font-size:12px;">${open ? "Hide ▴" : "Markets ▾"}</span>
+        </div>
+      </div>
+      <div class="game-drawer ${open ? "" : "hidden"}">${rowsHtml}</div>
+    </div>`;
+  }).join("");
+
+  box.querySelectorAll("[data-game-toggle]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const k = el.dataset.gameToggle;
+      if (state.expandedGames.has(k)) state.expandedGames.delete(k);
+      else state.expandedGames.add(k);
+      renderMatchups();
+    });
+  });
+  box.querySelectorAll("[data-inspect]").forEach((btn) =>
+    btn.addEventListener("click", (e) => {
+      e.stopPropagation();
+      openSignalInVisuals(btn.dataset.inspect);
+    })
+  );
+}
+
+/* ==================== TAB 3: VISUALS STUDIO ==================== */
+
+function renderVisuals() {
+  const b = state.board;
+  if (!b || !(b.signals || []).length) {
+    $("#visTitle").textContent = "No live markets loaded yet";
+    return;
+  }
+
+  const all = b.signals.map(enrichSignal).sort((a, b) => (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge));
+  const sel = $("#visPickSelect");
+  if (!state.selectedSigKey || !all.some((x) => x.sigKey === state.selectedSigKey)) {
+    state.selectedSigKey = all[0].sigKey;
+  }
+
+  sel.innerHTML = all.map((s) => {
+    const tag = s.pmAsk != null ? `${fmtSignedPct(s.liveEdge, 1)} · ${s.liveTier}` : "Model Only";
+    return `<option value="${esc(s.sigKey)}" ${s.sigKey === state.selectedSigKey ? "selected" : ""}>${esc(s.sport)} · ${esc(s.pickLabel)} (${esc(tag)})</option>`;
+  }).join("");
+
+  $("#visExplorerPane").classList.toggle("hidden", state.visMode !== "EXPLORER");
+  $("#visMapPane").classList.toggle("hidden", state.visMode !== "MAP");
+
+  if (state.visMode === "MAP") {
+    renderSlateMap(all);
+    return;
+  }
+
+  const sig = all.find((x) => x.sigKey === state.selectedSigKey) || all[0];
+  const baseAsk = (sig.pmAsk != null && isFinite(sig.pmAsk)) ? sig.pmAsk : Math.max(0.05, Math.min(0.95, sig.modelProb - 0.02));
+  const activeAsk = state.simAskOverride != null ? state.simAskOverride : baseAsk;
+
+  let adjProb = sig.modelProb;
+  let adjMu = sig.projMu;
+  if (state.whatIfActive && sig.whatIf) {
+    adjProb = Math.max(0.03, Math.min(0.97, sig.modelProb + Number(sig.whatIf.deltaProb || 0)));
+    if (adjMu != null) adjMu = adjMu + Number(sig.whatIf.deltaMargin || 0);
+  }
+
+  const effCost = effectiveCost(activeAsk, state.theta);
+  const feeOnly = effCost - activeAsk;
+  const netEdge = adjProb - effCost;
+  const maxBuy = calcMaxBuy(adjProb, state.theta, 0.015);
+  const tInfo = classifyTier(netEdge);
+
+  $("#visTitle").textContent = `${sig.pickLabel} · ${sig.matchup}`;
+  const tp = $("#visTierPill");
+  tp.textContent = tInfo.tier;
+  tp.className = `tier-pill ${tInfo.cls}`;
+
+  $("#visPriceNumbers").innerHTML = `
+    <div class="num-cell"><span class="num-lbl">Model Win %</span><span class="num-val mono">${fmtPct(adjProb, 1)}</span></div>
+    <div class="num-cell"><span class="num-lbl">Ask + Fee (${(feeOnly * 100).toFixed(1)}%)</span><span class="num-val mono" style="color:var(--cyan)">${fmtPct(effCost, 1)}</span></div>
+    <div class="num-cell"><span class="num-lbl">Net Edge</span><span class="num-val mono ${netEdge >= 0.015 ? "pos" : "neg"}">${fmtSignedPct(netEdge, 1)}</span></div>
+  `;
+
+  $("#visAskSlider").value = String((activeAsk * 100).toFixed(1));
+  $("#visSliderReadout").textContent = fmtPct(activeAsk, 1);
+  $("#visMaxBuyLabel").textContent = `Max Buy: ${fmtPct(maxBuy, 1)}`;
+
+  $("#visThermoBar").innerHTML = `
+    <div class="thermo-track">
+      <div class="thermo-buyzone" style="width:${(maxBuy * 100).toFixed(1)}%"></div>
+      <div class="thermo-pin" style="left:${(activeAsk * 100).toFixed(1)}%" title="Simulated Ask"></div>
+    </div>
+  `;
+
+  $("#visPricePlain").textContent = netEdge >= 0.015
+    ? `At ${fmtPct(activeAsk, 1)} (plus ${(feeOnly * 100).toFixed(1)}% Polymarket fee), you are buying a ${fmtPct(adjProb, 1)} chance for ${fmtPct(effCost, 1)} — clearing a ${tInfo.tier} threshold. Stop buying above ${fmtPct(maxBuy, 1)}.`
+    : `At ${fmtPct(activeAsk, 1)}, the Polymarket fee pushes your break-even cost to ${fmtPct(effCost, 1)}, leaving no playable edge against the model's ${fmtPct(adjProb, 1)}. Wait for the ask to dip to ${fmtPct(maxBuy, 1)} or lower.`;
+
+  renderSimChart(sig, adjMu, adjProb);
+
+  // Factors + What-If
+  const hasWhatIf = Boolean(sig.whatIf && sig.whatIf.label);
+  $("#visWhatIfWrap").classList.toggle("hidden", !hasWhatIf);
+  if (hasWhatIf) {
+    $("#visWhatIfLabel").textContent = sig.whatIf.label;
+    $("#visWhatIfToggle").checked = state.whatIfActive;
+  }
+
+  const facs = Array.isArray(sig.factors) ? sig.factors : [];
+  const maxAbs = Math.max(2.5, ...facs.map((f) => Math.abs(Number(f.impactPts || 0))));
+  $("#visFactorsList").innerHTML = facs.map((f) => {
+    const v = Number(f.impactPts || 0);
+    const w = Math.min(100, Math.max(6, (Math.abs(v) / maxAbs) * 100));
+    return `<div class="fac-row">
+      <div class="fac-top">
+        <span><strong style="color:var(--text)">${esc(f.label)}</strong> <span class="muted">· ${esc(f.detail || "")}</span></span>
+        <span class="mono ${v >= 0 ? "pos" : "neg"}">${v >= 0 ? "+" : ""}${v.toFixed(2)} pts</span>
+      </div>
+      <div class="fac-bar-bg"><div class="fac-bar-fill" style="width:${w.toFixed(1)}%;background:${v >= 0 ? "var(--mint)" : "var(--rose)"}"></div></div>
+    </div>`;
+  }).join("");
+}
+
+function renderSimChart(sig, mu, prob) {
+  const sigma = Math.max(1.5, Number(sig.projSigma || 11.8));
+  const center = isFinite(Number(mu)) ? Number(mu) : 0;
+  const line = isFinite(Number(sig.lineVal)) ? Number(sig.lineVal) : 0;
+  const isSpreadOrMl = sig.distType === "normal_margin";
+  const targetThreshold = isSpreadOrMl ? -line : line;
+  const winAbove = isSpreadOrMl ? true : (sig.side !== "under");
+
+  const bins = 28;
+  const lo = center - (2.6 * sigma), hi = center + (2.6 * sigma);
+  const step = (hi - lo) / bins;
+  const bars = [];
+  let maxD = 0;
+
+  for (let i = 0; i < bins; i++) {
+    const x = lo + (i + 0.5) * step;
+    const z = (x - center) / sigma;
+    const d = Math.exp(-0.5 * z * z);
+    if (d > maxD) maxD = d;
+    const isHit = winAbove ? (x >= targetThreshold) : (x <= targetThreshold);
+    bars.push({ x, d, isHit });
+  }
+
+  const W = 540, H = 190, padL = 16, padR = 16, padT = 18, padB = 28;
+  const bw = (W - padL - padR) / bins;
+  const barSvg = bars.map((b, i) => {
+    const h = Math.max(4, (b.d / maxD) * (H - padT - padB));
+    const x = padL + i * bw + 1.5;
+    const y = H - padB - h;
+    return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, bw - 3).toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${b.isHit ? "#34D399" : "#253145"}" opacity="${b.isHit ? "0.9" : "0.75"}"/>`;
+  }).join("");
+
+  const threshPct = Math.max(0.03, Math.min(0.97, (targetThreshold - lo) / (hi - lo)));
+  const tx = padL + threshPct * (W - padL - padR);
+  const low80 = (center - 1.28 * sigma).toFixed(1);
+  const high80 = (center + 1.28 * sigma).toFixed(1);
+
+  $("#visSimHeadline").textContent = `${fmtPct(prob, 1)} Chance to Cash (Proj ${center >= 0 && isSpreadOrMl ? "+" : ""}${center.toFixed(1)})`;
+  $("#visRangeText").textContent = `80% Likely Range: ${low80} to ${high80}`;
+
+  $("#visSimChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    ${barSvg}
+    <line x1="${tx.toFixed(1)}" y1="${padT - 6}" x2="${tx.toFixed(1)}" y2="${H - padB + 4}" stroke="#FACC15" stroke-width="2" stroke-dasharray="4 3"/>
+    <text x="${tx.toFixed(1)}" y="11" text-anchor="middle" fill="#FACC15" font-size="11" font-family="IBM Plex Mono">Target ${targetThreshold.toFixed(1)}</text>
+    <text x="${padL}" y="${H - 8}" fill="#7C8CA3" font-size="11" font-family="IBM Plex Mono">${lo.toFixed(0)}</text>
+    <text x="${(W / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#F4F7FB" font-size="11" font-family="IBM Plex Mono">Proj ${center.toFixed(1)}</text>
+    <text x="${W - padR}" y="${H - 8}" text-anchor="end" fill="#7C8CA3" font-size="11" font-family="IBM Plex Mono">${hi.toFixed(0)}</text>
+  </svg>`;
+
+  $("#visMathFormula").classList.toggle("hidden", !state.showMath);
+  $("#visMathFormula").textContent = sig.distType === "negbin"
+    ? `Distribution: Negative Binomial (μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`
+    : `Distribution: Normal(μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · P(Hit) = 1 - Φ((${targetThreshold.toFixed(1)} - ${center.toFixed(2)}) / ${sigma.toFixed(2)}) = ${fmtPct(prob, 2)}`;
+}
+
+function renderSlateMap(signals) {
+  const plotted = signals.filter((s) => s.pmAsk != null && isFinite(s.pmAsk));
+  $("#visMapMeta").textContent = `${plotted.length} priced markets plotted`;
+  const box = $("#visMapSvg");
+  if (!plotted.length) {
+    box.innerHTML = `<div class="empty-card">No live Polymarket US asks available to plot yet.</div>`;
+    return;
+  }
+
+  const W = 760, H = 300, padL = 56, padR = 24, padT = 20, padB = 34;
+  const maxE = Math.max(0.12, ...plotted.map((s) => Math.abs(s.liveEdge)));
+  const minE = -Math.min(0.08, maxE);
+  const sx = (p) => padL + ((Math.max(0.05, Math.min(0.95, p)) - 0.05) / 0.9) * (W - padL - padR);
+  const sy = (e) => padT + (1 - ((Math.max(minE, Math.min(maxE, e)) - minE) / (maxE - minE))) * (H - padT - padB);
+  const yZero = sy(0);
+  const yPlay = sy(0.015);
+
+  const dots = plotted.map((s) => {
+    const col = s.liveTier === "ABSOLUTELY MENTAL" ? "#FACC15" : (s.liveTier === "MENTAL" ? "#A78BFA" : (s.liveTier === "REASONABLE EDGE" ? "#34D399" : (s.liveTier === "SMALL EDGE" ? "#38BDF8" : "#64748B")));
+    return `<g class="map-dot" data-map-pick="${esc(s.sigKey)}" style="cursor:pointer">
+      <circle cx="${sx(s.modelProb).toFixed(1)}" cy="${sy(s.liveEdge).toFixed(1)}" r="${s.liveTier === "PASS" ? 5 : 7.5}" fill="${col}" stroke="#07090D" stroke-width="1.5"/>
+      <title>${esc(`${s.pickLabel} · Win ${fmtPct(s.modelProb, 1)} · Edge ${fmtSignedPct(s.liveEdge, 1)} (${s.liveTier})`)}</title>
+    </g>`;
+  }).join("");
+
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    <rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${Math.max(0, yPlay - padT).toFixed(1)}" fill="rgba(52,211,153,0.06)"/>
+    <line x1="${padL}" y1="${yPlay.toFixed(1)}" x2="${W - padR}" y2="${yPlay.toFixed(1)}" stroke="#34D399" stroke-width="1" stroke-dasharray="5 4"/>
+    <line x1="${padL}" y1="${yZero.toFixed(1)}" x2="${W - padR}" y2="${yZero.toFixed(1)}" stroke="#28354D" stroke-width="1"/>
+    <text x="${padL - 8}" y="${(yPlay + 4).toFixed(1)}" text-anchor="end" fill="#34D399" font-size="11" font-family="IBM Plex Mono">+1.5%</text>
+    <text x="${padL - 8}" y="${(yZero + 4).toFixed(1)}" text-anchor="end" fill="#7C8CA3" font-size="11" font-family="IBM Plex Mono">0.0%</text>
+    <text x="${(W / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#7C8CA3" font-size="11" font-family="IBM Plex Mono">Model Win Probability (5% → 95%)</text>
+    ${dots}
+  </svg>`;
+
+  box.querySelectorAll("[data-map-pick]").forEach((g) =>
+    g.addEventListener("click", () => openSignalInVisuals(g.dataset.mapPick))
+  );
+}
+
+/* ==================== TAB 4: SHOCKS ==================== */
+
+function renderShocks() {
+  const list = state.board?.shocks || [];
+  const box = $("#shocksContainer");
+  if (!list.length) {
+    box.innerHTML = `<div class="empty-card">No high-impact NBA injury or rotation shocks flagged on today's slate right now.</div>`;
+    return;
+  }
+
+  box.innerHTML = list.map((sh) => {
+    const sevCls = sh.status === "OUT" ? "tp-abs" : (sh.status === "DOUBTFUL" ? "tp-mental" : "tp-small");
+    const tmHtml = (sh.teammates || []).map((t) => `<span class="tm-chip">${esc(t.player)} ${esc(t.boostLabel)}</span>`).join("");
+    return `<article class="sig-card ${sh.severity === "HIGH" ? "is-mental" : ""}">
+      <div class="card-head">
+        <div class="card-tags">
+          <span class="league-chip"><span class="sp-dot" style="background:#F97316"></span>${esc(sh.sport)}</span>
+          <span class="cat-chip">${esc(sh.team)}</span>
+        </div>
+        <span class="tier-pill ${sevCls}">${esc(sh.status)}</span>
+      </div>
+
+      <div class="pick-row">
+        <div class="pick-title">${esc(sh.playerName)} <span class="muted" style="font-size:14px;">${esc(sh.position)}</span></div>
+        <span class="mono ${sh.spreadDelta < 0 ? "neg" : "pos"}" style="font-weight:700;">${sh.spreadDelta > 0 ? "+" : ""}${sh.spreadDelta} pts</span>
+      </div>
+
+      <p class="plain-note">${esc(sh.summary)}</p>
+
+      ${tmHtml ? `<div><div class="mini-lbl" style="margin-bottom:6px;">EXPECTED TEAMMATE BOOSTS</div><div class="teammate-list">${tmHtml}</div></div>` : ""}
+
+      <div class="card-foot">
+        <span class="muted" style="font-size:12.5px;">${esc(sh.matchup)}</span>
+        ${sh.linkedSigKey ? `<button class="inspect-btn" data-inspect="${esc(sh.linkedSigKey)}">Inspect Game in Visuals →</button>` : ""}
+      </div>
+    </article>`;
+  }).join("");
+
+  box.querySelectorAll("[data-inspect]").forEach((btn) =>
+    btn.addEventListener("click", () => openSignalInVisuals(btn.dataset.inspect))
+  );
+}
+
+/* ==================== TAB 5: RECORD & SELF-LEARNING LAB ==================== */
+
+function renderLab() {
+  const r = state.record;
+  if (!r) return;
+
+  $("#labRecord").textContent = `${r.wins}-${r.losses}${r.voids ? `-${r.voids}` : ""}`;
+  $("#labWinMeta").textContent = `Win ${r.winPct != null ? fmtPct(r.winPct, 1) : "-"} · Pending: ${r.pending}`;
+  $("#labRoi").innerHTML = r.flatRoi != null
+    ? `<span class="${r.flatRoi >= 0 ? "pos" : "neg"}">${fmtSignedPct(r.flatRoi, 1)}</span>`
+    : "-";
+  $("#labRoiSub").textContent = `Net of ${state.theta} Polymarket fee`;
+  $("#labClv").innerHTML = r.avgClv != null
+    ? `<span class="${r.avgClv >= 0 ? "pos" : "neg"}">${fmtSignedPct(r.avgClv, 2)}</span>`
+    : "-";
+
+  if (r.modelBrier != null && r.polyBrier != null && r.settled >= 5) {
+    const better = r.modelBrier < r.polyBrier;
+    $("#labBrier").innerHTML = `<span class="${better ? "pos" : "neg"}">${r.modelBrier.toFixed(4)}</span>`;
+    $("#labBrierSub").textContent = `vs Poly ${r.polyBrier.toFixed(4)} (${better ? "Model sharper" : "Calibrating"})`;
+  } else {
+    $("#labBrier").textContent = "BUILDING";
+    $("#labBrierSub").textContent = `${r.settled} / 5 graded picks needed`;
+  }
+
+  // Generations
+  const gens = r.generations || [];
+  if (gens.length) {
+    const latest = gens[gens.length - 1];
+    $("#labActiveGenTag").textContent = `GEN ${latest.genNum} ACTIVE`;
+    if (!state.selectedGen || !gens.some((g) => g.genNum === state.selectedGen)) {
+      state.selectedGen = latest.genNum;
+    }
+
+    $("#labGenButtons").innerHTML = gens.map((g) =>
+      `<button class="gen-btn ${g.genNum === state.selectedGen ? "active" : ""}" data-gen="${g.genNum}">Gen ${g.genNum}${g.genNum === latest.genNum ? " · Active" : ""}</button>`
+    ).join("");
+
+    $$("#labGenButtons .gen-btn").forEach((b) => b.addEventListener("click", () => {
+      state.selectedGen = Number(b.dataset.gen);
+      renderLab();
+    }));
+
+    const gObj = gens.find((g) => g.genNum === state.selectedGen) || latest;
+    const w = gObj.weights || {};
+    const deltasHtml = (gObj.deltas || []).length
+      ? gObj.deltas.map((d) => `<div class="roster-row">
+          <span><strong>${esc(d.label)}</strong> <span class="muted mono">${d.from} → ${d.to}</span></span>
+          <span class="tier-pill ${d.delta > 0 ? "tp-reas" : "tp-pass"}">${esc(d.direction)}</span>
+        </div>`).join("")
+      : `<div class="roster-row">
+          <span class="muted">Active NBA Priors: Net Rating ×${w.w_net_rating ?? 1} · Home Court +${w.w_home_court ?? 2.4} · Form ×${w.w_recent_form ?? 0.35} · Rest +${w.w_rest_fatigue ?? 1.6} · Injury ×${w.w_injury_shock ?? 1}</span>
+          <span class="mono muted">${r.settled}/10 to Gen ${latest.genNum + 1}</span>
+        </div>`;
+
+    $("#labGenDetail").innerHTML = `
+      <div style="font-size:14px;color:var(--text);font-weight:600;">${esc(gObj.summary)}</div>
+      ${deltasHtml}
+    `;
+  }
+
+  // 6-Sport Modular Roster
+  const reg = state.board?.sports || [];
+  $("#labSportRoster").innerHTML = (r.sportSummary || []).map((s) => {
+    const meta = reg.find((x) => x.id === s.sport) || { name: s.sport, color: "#64748B", markets: [] };
+    return `<div class="roster-row">
+      <div>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="sp-dot" style="background:${esc(meta.color)}"></span>
+          <strong>${esc(meta.name)}</strong>
+          <span class="cat-chip">${esc((meta.markets || []).join(" · "))}</span>
+        </div>
+      </div>
+      <div class="mono" style="font-size:12.5px;">
+        ${s.active
+          ? `<span class="pos">ACTIVE</span> · ${s.wins}-${s.losses} (${s.pending} pend)`
+          : `<span class="muted">PLUG-IN READY</span>`}
+      </div>
+    </div>`;
+  }).join("");
+
+  // Tier Accuracy
+  $("#labTierStats").innerHTML = (r.tierSummary || []).map((t) => {
+    const cls = t.tier === "ABSOLUTELY MENTAL" ? "tp-abs" : (t.tier === "MENTAL" ? "tp-mental" : (t.tier === "REASONABLE EDGE" ? "tp-reas" : "tp-small"));
+    return `<div class="roster-row">
+      <span class="tier-pill ${cls}">${esc(t.tier)}</span>
+      <span class="mono">${t.wins}-${t.losses} · ROI <strong class="${(t.flatRoi || 0) >= 0 ? "pos" : "neg"}">${t.flatRoi != null ? fmtSignedPct(t.flatRoi, 1) : "-"}</strong></span>
+    </div>`;
+  }).join("");
+
+  // Public Ledger
+  const picks = r.recentPicks || [];
+  $("#labLedgerCount").textContent = `${picks.length} locked picks`;
+  $("#labLedgerBody").innerHTML = picks.length
+    ? picks.map((p) => {
+        const tCls = p.tier === "ABSOLUTELY MENTAL" ? "tp-abs" : (p.tier === "MENTAL" ? "tp-mental" : (p.tier === "REASONABLE EDGE" ? "tp-reas" : "tp-small"));
+        const resCls = p.result === "Win" ? "pos" : (p.result === "Loss" ? "neg" : "muted");
+        return `<tr>
+          <td class="mono">${esc(p.date)}</td>
+          <td class="mono">${esc(p.sport)}</td>
+          <td style="color:var(--text);font-weight:600;">${esc(p.pickLabel)} <span class="muted" style="font-weight:400;">(${esc(p.matchup)})</span></td>
+          <td><span class="tier-pill ${tCls}">${esc(p.tier)}</span></td>
+          <td class="num">${fmtPct(p.modelProb, 1)}</td>
+          <td class="num" style="color:var(--cyan)">${fmtPct(p.entryAsk, 1)}</td>
+          <td class="num">${fmtPct(p.closeAsk, 1)}</td>
+          <td class="num ${p.clv != null ? (p.clv >= 0 ? "pos" : "neg") : ""}">${p.clv != null ? fmtSignedPct(p.clv, 1) : "-"}</td>
+          <td class="mono">G${p.generation}</td>
+          <td class="mono ${resCls}" style="font-weight:700;">${esc(p.result)}${p.finalScore ? ` · ${esc(p.finalScore)}` : ""}</td>
+        </tr>`;
+      }).join("")
+    : `<tr><td colspan="10" style="text-align:center;padding:24px;" class="muted">Locked pre-tip edges will appear here automatically as today's slate updates.</td></tr>`;
+}
+
+/* ==================== EVENTS & BOOT ==================== */
+
+function bindEvents() {
+  $$(".rail-btn, .dock-btn").forEach((b) => b.addEventListener("click", () => switchTab(b.dataset.tab)));
+
+  $("#feeTierSelect").addEventListener("change", async (e) => {
+    state.theta = Number(e.target.value);
+    const rResp = await fetch(`/api/record?theta=${encodeURIComponent(state.theta)}`);
+    if (rResp.ok) state.record = await rResp.json();
+    renderAll();
+    toast(`Fee tier switched to ${state.theta}`, "ok");
+  });
+
+  $("#refreshBtn").addEventListener("click", async () => {
+    const btn = $("#refreshBtn");
+    btn.disabled = true;
+    btn.textContent = "Syncing...";
+    try {
+      const resp = await fetch("/api/refresh", { method: "POST" });
+      if (resp.ok) {
+        await loadAllData();
+        toast("Live slate & grades refreshed", "ok");
+      } else {
+        toast("Refresh failed", "err");
+      }
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "Sync Now";
+    }
+  });
+
+  $$("#tierGuideBar .tg-chip").forEach((btn) => btn.addEventListener("click", () => {
+    state.tierFilter = btn.dataset.tierFilter;
+    $$("#tierGuideBar .tg-chip").forEach((x) => x.classList.toggle("active", x === btn));
+    if (state.tab !== "board") switchTab("board");
+    renderBoard();
+  }));
+
+  $$("#boardCatCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    $$("#boardCatCtrl .seg").forEach((x) => x.classList.remove("active"));
+    btn.classList.add("active");
+    state.catFilter = btn.dataset.cat;
+    renderBoard();
+  }));
+
+  $("#showPassToggle").addEventListener("change", (e) => {
+    state.showPass = e.target.checked;
+    renderBoard();
+  });
+
+  $("#boardSearch").addEventListener("input", (e) => {
+    state.search = e.target.value;
+    renderBoard();
+  });
+
+  $("#visPickSelect").addEventListener("change", (e) => {
+    state.selectedSigKey = e.target.value;
+    state.simAskOverride = null;
+    state.whatIfActive = false;
+    renderVisuals();
+  });
+
+  $$("#visModeCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    $$("#visModeCtrl .seg").forEach((x) => x.classList.remove("active"));
+    btn.classList.add("active");
+    state.visMode = btn.dataset.vmode;
+    renderVisuals();
+  }));
+
+  $("#visAskSlider").addEventListener("input", (e) => {
+    state.simAskOverride = Number(e.target.value) / 100;
+    renderVisuals();
+  });
+
+  $("#visWhatIfToggle").addEventListener("change", (e) => {
+    state.whatIfActive = e.target.checked;
+    renderVisuals();
+  });
+
+  $("#mathToggleBtn").addEventListener("click", () => {
+    state.showMath = !state.showMath;
+    $("#mathToggleBtn").textContent = state.showMath ? "Hide Math Formula" : "Show Math Formula";
+    renderVisuals();
+  });
+}
+
+bindEvents();
+loadAllData();
+setInterval(loadAllData, 90000);

@@ -1,0 +1,393 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#07090D" />
+  <title>Mental Models · Self-Learning Sports Intelligence</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div class="app-layout">
+    <!-- ==================== LEFT NAVIGATION RAIL (DESKTOP) ==================== -->
+    <aside class="rail">
+      <div class="rail-brand">
+        <div class="brand-mark" aria-hidden="true">
+          <svg viewBox="0 0 64 64" fill="none">
+            <rect x="2" y="2" width="60" height="60" rx="16" fill="#0D121C" stroke="#1F2A3C" stroke-width="2"/>
+            <path d="M16 46V21L26.5 34.5L32 27.5L37.5 34.5L48 21V46" stroke="#F8FAFC" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="32" cy="17.5" r="3.4" fill="#34D399"/>
+          </svg>
+        </div>
+        <div>
+          <div class="brand-name">Mental Models</div>
+          <div class="brand-tag mono" id="genBadge">GEN 1 · ZERO-API</div>
+        </div>
+      </div>
+
+      <nav class="rail-nav" role="tablist" aria-label="Main Navigation">
+        <button class="rail-btn active" data-tab="board" role="tab" aria-selected="true">
+          <span class="rail-icon">◈</span>
+          <span>Board</span>
+          <span class="rail-count mono" id="navCountBoard">0</span>
+        </button>
+        <button class="rail-btn" data-tab="matchups" role="tab" aria-selected="false">
+          <span class="rail-icon">◫</span>
+          <span>Matchups</span>
+          <span class="rail-count mono" id="navCountMatchups">0</span>
+        </button>
+        <button class="rail-btn" data-tab="visuals" role="tab" aria-selected="false">
+          <span class="rail-icon">◉</span>
+          <span>Visuals</span>
+        </button>
+        <button class="rail-btn" data-tab="shocks" role="tab" aria-selected="false">
+          <span class="rail-icon">⚡</span>
+          <span>Shocks</span>
+          <span class="rail-count mono" id="navCountShocks">0</span>
+        </button>
+        <button class="rail-btn" data-tab="lab" role="tab" aria-selected="false">
+          <span class="rail-icon">⟐</span>
+          <span>Record &amp; Lab</span>
+        </button>
+      </nav>
+
+      <div class="rail-spacer"></div>
+
+      <div class="rail-card">
+        <div class="rail-card-title">Polymarket US Fee Tier</div>
+        <select id="feeTierSelect" class="fee-select mono" aria-label="Polymarket US Fee Tier">
+          <option value="0.11" selected>App Tier 1 (0.11)</option>
+          <option value="0.10">App Tier 2 (0.10)</option>
+          <option value="0.09">App Tier 3 (0.09)</option>
+          <option value="0.0695">API Taker (0.0695)</option>
+        </select>
+        <div class="rail-card-sub" id="feeImpactHint">Recalculates all edges &amp; max buy prices live.</div>
+      </div>
+
+      <div class="rail-footer">
+        <div class="sync-row">
+          <span class="live-dot" id="liveDot"></span>
+          <span class="mono" id="syncStamp">SYNCING...</span>
+        </div>
+        <button class="sync-btn" id="refreshBtn" title="Pull latest live ESPN + Polymarket US data">Sync Now</button>
+      </div>
+    </aside>
+
+    <!-- ==================== MAIN WORKSPACE ==================== -->
+    <div class="main-col">
+      <!-- TOP CONTEXT BAR + CLICKABLE TIER GUIDE -->
+      <header class="topbar">
+        <div class="topbar-left">
+          <h1 class="page-title" id="pageTitle">Today's Board</h1>
+          <span class="date-pill mono" id="slateDatePill">Loading slate...</span>
+        </div>
+        <div class="tier-guide" id="tierGuideBar" title="Click a tier to filter the Board">
+          <button class="tg-chip tg-abs" data-tier-filter="ABSOLUTELY MENTAL">ABSOLUTELY MENTAL <span>9.5%+</span></button>
+          <button class="tg-chip tg-mental" data-tier-filter="MENTAL">MENTAL <span>6.0%+</span></button>
+          <button class="tg-chip tg-reas" data-tier-filter="REASONABLE EDGE">REASONABLE <span>3.5%+</span></button>
+          <button class="tg-chip tg-small" data-tier-filter="SMALL EDGE">SMALL <span>1.5%+</span></button>
+          <button class="tg-chip tg-pass" data-tier-filter="ALL">ALL</button>
+        </div>
+      </header>
+
+      <div id="maintBanner" class="maint-banner hidden">
+        Polymarket US is currently in its weekly Thursday 6:00–8:00 AM ET maintenance window. Showing last cached prices.
+      </div>
+
+      <main class="content">
+        <!-- ==================== TAB 1: BOARD (ACTIONABLE EDGES) ==================== -->
+        <section class="view active" id="view-board">
+          <div class="kpi-strip">
+            <div class="kpi-box">
+              <div class="kpi-lbl">Actionable Edges</div>
+              <div class="kpi-val mono" id="kpiEdgeTotal">0</div>
+              <div class="kpi-sub" id="kpiEdgeBreakdown">0 Mental+ · 0 Reasonable · 0 Small</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Games Today</div>
+              <div class="kpi-val mono" id="kpiGamesToday">0</div>
+              <div class="kpi-sub" id="kpiGamesMeta">Active pre-tip slate</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Injury Shocks</div>
+              <div class="kpi-val mono" id="kpiShockCount">0</div>
+              <div class="kpi-sub">Active roster &amp; usage shifts</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Model Record</div>
+              <div class="kpi-val mono" id="kpiPublicRec">0-0</div>
+              <div class="kpi-sub" id="kpiPublicSub">Gen 1 · Stake-free validation</div>
+            </div>
+          </div>
+
+          <div class="filter-bar">
+            <div class="sport-pills" id="boardSportPills"></div>
+            <div class="filter-right">
+              <div class="seg-ctrl" id="boardCatCtrl">
+                <button class="seg active" data-cat="ALL">All Markets</button>
+                <button class="seg" data-cat="GAME_LINE">Game Lines</button>
+                <button class="seg" data-cat="PROP">Player Props</button>
+              </div>
+              <label class="toggle-inline">
+                <input type="checkbox" id="showPassToggle" />
+                <span>Include Pass</span>
+              </label>
+              <input type="search" id="boardSearch" class="search-input" placeholder="Search team or player..." autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="cards-grid" id="boardCards">
+            <div class="empty-card">Loading today's live Polymarket US &amp; ESPN board...</div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 2: MATCHUPS (EVERY GAME TODAY) ==================== -->
+        <section class="view" id="view-matchups">
+          <div class="view-intro">
+            <div>
+              <h2>Every Matchup Today</h2>
+              <p>Complete schedule across all active leagues — including games with <strong>NO EDGES · PASS</strong> so you never wonder if a game was skipped.</p>
+            </div>
+            <div class="sport-pills" id="matchupSportPills"></div>
+          </div>
+          <div class="matchups-stack" id="matchupsContainer">
+            <div class="empty-card">Loading today's matchups...</div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 3: VISUALS STUDIO (CALM & INTERACTIVE) ==================== -->
+        <section class="view" id="view-visuals">
+          <div class="visuals-toolbar">
+            <div class="vis-pick-wrap">
+              <label class="mini-lbl" for="visPickSelect">INSPECTING PICK</label>
+              <select id="visPickSelect" class="vis-select"></select>
+            </div>
+            <div class="seg-ctrl" id="visModeCtrl">
+              <button class="seg active" data-vmode="EXPLORER">Pick Explorer</button>
+              <button class="seg" data-vmode="MAP">Today's Slate Map</button>
+            </div>
+          </div>
+
+          <!-- PICK EXPLORER (3 SPACIOUS CARDS) -->
+          <div id="visExplorerPane" class="vis-grid">
+            <!-- CARD 1: PRICE CHECK & MAX BUY PRICE -->
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">1 · PRICE CHECK &amp; MAX BUY PRICE</div>
+                  <h3 id="visTitle">Select a pick above</h3>
+                </div>
+                <span class="tier-pill" id="visTierPill">PASS</span>
+              </div>
+
+              <div class="price-summary-row" id="visPriceNumbers"></div>
+
+              <div class="slider-box">
+                <div class="slider-top">
+                  <span>Simulate Live Polymarket US Ask</span>
+                  <strong class="mono" id="visSliderReadout">50.0%</strong>
+                </div>
+                <input type="range" id="visAskSlider" min="5" max="95" step="0.5" value="50" />
+                <div class="slider-scale mono">
+                  <span>5%</span>
+                  <span id="visMaxBuyLabel">Max Buy: -</span>
+                  <span>95%</span>
+                </div>
+              </div>
+
+              <div class="thermo-wrap" id="visThermoBar"></div>
+              <p class="plain-note" id="visPricePlain"></p>
+            </div>
+
+            <!-- CARD 2: 10,000-GAME SIMULATION -->
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">2 · 10,000-SIMULATION OUTCOME SPREAD</div>
+                  <h3 id="visSimHeadline">Outcome Distribution</h3>
+                </div>
+                <button class="ghost-btn" id="mathToggleBtn">Show Math Formula</button>
+              </div>
+
+              <div class="sim-svg-wrap" id="visSimChart"></div>
+              <div class="sim-legend">
+                <span><i class="swatch sw-hit"></i>Hit Zone (Pick Wins)</span>
+                <span><i class="swatch sw-miss"></i>Miss Zone</span>
+                <span class="mono" id="visRangeText">80% Range: -</span>
+              </div>
+              <div class="math-drawer hidden mono" id="visMathFormula"></div>
+            </div>
+
+            <!-- CARD 3: WHY THE MODEL SEES THIS EDGE + WHAT-IF SWITCH -->
+            <div class="vis-card vis-card-wide">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">3 · WHY THE MODEL SEES THIS EDGE</div>
+                  <h3>Key Drivers &amp; What-If Scenario</h3>
+                </div>
+                <label class="whatif-switch" id="visWhatIfWrap">
+                  <input type="checkbox" id="visWhatIfToggle" />
+                  <span id="visWhatIfLabel">Simulate What-If Scenario</span>
+                </label>
+              </div>
+              <div class="factors-list" id="visFactorsList"></div>
+            </div>
+          </div>
+
+          <!-- FULL SLATE SCATTER MAP -->
+          <div id="visMapPane" class="vis-card hidden">
+            <div class="vis-card-head">
+              <div>
+                <div class="mini-lbl">TODAY'S SLATE MAP</div>
+                <h3>Win Probability vs. Net Edge (Click any dot to inspect)</h3>
+              </div>
+              <span class="mono muted" id="visMapMeta">0 markets plotted</span>
+            </div>
+            <div class="map-svg-wrap" id="visMapSvg"></div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 4: SHOCKS (INJURY & SCRATCH RADAR) ==================== -->
+        <section class="view" id="view-shocks">
+          <div class="view-intro">
+            <div>
+              <h2>Live Injury &amp; Scratch Radar</h2>
+              <p>Tracks Out, Doubtful, and Questionable rotation players, exact point-spread shifts, and teammate usage boosts.</p>
+            </div>
+          </div>
+          <div class="cards-grid" id="shocksContainer">
+            <div class="empty-card">Checking live ESPN injury reports...</div>
+          </div>
+        </section>
+
+        <!-- ==================== TAB 5: RECORD & SELF-LEARNING LAB ==================== -->
+        <section class="view" id="view-lab">
+          <div class="kpi-strip">
+            <div class="kpi-box">
+              <div class="kpi-lbl">All-Time Record</div>
+              <div class="kpi-val mono" id="labRecord">0-0</div>
+              <div class="kpi-sub" id="labWinMeta">Pending: 0 · Stake-free</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Fee-Adjusted Flat ROI</div>
+              <div class="kpi-val mono" id="labRoi">-</div>
+              <div class="kpi-sub" id="labRoiSub">Net of selected Polymarket fee</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Closing Line Value (CLV)</div>
+              <div class="kpi-val mono" id="labClv">-</div>
+              <div class="kpi-sub">Entry ask vs. pre-tip close</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Model vs. Poly Brier</div>
+              <div class="kpi-val mono" id="labBrier">BUILDING</div>
+              <div class="kpi-sub" id="labBrierSub">Lower score = sharper predictions</div>
+            </div>
+          </div>
+
+          <!-- 3-STEP SELF-LEARNING EXPLAINER -->
+          <div class="vis-card">
+            <div class="vis-card-head">
+              <div>
+                <div class="mini-lbl">SELF-LEARNING ENGINE</div>
+                <h3>How Mental Models Improves Automatically</h3>
+              </div>
+              <span class="tag-mint mono" id="labActiveGenTag">GEN 1 ACTIVE</span>
+            </div>
+            <div class="steps-3">
+              <div class="step-box">
+                <div class="step-num mono">01</div>
+                <h4>Lock &amp; Track Close</h4>
+                <p>Every pre-tip edge locks into Cloudflare D1 automatically and records Polymarket's final price right before tip-off.</p>
+              </div>
+              <div class="step-box">
+                <div class="step-num mono">02</div>
+                <h4>Auto-Grade Finals</h4>
+                <p>An hourly Worker cron pulls official ESPN final scores, grades every locked pick, and measures Model vs. Polymarket Brier accuracy.</p>
+              </div>
+              <div class="step-box">
+                <div class="step-num mono">03</div>
+                <h4>Safe Weight Retraining</h4>
+                <p>Every 10+ newly settled games, Ridge-regularized gradient updates gently boost predictive factors and dampen noisy ones.</p>
+              </div>
+            </div>
+
+            <div class="gen-strip" id="labGenButtons"></div>
+            <div class="gen-detail" id="labGenDetail"></div>
+          </div>
+
+          <!-- 6-SPORT MODULAR STATUS + TIER ACCURACY -->
+          <div class="split-2">
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">MODULAR 6-SPORT ROSTER</div>
+                  <h3>Active &amp; Plug-In Engines</h3>
+                </div>
+              </div>
+              <div class="sport-roster" id="labSportRoster"></div>
+            </div>
+
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">VALIDATION BY EDGE TIER</div>
+                  <h3>Tier Accuracy (Fee-Adjusted)</h3>
+                </div>
+              </div>
+              <div class="tier-stats" id="labTierStats"></div>
+            </div>
+          </div>
+
+          <!-- PUBLIC RECORD TABLE -->
+          <div class="vis-card">
+            <div class="vis-card-head">
+              <div>
+                <div class="mini-lbl">PUBLIC VALIDATION LEDGER</div>
+                <h3>Locked Picks History (Stake-Free)</h3>
+              </div>
+              <span class="mono muted" id="labLedgerCount">0 picks</span>
+            </div>
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Date</th>
+                    <th>Sport</th>
+                    <th>Pick</th>
+                    <th>Tier</th>
+                    <th class="num">Model</th>
+                    <th class="num">Entry Ask</th>
+                    <th class="num">Close Ask</th>
+                    <th class="num">CLV</th>
+                    <th>Gen</th>
+                    <th>Result</th>
+                  </tr>
+                </thead>
+                <tbody id="labLedgerBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <!-- MOBILE FLOATING GLASS DOCK -->
+  <nav class="mobile-dock" aria-label="Mobile Navigation">
+    <button class="dock-btn active" data-tab="board"><span>◈</span><small>Board</small></button>
+    <button class="dock-btn" data-tab="matchups"><span>◫</span><small>Matchups</small></button>
+    <button class="dock-btn" data-tab="visuals"><span>◉</span><small>Visuals</small></button>
+    <button class="dock-btn" data-tab="shocks"><span>⚡</span><small>Shocks</small></button>
+    <button class="dock-btn" data-tab="lab"><span>⟐</span><small>Lab</small></button>
+  </nav>
+
+  <div class="toast-stack" id="toastStack"></div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

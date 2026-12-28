@@ -1,0 +1,27 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "mental-models",
+  "main": "src/index.js",
+  "compatibility_date": "2026-12-28",
+  "observability": {
+    "enabled": true
+  },
+  "assets": {
+    "directory": "./public",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  },
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "mental-models-db",
+      "database_id": "d226214b-3ee4-4faa-aaae-150b459c20d5"
+    }
+  ],
+  "triggers": {
+    "crons": [
+      "*/15 * * * *",
+      "10 * * * *"
+    ]
+  }
+}
