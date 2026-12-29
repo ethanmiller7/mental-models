@@ -16,7 +16,7 @@ import {
   negBinOverProb, norm, playerMatch, poissonOverProb, probOverNormal, probSpreadCover,
   r2, r3, r4, sgn, shrinkTowardMarket, tokMatch
 } from "../math.js";
-import { fetchPolymarketNba, matchEventMarketToGame } from "../polymarket.js";
+import { fetchPolymarketNba, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
 
 const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
 const ESPN_STANDINGS = "https://site.api.espn.com/apis/v2/sports/basketball/nba/standings";
@@ -573,12 +573,14 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     // --- A. MONEYLINE (with Bayesian Market Shrinkage + Unbiased Full-Slate Training Log) ---
     let mlHomeAsk = null, mlAwayAsk = null, mlSlug = "", mlBid = null, mlSpread = null;
     if (pmMl) {
-      mlSlug = pmMl.slug;
-      mlSpread = pmMl.bboSpread;
-      const o0IsHome = tokMatch(pmMl.o0N, norm(homeTeam)) || (homeAbbr && canonAbbr(pmMl.o0N) === homeAbbr);
-      mlHomeAsk = o0IsHome ? pmMl.ask0 : pmMl.ask1;
-      mlAwayAsk = o0IsHome ? pmMl.ask1 : pmMl.ask0;
-      mlBid = pmMl.bid0;
+      const o0IsHome = resolveSideIsHome(pmMl, homeTeam, awayTeam, { homeAbbr, awayAbbr });
+      if (o0IsHome !== null) {
+        mlSlug = pmMl.slug;
+        mlSpread = pmMl.bboSpread;
+        mlHomeAsk = o0IsHome ? pmMl.ask0 : pmMl.ask1;
+        mlAwayAsk = o0IsHome ? pmMl.ask1 : pmMl.ask0;
+        mlBid = pmMl.bid0;
+      }
     }
 
     const fairHomeMl = marketFairMid(mlHomeAsk, mlAwayAsk);
@@ -650,7 +652,8 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       const sp = validSp[0] || null;
       let bestSp = null;
       if (sp) {
-        const t0Home = tokMatch(sp.team0, norm(homeTeam)) || (homeAbbr && canonAbbr(sp.team0) === homeAbbr);
+        const t0Home = resolveSideIsHome(sp, homeTeam, awayTeam, { homeAbbr, awayAbbr, side0Override: sp.team0, side1Override: sp.team1 });
+        if (t0Home !== null) {
         const homeLine = t0Home ? sp.line0 : sp.line1;
         const awayLine = -homeLine;
         const askHome = t0Home ? sp.ask0 : sp.ask1;
@@ -677,6 +680,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           ask: pickH ? askHome : askAway,
           cls, shInfo: shH
         };
+        }
       }
       if (bestSp) {
         signals.push({

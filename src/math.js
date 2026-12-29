@@ -150,11 +150,20 @@ export function shrinkTowardMarket(rawProb, marketFairProb, {
     if (rawGap > 0.14) wMkt += 0.14;
     if (rawGap > 0.24) wMkt += 0.10;
     wMkt = Math.max(0.32, Math.min(0.88, wMkt + anchorDelta));
+  } else if (isSoftMarket) {
+    // College Game Lines (no live injury feed): anchor firmly to liquid Polymarket US books,
+    // ramping sharply on large unexplained divergences (>12% / >20%) that almost always reflect
+    // unmodeled college injuries, suspensions, or early-season roster noise.
+    wMkt = isTightBook ? 0.48 : 0.38;
+    if (rawGap > 0.12) wMkt += 0.16;
+    if (rawGap > 0.20) wMkt += 0.14;
+    if (rawGap > 0.28) wMkt += 0.08;
+    wMkt = Math.max(0.30, Math.min(0.86, wMkt + anchorDelta));
   } else {
-    // College openers (isSoftMarket) start slightly lighter on market anchoring than sharp NBA lines
-    wMkt = isSoftMarket ? (isTightBook ? 0.28 : 0.18) : (isTightBook ? 0.34 : 0.22);
+    // Pro Game Lines (NBA with live ESPN injury shock feed — unchanged from audited v3.5!)
+    wMkt = isTightBook ? 0.34 : 0.22;
     if (hasConfirmedOutShock) wMkt *= 0.40;
-    if (!hasConfirmedOutShock && rawGap > 0.12) wMkt = Math.min(0.62, wMkt + 0.16);
+    if (!hasConfirmedOutShock && rawGap > 0.12) wMkt = Math.min(0.60, wMkt + 0.16);
     wMkt = Math.max(0.12, Math.min(0.82, wMkt + anchorDelta));
   }
 

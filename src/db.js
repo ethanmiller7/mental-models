@@ -25,8 +25,8 @@ export const DEFAULT_NBA_WEIGHTS = {
 };
 
 export const DEFAULT_MCBB_WEIGHTS = {
-  w_net_rating: 0.92,
-  w_home_court: 3.40,
+  w_net_rating: 1.00,
+  w_home_court: 3.10,
   w_recent_form: 0.25,
   w_rest_fatigue: 1.25,
   w_injury_shock: 0.00,
@@ -115,6 +115,11 @@ export async function ensureSchema(db) {
       ).bind(sp, Date.now(), JSON.stringify(wObj), msg).run();
     }
   }
+  // Keep MCBB Gen 1 aligned with v3.6.2 un-shrunk SOS ratings if 0 MCBB games have settled yet (no data wiped!)
+  try {
+    await db.prepare("UPDATE model_generations SET weights_json = ? WHERE sport = 'MCBB' AND gen_num = 1 AND settled_n = 0")
+      .bind(JSON.stringify(DEFAULT_MCBB_WEIGHTS)).run();
+  } catch {}
   _schemaReady = true;
 }
 

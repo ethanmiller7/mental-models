@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.6.0" />
+  <link rel="stylesheet" href="/styles.css?v=3.6.2" />
 </head>
 <body>
   <div class="app-layout">
@@ -141,6 +141,9 @@
                 <button class="seg" data-cat="GAME_LINE">Game Lines</button>
                 <button class="seg" data-cat="PROP">Player Props</button>
               </div>
+              <select id="boardSubcatSelect" class="sort-select mono" aria-label="Filter Board Subcategory">
+                <option value="ALL" selected>All Lines &amp; Props</option>
+              </select>
               <div class="seg-ctrl" id="boardSideCtrl">
                 <button class="seg active" data-side="ALL">All Plays</button>
                 <button class="seg" data-side="FAVORITE_EDGE">Favorites</button>
@@ -149,7 +152,11 @@
               <select id="boardSortSelect" class="sort-select mono" aria-label="Sort Board">
                 <option value="EDGE" selected>Sort: Best Edge</option>
                 <option value="ROI">Sort: Best ROI</option>
-                <option value="TIME">Sort: Tip-Off</option>
+                <option value="WIN_PROB">Sort: Highest Win %</option>
+                <option value="ASK_LOW">Sort: Lowest Ask</option>
+                <option value="TIME">Sort: Tip-Off Time</option>
+                <option value="SPORT">Sort: Sport (A–Z)</option>
+                <option value="SUBCAT">Sort: Line / Prop Type</option>
               </select>
               <label class="toggle-inline">
                 <input type="checkbox" id="showPassToggle" />
@@ -171,7 +178,21 @@
               <h2>Every Matchup Today</h2>
               <p>Strictly <strong>pre-game matchups only</strong> (live &amp; settled games vanish automatically at tip-off; verified locked picks move to <strong>Record &amp; Lab</strong>).</p>
             </div>
-            <div class="sport-pills" id="matchupSportPills"></div>
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;width:100%;">
+              <div class="sport-pills" id="matchupSportPills"></div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <select id="matchupSubcatSelect" class="sort-select mono" aria-label="Filter Matchup Markets">
+                  <option value="ALL" selected>All Lines &amp; Props</option>
+                </select>
+                <select id="matchupSortSelect" class="sort-select mono" aria-label="Sort Matchups">
+                  <option value="TIME" selected>Sort: Tip-Off Time</option>
+                  <option value="EDGE">Sort: Best Edge</option>
+                  <option value="SPORT">Sort: Sport (A–Z)</option>
+                  <option value="CLOSEST">Sort: Closest Spread</option>
+                  <option value="TOTAL_HI">Sort: Highest Proj Total</option>
+                </select>
+              </div>
+            </div>
           </div>
           <div class="matchups-stack" id="matchupsContainer">
             <div class="empty-card">Loading today's matchups...</div>
@@ -346,7 +367,16 @@
                 <div class="mini-lbl">PER-SPORT RESULTS &amp; CATEGORY SELF-LEARNING</div>
                 <h3>Game Lines &amp; Player Props Subcategory Breakdown</h3>
               </div>
-              <div class="sport-pills" id="labBreakdownSports"></div>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                <div class="sport-pills" id="labBreakdownSports"></div>
+                <select id="labSubcatSort" class="sort-select mono" aria-label="Sort Subcategories">
+                  <option value="DEFAULT" selected>Sort: Default</option>
+                  <option value="ROI">Sort: Best ROI</option>
+                  <option value="WIN_PCT">Sort: Best Win %</option>
+                  <option value="VOLUME">Sort: Most Picks</option>
+                  <option value="CLV">Sort: Best CLV</option>
+                </select>
+              </div>
             </div>
             <p class="plain-note" style="margin-bottom:4px;">
               Every sport is tracked separately across its exact Game Line and Player Prop subcategories. Once a subcategory reaches <strong>15+ settled picks</strong>, Empirical Bayes self-learning automatically tunes its market anchor and calibration bias.
@@ -400,7 +430,37 @@
                 <div class="mini-lbl">PUBLIC VALIDATION LEDGER</div>
                 <h3>Locked Picks History (Stake-Free)</h3>
               </div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><select id="labLedgerSportFilter" class="sort-select mono" aria-label="Filter Ledger Sport"><option value="ALL" selected>All Sports</option><option value="NBA">NBA</option><option value="MCBB">MCBB</option></select><span class="mono muted" id="labLedgerCount">0 picks</span></div>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <select id="labLedgerSportFilter" class="sort-select mono" aria-label="Filter Ledger Sport">
+                  <option value="ALL" selected>All Sports</option>
+                  <option value="NBA">NBA</option>
+                  <option value="MCBB">MCBB</option>
+                </select>
+                <select id="labLedgerCatFilter" class="sort-select mono" aria-label="Filter Ledger Category">
+                  <option value="ALL" selected>All Markets</option>
+                  <option value="GAME_LINE">Game Lines</option>
+                  <option value="PROP">Player Props</option>
+                </select>
+                <select id="labLedgerSubcatFilter" class="sort-select mono" aria-label="Filter Ledger Subcategory">
+                  <option value="ALL" selected>All Subcategories</option>
+                </select>
+                <select id="labLedgerResFilter" class="sort-select mono" aria-label="Filter Ledger Result">
+                  <option value="ALL" selected>All Results</option>
+                  <option value="Pending">Pending</option>
+                  <option value="Win">Win</option>
+                  <option value="Loss">Loss</option>
+                  <option value="Void">Void</option>
+                </select>
+                <select id="labLedgerSort" class="sort-select mono" aria-label="Sort Ledger">
+                  <option value="NEWEST" selected>Sort: Newest</option>
+                  <option value="EDGE">Sort: Best Edge</option>
+                  <option value="MODEL">Sort: Model Win %</option>
+                  <option value="CLV">Sort: Best CLV</option>
+                  <option value="SPORT">Sort: Sport</option>
+                  <option value="SUBCAT">Sort: Subcategory</option>
+                </select>
+                <span class="mono muted" id="labLedgerCount">0 picks</span>
+              </div>
             </div>
             <div class="table-wrap">
               <table class="data-table">
@@ -438,6 +498,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=3.6.0"></script>
+  <script type="module" src="/app.js?v=3.6.2"></script>
 </body>
 </html>

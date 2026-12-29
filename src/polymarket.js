@@ -119,6 +119,12 @@ function extractMarketSides(m) {
     return {
       o0: String(s0.description || s0.name || s0.label || s0.team?.name || "").trim(),
       o1: String(s1.description || s1.name || s1.label || s1.team?.name || "").trim(),
+      o0TeamName: String(s0.team?.name || s0.team?.alias || "").trim(),
+      o1TeamName: String(s1.team?.name || s1.team?.alias || "").trim(),
+      o0Abbr: String(s0.team?.displayAbbreviation || s0.team?.abbreviation || "").trim().toLowerCase(),
+      o1Abbr: String(s1.team?.displayAbbreviation || s1.team?.abbreviation || "").trim().toLowerCase(),
+      o0Ordering: String(s0.team?.ordering || "").trim().toLowerCase(),
+      o1Ordering: String(s1.team?.ordering || "").trim().toLowerCase(),
       q0, q1,
       side0IsLong: is0Long || !is1Long
     };
@@ -127,6 +133,7 @@ function extractMarketSides(m) {
   return {
     o0: String(outs[0] || "Yes").trim(),
     o1: String(outs[1] || "No").trim(),
+    o0TeamName: "", o1TeamName: "", o0Abbr: "", o1Abbr: "", o0Ordering: "", o1Ordering: "",
     q0: NaN, q1: NaN, side0IsLong: true
   };
 }
@@ -238,6 +245,9 @@ function buildParsedRecord(m, ev, sport, mainLines = null) {
     evSlug: String((ev && ev.slug) || m.eventSlug || ""),
     evTitle, evTitleNorm: norm(evTitle), startMs,
     o0: sInfo.o0, o1: sInfo.o1, o0N: norm(sInfo.o0), o1N: norm(sInfo.o1),
+    o0TeamN: norm(sInfo.o0TeamName), o1TeamN: norm(sInfo.o1TeamName),
+    o0Abbr: sInfo.o0Abbr, o1Abbr: sInfo.o1Abbr,
+    o0Ordering: sInfo.o0Ordering, o1Ordering: sInfo.o1Ordering,
     side0IsLong: sInfo.side0IsLong,
     ask0, ask1, bid0: isFinite(bBid) ? r3(bBid) : null,
     bboSpread, liq: Number(m.liquidity || m.volume || 0), pxSrc,
@@ -282,42 +292,151 @@ const COLLEGE_SYNONYMS = {
   "pittsburgh": ["pitt"], "pitt": ["pittsburgh"],
   "massachusetts": ["umass"], "umass": ["massachusetts"],
   "california": ["cal"], "pennsylvania": ["penn"],
-  "nc state": ["north carolina state"], "north carolina state": ["nc state"]
+  "nc state": ["north carolina state"], "north carolina state": ["nc state"],
+  "miami": ["miami fl"], "miami fl": ["miami"],
+  "miami oh": ["miami ohio"], "miami ohio": ["miami oh"],
+  "st johns": ["saint johns"], "saint johns": ["st johns"],
+  "st marys": ["saint marys"], "saint marys": ["st marys"],
+  "st bonaventure": ["saint bonaventure"], "saint bonaventure": ["st bonaventure"],
+  "st josephs": ["saint josephs"], "saint josephs": ["st josephs"],
+  "st louis": ["saint louis"], "saint louis": ["st louis"]
 };
 
-function teamHitsBlob(blob, teamName, teamAbbr, teamLoc = "") {
+const QUALIFIER_TOKENS = new Set(["state", "tech", "christian", "central", "northern", "southern", "eastern", "western", "international", "atlantic", "pacific", "am", "ohio", "fl", "oh", "mount", "st", "saint"]);
+
+function expandSchoolAliases(teamName, teamLoc = "", teamAbbr = "") {
+  const out = new Set();
   const nFull = norm(teamName);
   const nLoc = norm(teamLoc);
-  const ab = String(teamAbbr || "").toLowerCase();
+  const ab = norm(teamAbbr);
+  if (nFull) out.add(nFull);
+  if (nLoc) out.add(nLoc);
   const parts = nFull.split(" ").filter(Boolean);
-  const mascot = parts.length >= 2 ? parts[parts.length - 1] : "";
-  const schoolOnly = parts.length >= 2 ? parts.slice(0, -1).join(" ") : nFull;
-  const normBlob = ` ${blob} `;
-
-  if (nFull && tokMatch(blob, nFull)) return true;
-  if (nLoc && nLoc.length >= 4 && normBlob.includes(` ${nLoc} `)) return true;
-  if (schoolOnly && schoolOnly.length >= 4 && normBlob.includes(` ${schoolOnly} `)) return true;
-  if (mascot && mascot.length >= 5 && !["state", "tigers", "eagles", "bears", "lions", "hawks", "bulls", "wildcats", "bulldogs", "cougars", "panthers", "wolves", "rebels", "knights", "pirates", "trojans", "spartans", "cardinals", "falcons", "huskies", "raiders", "aggies", "rams", "hornets", "jaguars", "broncos", "bisons", "owls", "saints", "giants", "warriors", "vikings", "mustangs", "flames", "bruins", "pioneers", "colonels", "gaels", "bucs", "bobcats", "rockets", "blazers", "royals", "wolves", "monarchs", "sharks"].includes(mascot) && normBlob.includes(` ${mascot} `)) {
-    return true;
+  if (parts.length >= 2) {
+    out.add(parts.slice(0, -1).join(" ")); // Drop last mascot word
   }
-  if (ab && ab.length >= 3 && normBlob.includes(` ${ab} `)) return true;
+  if (ab && ab.length >= 2) out.add(ab);
 
-  // Handle "st " <-> "saint " and common college abbreviations
-  const stAlt = nLoc.replace(/\bst\b/g, "saint");
-  if (stAlt && stAlt !== nLoc && normBlob.includes(` ${stAlt} `)) return true;
-  const syns = COLLEGE_SYNONYMS[nLoc] || COLLEGE_SYNONYMS[schoolOnly] || [];
-  for (const s of syns) {
-    if (normBlob.includes(` ${s} `)) return true;
+  for (const base of Array.from(out)) {
+    const stAlt = base.replace(/\bst\b/g, "saint");
+    if (stAlt !== base) out.add(stAlt);
+    const sAlt = base.replace(/\bsaint\b/g, "st");
+    if (sAlt !== base) out.add(sAlt);
+    for (const syn of (COLLEGE_SYNONYMS[base] || [])) out.add(syn);
   }
-  return false;
+  return Array.from(out).filter(Boolean);
 }
 
+/**
+ * Scores how cleanly a single Polymarket team label/side matches an ESPN team (0 = no match, 100 = exact).
+ * Strictly blocks qualifier collisions like "Michigan" vs "Michigan State" or "Georgia" vs "Georgia Tech"!
+ */
+function scoreSingleTeamMatch(pmLabel, pmAbbr, teamName, teamLoc = "", teamAbbr = "") {
+  const cand = norm(pmLabel).replace(/\s*[+-]\d+(?:\.\d+)?$/, "").trim();
+  const candAb = norm(pmAbbr);
+  const espnFull = norm(teamName);
+  const espnLoc = norm(teamLoc);
+  const espnAb = norm(teamAbbr);
+  if (!cand && !candAb) return 0;
+
+  // 1) Exact full name match
+  if (cand && espnFull && cand === espnFull) return 100;
+
+  // 2) Exact school/alias match (e.g., "uconn" == "uconn", "michigan state" == "michigan state")
+  const aliases = expandSchoolAliases(teamName, teamLoc, teamAbbr);
+  for (const al of aliases) {
+    if (cand === al) return 90;
+  }
+
+  // 3) Check qualifier conflict! If one string contains "state"/"tech"/"ohio"/"mount" and the other doesn't -> REJECT!
+  if (cand && espnLoc) {
+    const cToks = new Set(cand.split(" "));
+    const eToks = new Set(espnFull.split(" "));
+    for (const q of QUALIFIER_TOKENS) {
+      if (q === "st" || q === "saint") continue;
+      if (cToks.has(q) !== eToks.has(q)) return 0;
+    }
+  }
+
+  // 4) All tokens of cand appear in espnFull (e.g., "Pelicans" inside "New Orleans Pelicans", "Tar Heels" inside "North Carolina Tar Heels")
+  if (cand && cand.length >= 4 && tokMatch(cand, espnFull)) return 75;
+  for (const al of aliases) {
+    if (al.length >= 4 && cand && tokMatch(cand, al)) return 70;
+  }
+
+  // 5) Exact abbreviation match (only >= 3 chars or exact match to espnAb)
+  if (candAb && espnAb && candAb === espnAb) return 65;
+  if (cand && espnAb && cand === espnAb) return 60;
+
+  return 0;
+}
+
+/**
+ * Collision-free game matcher: splits Polymarket event title / sides into 2 distinct teams
+ * and verifies they map 1-to-1 to (awayTeam, homeTeam) — prevents "Michigan" matching "Michigan State"!
+ */
 export function matchEventMarketToGame(pm, awayTeam, homeTeam, awayAbbr, homeAbbr, gameStartMs = 0, awayLoc = "", homeLoc = "") {
   if (gameStartMs && pm.startMs && Math.abs(pm.startMs - gameStartMs) > 18 * 3600000) return false;
-  const blob = norm(`${pm.evTitleNorm} ${pm.o0N} ${pm.o1N} ${String(pm.slug || "").replace(/-/g, " ")} ${String(pm.evSlug || "").replace(/-/g, " ")}`);
-  const hitA = teamHitsBlob(blob, awayTeam, awayAbbr, awayLoc);
-  const hitH = teamHitsBlob(blob, homeTeam, homeAbbr, homeLoc);
+
+  // Prefer matching against explicit two-sided team names when available
+  const sideA = pm.o0TeamN || pm.o0N || "";
+  const sideB = pm.o1TeamN || pm.o1N || "";
+  const isTwoTeamSides = sideA && sideB && !/^(over|under|yes|no)\b/i.test(sideA) && !/^(over|under|yes|no)\b/i.test(sideB);
+
+  let left = "", right = "", leftAb = "", rightAb = "";
+  if (isTwoTeamSides) {
+    left = sideA; right = sideB;
+    leftAb = pm.o0Abbr || ""; rightAb = pm.o1Abbr || "";
+  } else {
+    const rawTitle = String(pm.evTitle || "").trim();
+    const parts = rawTitle.split(/\s+(?:vs\.?|at|@)\s+/i);
+    if (parts.length >= 2) {
+      left = parts[0]; right = parts[1];
+    }
+  }
+
+  if (left && right) {
+    const sLA = scoreSingleTeamMatch(left, leftAb, awayTeam, awayLoc, awayAbbr);
+    const sRH = scoreSingleTeamMatch(right, rightAb, homeTeam, homeLoc, homeAbbr);
+    const sLH = scoreSingleTeamMatch(left, leftAb, homeTeam, homeLoc, homeAbbr);
+    const sRA = scoreSingleTeamMatch(right, rightAb, awayTeam, awayLoc, awayAbbr);
+    if ((sLA >= 60 && sRH >= 60) || (sLH >= 60 && sRA >= 60)) return true;
+    return false;
+  }
+
+  // Fallback only if title couldn't be split
+  const blob = norm(`${pm.evTitleNorm} ${String(pm.evSlug || "").replace(/-/g, " ")}`);
+  const hitA = scoreSingleTeamMatch(blob, "", awayTeam, awayLoc, awayAbbr) >= 70;
+  const hitH = scoreSingleTeamMatch(blob, "", homeTeam, homeLoc, homeAbbr) >= 70;
   return hitA && hitH;
+}
+
+/**
+ * Unambiguous Home/Away side resolver for Moneyline & Spread markets.
+ * Returns:
+ *   true  -> Side 0 is Home (Side 1 is Away)
+ *   false -> Side 0 is Away (Side 1 is Home)
+ *   null  -> Ambiguous / unmatched (CALLER MUST REJECT MARKET — NEVER SILENTLY FLIP!)
+ */
+export function resolveSideIsHome(pm, homeTeam, awayTeam, { homeLoc = "", awayLoc = "", homeAbbr = "", awayAbbr = "", side0Override = "", side1Override = "" } = {}) {
+  const s0 = side0Override || pm.o0TeamN || pm.o0N || "";
+  const s1 = side1Override || pm.o1TeamN || pm.o1N || "";
+  const ab0 = pm.o0Abbr || "";
+  const ab1 = pm.o1Abbr || "";
+
+  const score0Home = scoreSingleTeamMatch(s0, ab0, homeTeam, homeLoc, homeAbbr) + scoreSingleTeamMatch(s1, ab1, awayTeam, awayLoc, awayAbbr);
+  const score0Away = scoreSingleTeamMatch(s0, ab0, awayTeam, awayLoc, awayAbbr) + scoreSingleTeamMatch(s1, ab1, homeTeam, homeLoc, homeAbbr);
+
+  // Add slight tie-breaker bonus if Polymarket's official team.ordering metadata agrees
+  const bonus0Home = (pm.o0Ordering === "home" && pm.o1Ordering === "away") ? 15 : 0;
+  const bonus0Away = (pm.o0Ordering === "away" && pm.o1Ordering === "home") ? 15 : 0;
+
+  const tot0Home = score0Home + bonus0Home;
+  const tot0Away = score0Away + bonus0Away;
+
+  if (tot0Home >= 120 && tot0Home > tot0Away + 20) return true;
+  if (tot0Away >= 120 && tot0Away > tot0Home + 20) return false;
+  return null;
 }
 
 function extractMainLinesFromEvent(ev) {

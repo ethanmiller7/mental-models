@@ -12,7 +12,7 @@ import {
   isPreGame, norm, probOverNormal, probSpreadCover, r2, r3, r4, sgn,
   shrinkTowardMarket, tokMatch
 } from "../math.js";
-import { fetchPolymarketMcbb, matchEventMarketToGame } from "../polymarket.js";
+import { fetchPolymarketMcbb, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
 
 const ESPN_MCBB = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball";
 
@@ -161,7 +161,9 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
 
     const bA = brainTeams[awayId] || brainByName[norm(awayTeam)] || null;
     const bH = brainTeams[homeId] || brainByName[norm(homeTeam)] || null;
-    const bothRated = Boolean(bA && bH && bA.gp >= 3 && bH.gp >= 3);
+    const bothRated = Boolean(bA && bH && bA.gp >= 5 && bH.gp >= 5);
+    // Skip non-D1 / unrated exhibition opponents completely so raw win% never invents fake edges
+    if (hasBrain && !bothRated) continue;
 
     // Fallback win% differential if a non-D1 opponent isn't in Brain yet
     const aWinP = parseRecordWinPct(awayRecord);
@@ -182,10 +184,10 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
     const restDiff = r2(b2bDiff + densityDiff);
     const hcaFlag = isNeutral ? 0 : 1;
 
-    const effNetW = bothRated ? (weights.w_net_rating ?? 0.92) : 0.60;
+    const effNetW = bothRated ? Math.max(0.80, Math.min(1.15, weights.w_net_rating ?? 1.00)) : 0.55;
     const baseHca = hasBrain && isFinite(Number(brainAsset.empHca))
-      ? r2(((weights.w_home_court ?? 3.40) * 0.4) + (Number(brainAsset.empHca) * 0.6))
-      : (weights.w_home_court ?? 3.40);
+      ? r2(((weights.w_home_court ?? 3.10) * 0.4) + (Number(brainAsset.empHca) * 0.6))
+      : (weights.w_home_court ?? 3.10);
 
     const fNet = netDiff * effNetW;
     const fHca = hcaFlag * baseHca;
@@ -238,12 +240,14 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
     // --- A. MONEYLINE ---
     let mlHomeAsk = null, mlAwayAsk = null, mlSlug = "", mlBid = null, mlSpread = null;
     if (pmMl) {
-      mlSlug = pmMl.slug;
-      mlSpread = pmMl.bboSpread;
-      const o0IsHome = tokMatch(pmMl.o0N, norm(homeTeam)) || (homeLoc && tokMatch(pmMl.o0N, norm(homeLoc))) || (homeAbbr && pmMl.o0N === homeAbbr.toLowerCase());
-      mlHomeAsk = o0IsHome ? pmMl.ask0 : pmMl.ask1;
-      mlAwayAsk = o0IsHome ? pmMl.ask1 : pmMl.ask0;
-      mlBid = pmMl.bid0;
+      const o0IsHome = resolveSideIsHome(pmMl, homeTeam, awayTeam, { homeLoc, awayLoc, homeAbbr, awayAbbr });
+      if (o0IsHome !== null) {
+        mlSlug = pmMl.slug;
+        mlSpread = pmMl.bboSpread;
+        mlHomeAsk = o0IsHome ? pmMl.ask0 : pmMl.ask1;
+        mlAwayAsk = o0IsHome ? pmMl.ask1 : pmMl.ask0;
+        mlBid = pmMl.bid0;
+      }
     }
 
     const fairHomeMl = marketFairMid(mlHomeAsk, mlAwayAsk);
@@ -307,13 +311,17 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
       });
       const sp = validSp[0] || null;
       if (sp) {
-        const t0Home = tokMatch(sp.team0, norm(homeTeam)) || (homeLoc && tokMatch(sp.team0, norm(homeLoc))) || (homeAbbr && sp.team0 === homeAbbr.toLowerCase());
+        const t0Home = resolveSideIsHome(sp, homeTeam, awayTeam, {
+          homeLoc, awayLoc, homeAbbr, awayAbbr, side0Override: sp.team0, side1Override: sp.team1
+        });
+        if (t0Home !== null) {
         const homeLine = t0Home ? sp.line0 : sp.line1;
         const awayLine = -homeLine;
         const askHome = t0Home ? sp.ask0 : sp.ask1;
         const askAway = t0Home ? sp.ask1 : sp.ask0;
 
-        const rawCovH = probSpreadCover(homeLine, projHomeMargin, sigmaMargin);
+        const blowoutSigma = r2(sigmaMargin * (1 + Math.max(0, Math.abs(homeLine) - 18) * 0.015));
+        const rawCovH = probSpreadCover(homeLine, projHomeMargin, blowoutSigma);
         const fairCovH = marketFairMid(askHome, askAway);
         const shH = shrinkTowardMarket(rawCovH, fairCovH, {
           bboSpread: sp.bboSpread, hasConfirmedOutShock: false, marketCat: "GAME_LINE",
@@ -349,6 +357,7 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
           factors: buildGameFactors(pickH, { ...shH, rawProb: rawP, prob: modelP }),
           whatIf: gameWhatIf, shockTag: isNeutral ? "NEUTRAL SITE" : "", featureVec, startMs, timeStr, isStarted: false
         });
+        }
       }
     }
 

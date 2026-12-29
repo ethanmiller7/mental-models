@@ -8,8 +8,11 @@ const state = {
   sportFilter: "ALL",
   matchupSportFilter: "ALL",
   catFilter: "ALL",
+  subcatFilter: "ALL",
   sideFilter: "ALL",
   sortBy: "EDGE",
+  matchupSubcatFilter: "ALL",
+  matchupSortBy: "TIME",
   tierFilter: "ALL",
   showPass: false,
   search: "",
@@ -21,7 +24,12 @@ const state = {
   selectedGen: null,
   labBreakdownSport: "NBA",
   labGenSport: "NBA",
+  labSubcatSort: "DEFAULT",
   labLedgerSport: "ALL",
+  labLedgerCat: "ALL",
+  labLedgerSubcat: "ALL",
+  labLedgerRes: "ALL",
+  labLedgerSort: "NEWEST",
   expandedGames: new Set(),
   board: null,
   record: null
@@ -153,6 +161,55 @@ function getPreGameSlate() {
   const signals = (b.signals || []).filter((s) => !s.isStarted && isClientPreGame(s.startMs, "pre") && preKeys.has(s.gameKey));
   const shocks = (b.shocks || []).filter((sh) => preKeys.has(sh.gameKey));
   return { matchups, signals, shocks };
+}
+
+const SUBCAT_ORDER = ["ML", "Spread", "Total", "PTS", "REB", "AST", "3PM", "PRA", "DD", "TD", "SOG", "Goals", "Assists", "Points", "Saves", "Pass Yds", "Rush Yds", "Rec Yds", "Receptions", "Anytime TD"];
+
+function getSignalSubcat(s) {
+  if (!s) return "";
+  return s.marketCat === "PROP" ? String(s.statType || s.marketType || "") : String(s.marketType || "ML");
+}
+
+function subcatRank(sub) {
+  const i = SUBCAT_ORDER.indexOf(sub);
+  return i >= 0 ? i : 99;
+}
+
+function buildSubcatSelectOptions(selectEl, sportFilter, catFilter, currentVal) {
+  if (!selectEl) return "ALL";
+  const sports = state.board?.sports || [];
+  const relevant = sportFilter === "ALL"
+    ? sports.filter((s) => s.active)
+    : sports.filter((s) => s.id === sportFilter);
+
+  const lineSet = new Set();
+  const propSet = new Set();
+  for (const sp of relevant) {
+    for (const ln of (sp.subcats?.lines || ["ML", "Spread", "Total"])) lineSet.add(ln);
+    for (const pr of (sp.subcats?.props || [])) propSet.add(pr);
+  }
+  if (!lineSet.size) ["ML", "Spread", "Total"].forEach((x) => lineSet.add(x));
+
+  const showLines = catFilter !== "PROP";
+  const showProps = catFilter !== "GAME_LINE" && propSet.size > 0;
+  const validVals = new Set(["ALL"]);
+
+  let html = `<option value="ALL">All Lines &amp; Props</option>`;
+  if (showLines) {
+    const arr = Array.from(lineSet).sort((a, b) => subcatRank(a) - subcatRank(b));
+    arr.forEach((x) => validVals.add(x));
+    html += `<optgroup label="Game Lines">${arr.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join("")}</optgroup>`;
+  }
+  if (showProps) {
+    const arr = Array.from(propSet).sort((a, b) => subcatRank(a) - subcatRank(b));
+    arr.forEach((x) => validVals.add(x));
+    html += `<optgroup label="Player Props">${arr.map((x) => `<option value="${esc(x)}">${esc(x)}</option>`).join("")}</optgroup>`;
+  }
+
+  const nextVal = validVals.has(currentVal) ? currentVal : "ALL";
+  selectEl.innerHTML = html;
+  selectEl.value = nextVal;
+  return nextVal;
 }
 
 function getProjScoreDisplay(obj) {
@@ -329,23 +386,33 @@ function renderBoard() {
     $("#kpiPublicSub").textContent = `Gen ${b.activeGeneration || 1} · ${state.record.pending} pending`;
   }
 
+  state.subcatFilter = buildSubcatSelectOptions($("#boardSubcatSelect"), state.sportFilter, state.catFilter, state.subcatFilter);
+
   const q = state.search.trim().toLowerCase();
   const list = allPre
     .filter((s) => {
       if (state.sportFilter !== "ALL" && s.sport !== state.sportFilter) return false;
       if (state.catFilter !== "ALL" && s.marketCat !== state.catFilter) return false;
+      if (state.subcatFilter !== "ALL" && getSignalSubcat(s) !== state.subcatFilter) return false;
       if (state.sideFilter !== "ALL" && s.liveCategory !== state.sideFilter) return false;
       if (state.tierFilter !== "ALL") {
         if (s.liveTier !== state.tierFilter) return false;
       } else if (!state.showPass && !s.livePlayable) {
         return false;
       }
-      if (q && !`${s.matchup} ${s.pickLabel} ${s.playerName} ${s.shockTag} ${s.liveCatLabel}`.toLowerCase().includes(q)) return false;
+      if (q && !`${s.matchup} ${s.pickLabel} ${s.playerName} ${s.shockTag} ${s.liveCatLabel} ${getSignalSubcat(s)}`.toLowerCase().includes(q)) return false;
       return true;
     })
     .sort((a, b) => {
       if (state.sortBy === "ROI") return (b.liveRoi ?? -99) - (a.liveRoi ?? -99);
-      if (state.sortBy === "TIME") return (a.startMs || 9e15) - (b.startMs || 9e15);
+      if (state.sortBy === "WIN_PROB") return (b.modelProb || 0) - (a.modelProb || 0);
+      if (state.sortBy === "ASK_LOW") return (a.pmAsk ?? 9) - (b.pmAsk ?? 9);
+      if (state.sortBy === "TIME") return (a.startMs || 9e15) - (b.startMs || 9e15) || (b.liveEdge - a.liveEdge);
+      if (state.sortBy === "SPORT") return a.sport.localeCompare(b.sport) || (b.liveEdge - a.liveEdge);
+      if (state.sortBy === "SUBCAT") {
+        const ra = subcatRank(getSignalSubcat(a)), rb = subcatRank(getSignalSubcat(b));
+        return ra !== rb ? ra - rb : (b.liveEdge - a.liveEdge);
+      }
       return (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge);
     });
 
@@ -431,14 +498,28 @@ function renderBoard() {
 function renderMatchups() {
   const b = state.board;
   if (!b) return;
+  state.matchupSubcatFilter = buildSubcatSelectOptions($("#matchupSubcatSelect"), state.matchupSportFilter, "ALL", state.matchupSubcatFilter);
   const slate = getPreGameSlate();
-  const games = slate.matchups.filter((g) => state.matchupSportFilter === "ALL" || g.sport === state.matchupSportFilter);
   const sigByGame = new Map();
   for (const raw of slate.signals) {
     const s = enrichSignal(raw);
+    if (state.matchupSubcatFilter !== "ALL" && getSignalSubcat(s) !== state.matchupSubcatFilter) continue;
     if (!sigByGame.has(s.gameKey)) sigByGame.set(s.gameKey, []);
     sigByGame.get(s.gameKey).push(s);
   }
+  const games = slate.matchups
+    .filter((g) => state.matchupSportFilter === "ALL" || g.sport === state.matchupSportFilter)
+    .filter((g) => state.matchupSubcatFilter === "ALL" || (sigByGame.get(g.gameKey) || []).length > 0)
+    .sort((a, b) => {
+      if (state.matchupSortBy === "SPORT") return a.sport.localeCompare(b.sport) || ((a.startMs || 0) - (b.startMs || 0));
+      if (state.matchupSortBy === "CLOSEST") return Math.abs(a.meta?.projHomeMargin ?? 99) - Math.abs(b.meta?.projHomeMargin ?? 99);
+      if (state.matchupSortBy === "TOTAL_HI") return (b.meta?.projTotal ?? 0) - (a.meta?.projTotal ?? 0);
+      if (state.matchupSortBy === "EDGE") {
+        const bestE = (gk) => Math.max(-9, ...(sigByGame.get(gk) || []).map((x) => x.liveEdge));
+        return bestE(b.gameKey) - bestE(a.gameKey);
+      }
+      return (a.startMs || 9e15) - (b.startMs || 9e15);
+    });
 
   const box = $("#matchupsContainer");
   if (!games.length) {
@@ -898,6 +979,16 @@ function renderLab() {
     </div>`;
   };
 
+  const sortSubcatRows = (arr) => {
+    const copy = [...arr];
+    const mode = state.labSubcatSort || "DEFAULT";
+    if (mode === "ROI") return copy.sort((a, b) => (b.flatRoi ?? -99) - (a.flatRoi ?? -99));
+    if (mode === "WIN_PCT") return copy.sort((a, b) => (b.winPct ?? -1) - (a.winPct ?? -1));
+    if (mode === "VOLUME") return copy.sort((a, b) => ((b.wins + b.losses + b.pending) - (a.wins + a.losses + a.pending)));
+    if (mode === "CLV") return copy.sort((a, b) => (b.avgClv ?? -99) - (a.avgClv ?? -99));
+    return copy;
+  };
+
   if (sb) {
     const renderFavCard = (obj) => `
       <div class="roster-row">
@@ -917,7 +1008,7 @@ function renderLab() {
           ROI <strong class="${(gl.flatRoi || 0) >= 0 ? "pos" : "neg"}">${gl.flatRoi != null ? fmtSignedPct(gl.flatRoi, 1) : "-"}</strong>
         </div>
       </div>
-      ${(sb.lineSubs || []).map(renderSubRow).join("")}
+      ${sortSubcatRows(sb.lineSubs || []).map(renderSubRow).join("")}
     `;
 
     if (sb.hasProps && sb.playerProps) {
@@ -932,7 +1023,7 @@ function renderLab() {
             ROI <strong class="${(pp.flatRoi || 0) >= 0 ? "pos" : "neg"}">${pp.flatRoi != null ? fmtSignedPct(pp.flatRoi, 1) : "-"}</strong>
           </div>
         </div>
-        ${(sb.propSubs || []).map(renderSubRow).join("")}
+        ${sortSubcatRows(sb.propSubs || []).map(renderSubRow).join("")}
       `;
     } else {
       $("#labPropsSubBox").innerHTML = `
@@ -1059,9 +1150,26 @@ function renderLab() {
     </div>`;
   }).join("");
 
-  // 6) Public Validation Ledger (with Sport Filter)
+  // 6) Public Validation Ledger (Full Sport + Category + Subcategory + Result Filtering & Sorting)
+  state.labLedgerSubcat = buildSubcatSelectOptions($("#labLedgerSubcatFilter"), state.labLedgerSport, state.labLedgerCat, state.labLedgerSubcat);
   const allPicks = r.recentPicks || [];
-  const picks = state.labLedgerSport === "ALL" ? allPicks : allPicks.filter((p) => p.sport === state.labLedgerSport);
+  const picks = allPicks
+    .filter((p) => {
+      if (state.labLedgerSport !== "ALL" && p.sport !== state.labLedgerSport) return false;
+      if (state.labLedgerCat !== "ALL" && p.marketCat !== state.labLedgerCat) return false;
+      if (state.labLedgerSubcat !== "ALL" && getSignalSubcat(p) !== state.labLedgerSubcat) return false;
+      if (state.labLedgerRes !== "ALL" && p.result !== state.labLedgerRes) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      const m = state.labLedgerSort || "NEWEST";
+      if (m === "EDGE") return (b.netEdge ?? -9) - (a.netEdge ?? -9);
+      if (m === "MODEL") return (b.modelProb ?? 0) - (a.modelProb ?? 0);
+      if (m === "CLV") return (b.clv ?? -9) - (a.clv ?? -9);
+      if (m === "SPORT") return a.sport.localeCompare(b.sport) || ((b.netEdge ?? -9) - (a.netEdge ?? -9));
+      if (m === "SUBCAT") return subcatRank(getSignalSubcat(a)) - subcatRank(getSignalSubcat(b)) || ((b.netEdge ?? -9) - (a.netEdge ?? -9));
+      return 0; // default server order is locked_at DESC (newest first)
+    });
   $("#labLedgerCount").textContent = `${picks.length} locked picks`;
   $("#labLedgerBody").innerHTML = picks.length
     ? picks.map((p) => {
@@ -1146,14 +1254,45 @@ function bindEvents() {
     renderBoard();
   }));
 
+  $("#boardSubcatSelect")?.addEventListener("change", (e) => {
+    state.subcatFilter = e.target.value;
+    renderBoard();
+  });
+  $("#boardSortSelect")?.addEventListener("change", (e) => {
+    state.sortBy = e.target.value;
+    renderBoard();
+  });
+  $("#matchupSubcatSelect")?.addEventListener("change", (e) => {
+    state.matchupSubcatFilter = e.target.value;
+    renderMatchups();
+  });
+  $("#matchupSortSelect")?.addEventListener("change", (e) => {
+    state.matchupSortBy = e.target.value;
+    renderMatchups();
+  });
+  $("#labSubcatSort")?.addEventListener("change", (e) => {
+    state.labSubcatSort = e.target.value;
+    renderLab();
+  });
   $("#labLedgerSportFilter")?.addEventListener("change", (e) => {
     state.labLedgerSport = e.target.value;
     renderLab();
   });
-
-  $("#boardSortSelect").addEventListener("change", (e) => {
-    state.sortBy = e.target.value;
-    renderBoard();
+  $("#labLedgerCatFilter")?.addEventListener("change", (e) => {
+    state.labLedgerCat = e.target.value;
+    renderLab();
+  });
+  $("#labLedgerSubcatFilter")?.addEventListener("change", (e) => {
+    state.labLedgerSubcat = e.target.value;
+    renderLab();
+  });
+  $("#labLedgerResFilter")?.addEventListener("change", (e) => {
+    state.labLedgerRes = e.target.value;
+    renderLab();
+  });
+  $("#labLedgerSort")?.addEventListener("change", (e) => {
+    state.labLedgerSort = e.target.value;
+    renderLab();
   });
 
   $("#showPassToggle").addEventListener("change", (e) => {

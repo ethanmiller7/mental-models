@@ -17,7 +17,7 @@ import { runMcbbModel } from "./models/mcbb.js";
 import { runNbaModel } from "./models/nba.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.6.0";
+const VERSION = "3.6.2";
 const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
