@@ -251,7 +251,7 @@ async function fetchFinishedGamesForSport(sport, ymds) {
  */
 async function maybeAdvanceGenerationForSport(db, sport) {
   const sp = String(sport).toUpperCase();
-  const minBatch = sp === "MCBB" ? 25 : 15;
+  const minBatch = sp === "MCBB" ? 25 : (sp === "CFB" ? 12 : 15);
   const cur = await getActiveGeneration(db, sp);
   const rows = (await db.prepare(
     `SELECT * FROM training_games
@@ -294,7 +294,9 @@ async function maybeAdvanceGenerationForSport(db, sport) {
     ? { w_net_rating: [0.65, 1.15], w_home_court: [2.00, 4.80], w_recent_form: [0.05, 0.55], w_rest_fatigue: [0.50, 2.20] }
     : (sp === "NHL"
       ? { w_net_rating: [0.65, 1.15], w_home_court: [0.08, 0.42], w_recent_form: [0.05, 0.55], w_rest_fatigue: [0.04, 0.30], w_injury_shock: [0.65, 1.40] }
-      : { w_net_rating: [0.50, 1.00], w_home_court: [1.20, 3.20], w_recent_form: [0.10, 0.65], w_rest_fatigue: [0.80, 2.40], w_injury_shock: [0.65, 1.40] });
+      : (sp === "CFB"
+        ? { w_net_rating: [0.70, 1.20], w_home_court: [1.20, 3.80], w_recent_form: [0.05, 0.55] }
+        : { w_net_rating: [0.50, 1.00], w_home_court: [1.20, 3.20], w_recent_form: [0.10, 0.65], w_rest_fatigue: [0.80, 2.40], w_injury_shock: [0.65, 1.40] }));
   const labels = {
     w_net_rating: "SOS Net Rating", w_home_court: "Home Court Advantage",
     w_recent_form: "Recent 10-Game Form", w_rest_fatigue: "Rest / Fatigue Edge", w_injury_shock: "Injury Shock Weight"

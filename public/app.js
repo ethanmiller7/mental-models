@@ -298,7 +298,7 @@ async function loadAllData() {
     if (rResp.ok) state.record = await rResp.json();
     renderAll();
     let tries = 0;
-    while (state.board?.missingSports && state.board.missingSports.length > 0 && tries < 3) {
+    while (state.board?.missingSports && state.board.missingSports.length > 0 && tries < 6) {
       tries++;
       const bNext = await fetch("/api/board");
       if (!bNext.ok) break;
@@ -863,7 +863,7 @@ function renderShocks() {
   const list = getPreGameSlate().shocks;
   const box = $("#shocksContainer");
   if (!list.length) {
-    box.innerHTML = `<div class="empty-card">No high-impact NBA injury or rotation shocks flagged on today's slate right now.</div>`;
+    box.innerHTML = `<div class="empty-card">No high-impact pre-game injury or rotation shocks flagged across active sports right now.</div>`;
     return;
   }
 
@@ -1108,7 +1108,7 @@ function renderLab() {
     const gObj = gens.find((g) => g.genNum === state.selectedGen) || latest;
     const w = gObj.weights || {};
     const fsSp = fbs[state.labGenSport] || { gradedGames: 0 };
-    const reqBatch = state.labGenSport === "MCBB" ? 25 : 15;
+    const reqBatch = state.labGenSport === "MCBB" ? 25 : (state.labGenSport === "CFB" ? 12 : 15);
     const deltasHtml = (gObj.deltas || []).length
       ? gObj.deltas.map((d) => `<div class="roster-row">
           <span><strong>${esc(d.label)}</strong> <span class="muted mono">${d.from} → ${d.to}</span></span>

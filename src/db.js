@@ -46,10 +46,22 @@ export const DEFAULT_NHL_WEIGHTS = {
   sigma_total: 2.45
 };
 
+export const DEFAULT_CFB_WEIGHTS = {
+  w_net_rating: 1.00,
+  w_home_court: 2.40,
+  w_recent_form: 0.25,
+  w_rest_fatigue: 0.00,
+  w_injury_shock: 0.00,
+  w_total_pace: 1.00,
+  sigma_margin: 13.8,
+  sigma_total: 14.2
+};
+
 export function getDefaultWeights(sport = "NBA") {
   const sp = String(sport || "NBA").toUpperCase();
   if (sp === "MCBB") return { ...DEFAULT_MCBB_WEIGHTS };
   if (sp === "NHL") return { ...DEFAULT_NHL_WEIGHTS };
+  if (sp === "CFB") return { ...DEFAULT_CFB_WEIGHTS };
   return { ...DEFAULT_NBA_WEIGHTS };
 }
 
@@ -117,7 +129,7 @@ export async function ensureSchema(db) {
     ["NBA", DEFAULT_NBA_WEIGHTS, "NBA Gen 1 calibrated priors active. Full-slate Ridge retraining runs every 15 settled games."],
     ["MCBB", DEFAULT_MCBB_WEIGHTS, "MCBB Gen 1 D1 SOS priors active. Full-slate Ridge retraining runs every 25 settled games."],
     ["NHL", DEFAULT_NHL_WEIGHTS, "NHL Gen 1 Poisson SOS & Goalie priors active. Full-slate retraining runs every 15 settled games."],
-    ["CFB", { w_net_rating: 0.95, w_home_court: 2.30, w_recent_form: 0.25, w_rest_fatigue: 0.0, w_injury_shock: 0.0, w_total_pace: 1.0, sigma_margin: 13.8, sigma_total: 14.2 }, "CFB Gen 1 FBS SOS bowl/CFP priors active."]
+    ["CFB", DEFAULT_CFB_WEIGHTS, "CFB Gen 1 full-season FBS SOS bowl/CFP priors active. Full-slate retraining runs every 12 settled games."]
   ];
   for (const [sp, wObj, msg] of activeSeeds) {
     const exists = await db.prepare("SELECT gen_num FROM model_generations WHERE sport = ? AND gen_num = 1").bind(sp).first();
@@ -129,10 +141,14 @@ export async function ensureSchema(db) {
       ).bind(sp, Date.now(), JSON.stringify(wObj), msg).run();
     }
   }
-  // Keep MCBB Gen 1 aligned with v3.6.2 un-shrunk SOS ratings if 0 MCBB games have settled yet (no data wiped!)
+  // Auto-heal Gen 1 weights cleanly when 0 games have settled yet (repairs v3.8.0 CFB seed with zero data wipe!)
   try {
-    await db.prepare("UPDATE model_generations SET weights_json = ? WHERE sport = 'MCBB' AND gen_num = 1 AND settled_n = 0")
-      .bind(JSON.stringify(DEFAULT_MCBB_WEIGHTS)).run();
+    await db.batch([
+      db.prepare("UPDATE model_generations SET weights_json = ? WHERE sport = 'MCBB' AND gen_num = 1 AND settled_n = 0")
+        .bind(JSON.stringify(DEFAULT_MCBB_WEIGHTS)),
+      db.prepare("UPDATE model_generations SET weights_json = ?, summary = ? WHERE sport = 'CFB' AND gen_num = 1 AND settled_n = 0")
+        .bind(JSON.stringify(DEFAULT_CFB_WEIGHTS), "CFB Gen 1 full-season FBS SOS bowl/CFP priors active. Full-slate retraining runs every 12 settled games.")
+    ]);
   } catch {}
   _schemaReady = true;
 }

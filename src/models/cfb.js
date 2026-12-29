@@ -1,9 +1,11 @@
 /**
- * src/models/cfb.js - Model #4: College Football Engine (V3.8)
- * - Strictly Game Lines Only: ML, Spread (single main line), Total (single main line). Zero player props.
- * - Bowl & CFP Neutral-Site Aware (0 HCA on neutral bowl/CFP venues).
- * - Powered by free GitHub Actions FBS SOS Quant Brain (`public/data/cfb_brain.json`),
- *   strong college market anchoring (`isSoftMarket: true`), and Category-Level Self-Learning.
+ * src/models/cfb.js - Model #4: College Football Engine (V3.8.1 Audited)
+ * - Strictly Game Lines Only: ML, Spread (single official main line), Total (single official main line).
+ * - Strictly Pre-Game Only (`isPreGame(startMs, status, nowMs)`).
+ * - Neutral-Site Bowl & CFP Aware (`0` HCA on neutral venues).
+ * - Powered by full-season FBS SOS Quant Brain (`public/data/cfb_brain.json`),
+ *   blowout spread variance scaling, strong college market anchor (`isSoftMarket: true`),
+ *   and Category-Level Self-Learning (`catCalMap`).
  */
 
 import {
@@ -11,7 +13,7 @@ import {
   isPreGame, norm, probOverNormal, probSpreadCover, r2, r3, r4, sgn,
   shrinkTowardMarket
 } from "../math.js";
-import { fetchPolymarketLeague, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
+import { fetchPolymarketCfb, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
 
 const ESPN_CFB = "https://site.api.espn.com/apis/site/v2/sports/football/college-football";
 
@@ -28,7 +30,7 @@ function espnCfbLogo(team) {
 async function fetchJsonSafe(url, budget) {
   if (budget && budget.take(1) < 1) return null;
   try {
-    const r = await fetch(url, { headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.8" } });
+    const r = await fetch(url, { headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.8.1" } });
     if (!r.ok) return null;
     return await r.json();
   } catch {
@@ -45,7 +47,7 @@ function marketFairMid(askSide, askOpp) {
 
 export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget, brainAsset = null, catCalMap = {}) {
   const nowMs = Date.now();
-  const hasBrain = Boolean(brainAsset && brainAsset.gamesAnalyzed > 40 && brainAsset.teams && Object.keys(brainAsset.teams).length >= 50);
+  const hasBrain = Boolean(brainAsset && brainAsset.gamesAnalyzed > 60 && brainAsset.teams && Object.keys(brainAsset.teams).length >= 60);
   const brainTeams = hasBrain ? brainAsset.teams : {};
   const brainByName = {};
   if (hasBrain) {
@@ -82,7 +84,7 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
   }
 
   const pmRes = todayGamesMeta.length
-    ? await fetchPolymarketLeague("cfb", "CFB", budget, todayGamesMeta, { maxHydrate: 12, includeProps: false })
+    ? await fetchPolymarketCfb(budget, todayGamesMeta)
     : { ok: true, maintenance: false, markets: [], summary: "0 pre-game bowls" };
   const pmMarkets = pmRes.markets || [];
 
@@ -90,6 +92,7 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
   const signals = [];
   const shocks = [];
   const trainingGames = [];
+  let matchedToPm = 0;
 
   const lgPpg = (hasBrain && isFinite(Number(brainAsset.leaguePpg))) ? Number(brainAsset.leaguePpg) : 27.5;
   const calMl = catCalMap["CFB|GAME_LINE|ML"] || null;
@@ -128,12 +131,18 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
     const gamePm = pmMarkets.filter((pm) =>
       pm.kind !== "prop" && matchEventMarketToGame(pm, awayTeam, homeTeam, awayAbbr, homeAbbr, startMs, awayLoc, homeLoc)
     );
-    const pmMl = gamePm.find((m) => m.kind === "ml");
-    const pmSpreads = gamePm.filter((m) => m.kind === "spread");
-    const pmTotals = gamePm.filter((m) => m.kind === "total");
+    if (!gamePm.length) continue;
+    matchedToPm++;
 
     const bA = brainTeams[awayId] || brainByName[norm(awayTeam)] || null;
     const bH = brainTeams[homeId] || brainByName[norm(homeTeam)] || null;
+    const bothRated = Boolean(bA && bH && bA.gp >= 4 && bH.gp >= 4);
+    // Guardrail: never invent fake edges on unrated / FCS opponents defaulting to sosNet = 0!
+    if (hasBrain && !bothRated) continue;
+
+    const pmMl = gamePm.find((m) => m.kind === "ml");
+    const pmSpreads = gamePm.filter((m) => m.kind === "spread");
+    const pmTotals = gamePm.filter((m) => m.kind === "total");
 
     const aNet = bA ? Number(bA.sosNet) : 0;
     const hNet = bH ? Number(bH.sosNet) : 0;
@@ -141,38 +150,75 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
     const aDef = bA ? Number(bA.sosDef) : lgPpg;
     const hOff = bH ? Number(bH.sosOff) : lgPpg;
     const hDef = bH ? Number(bH.sosDef) : lgPpg;
+    const aL6 = bA ? Number(bA.l6Pct) : 0.5;
+    const hL6 = bH ? Number(bH.l6Pct) : 0.5;
 
     const netDiff = r2(hNet - aNet);
-    const formDiff = r2(((bH?.l6Pct ?? 0.5) - (bA?.l6Pct ?? 0.5)) * 4.0);
+    const formDiff = r2((hL6 - aL6) * 4.0);
     const hcaFlag = isNeutral ? 0 : 1;
-    const baseHca = hasBrain && isFinite(Number(brainAsset.empHca)) ? Number(brainAsset.empHca) : 2.3;
-    const fNet = netDiff * (weights.w_net_rating ?? 0.95);
+
+    const effNetW = bothRated ? Math.max(0.75, Math.min(1.18, weights.w_net_rating ?? 1.00)) : 0.55;
+    const baseHca = hasBrain && isFinite(Number(brainAsset.empHca))
+      ? r2(((weights.w_home_court ?? 2.40) * 0.4) + (Number(brainAsset.empHca) * 0.6))
+      : (weights.w_home_court ?? 2.40);
+
+    const fNet = netDiff * effNetW;
     const fHca = hcaFlag * baseHca;
     const fForm = formDiff * (weights.w_recent_form ?? 0.25);
 
     const projHomeMargin = r2(fNet + fHca + fForm);
-    const sigmaMargin = hasBrain && isFinite(Number(brainAsset.empSigmaMargin)) ? Number(brainAsset.empSigmaMargin) : 13.8;
-    const sigmaTotal = hasBrain && isFinite(Number(brainAsset.empSigmaTotal)) ? Number(brainAsset.empSigmaTotal) : 14.2;
+    const sigmaMargin = hasBrain && isFinite(Number(brainAsset.empSigmaMargin))
+      ? Number(brainAsset.empSigmaMargin)
+      : Number(weights.sigma_margin || 13.8);
+    const sigmaTotal = hasBrain && isFinite(Number(brainAsset.empSigmaTotal))
+      ? Number(brainAsset.empSigmaTotal)
+      : Number(weights.sigma_total || 14.2);
 
-    const expHomePts = lgPpg + ((hOff - lgPpg) + (aDef - lgPpg));
-    const expAwayPts = lgPpg + ((aOff - lgPpg) + (hDef - lgPpg));
+    const totScale = bothRated ? 1.0 : 0.65;
+    const expHomePts = lgPpg + ((hOff - lgPpg) + (aDef - lgPpg)) * totScale;
+    const expAwayPts = lgPpg + ((aOff - lgPpg) + (hDef - lgPpg)) * totScale;
     const projTotal = r2(Math.max(30, Math.min(82, (expHomePts + expAwayPts) * (weights.w_total_pace ?? 1.0))));
 
     const rawHomeWin = probSpreadCover(0, projHomeMargin, sigmaMargin);
     const rawAwayWin = r4(1 - rawHomeWin);
     const featureVec = { netDiff: r3(netDiff), hca: hcaFlag, formDiff: r3(formDiff), restDiff: 0, injDiff: 0 };
 
-    // ML
+    const buildGameFactors = (favorHome, mktInfo = null) => {
+      const s = favorHome ? 1 : -1;
+      const list = [
+        { label: "FBS SOS Net Rating", impactPts: r2(fNet * s), detail: `${homeAbbr} ${sgn(hNet)} vs ${awayAbbr} ${sgn(aNet)}` },
+        { label: isNeutral ? "Neutral Bowl / CFP Site" : "Home Field Advantage", impactPts: r2(fHca * s), detail: isNeutral ? "Neutral venue (0 HCA)" : `${homeTeam} at home` },
+        { label: "Recent 6-Game Form", impactPts: r2(fForm * s), detail: `L6 Win% ${Math.round(hL6 * 100)}% vs ${Math.round(aL6 * 100)}%` }
+      ];
+      if (mktInfo && mktInfo.marketWeight > 0) {
+        list.push({
+          label: "Market Anchor Guardrail",
+          impactPts: r2((mktInfo.prob - mktInfo.rawProb) * 24),
+          detail: `Blends ${Math.round(mktInfo.marketWeight * 100)}% PM-US prior (${mktInfo.catStatus || "LEARNING"})`
+        });
+      }
+      return list;
+    };
+
+    const buildGameWhatIf = () => ({
+      label: "Bowl opt-out / transfer portal swing on picked side (-3.5 pts)",
+      deltaMargin: -3.5,
+      deltaProb: r3(-(3.5 / sigmaMargin) * 0.36)
+    });
+
+    // --- A. MONEYLINE ---
     let mlHomeAsk = null, mlAwayAsk = null, mlSlug = "", mlBid = null, mlSpread = null;
     if (pmMl) {
       const o0IsHome = resolveSideIsHome(pmMl, homeTeam, awayTeam, { homeLoc, awayLoc, homeAbbr, awayAbbr });
       if (o0IsHome !== null) {
-        mlSlug = pmMl.slug; mlSpread = pmMl.bboSpread;
+        mlSlug = pmMl.slug;
+        mlSpread = pmMl.bboSpread;
         mlHomeAsk = o0IsHome ? pmMl.ask0 : pmMl.ask1;
         mlAwayAsk = o0IsHome ? pmMl.ask1 : pmMl.ask0;
         mlBid = pmMl.bid0;
       }
     }
+
     const fairHomeMl = marketFairMid(mlHomeAsk, mlAwayAsk);
     const shrinkH = shrinkTowardMarket(rawHomeWin, fairHomeMl, {
       bboSpread: mlSpread, hasConfirmedOutShock: false, marketCat: "GAME_LINE", catCal: calMl, isSoftMarket: true
@@ -181,7 +227,8 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
     const calAwayWin = r4(1 - calHomeWin);
 
     const projScore = buildProjectedScore("CFB", {
-      awayAbbr, homeAbbr, awayTeam, homeTeam, projTotal, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
+      awayAbbr, homeAbbr, awayTeam, homeTeam,
+      projTotal, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
     });
 
     trainingGames.push({
@@ -193,8 +240,12 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
     const cH = classifySignalFull(calHomeWin, mlHomeAsk, DEFAULT_THETA);
     const cA = classifySignalFull(calAwayWin, mlAwayAsk, DEFAULT_THETA);
-    const pickH = (cH.playable && !cA.playable) ? true : ((cA.playable && !cH.playable) ? false : (cH.playable && cA.playable ? cH.netEdge >= cA.netEdge : calHomeWin >= calAwayWin));
-    const cls = pickH ? cH : cA;
+    let pickH = calHomeWin >= calAwayWin;
+    if (cH.playable && !cA.playable) pickH = true;
+    else if (cA.playable && !cH.playable) pickH = false;
+    else if (cH.playable && cA.playable) pickH = cH.netEdge >= cA.netEdge;
+
+    const mlCls = pickH ? cH : cA;
     const mlModelP = pickH ? calHomeWin : calAwayWin;
     const mlRawP = pickH ? rawHomeWin : rawAwayWin;
     const mlAsk = pickH ? mlHomeAsk : mlAwayAsk;
@@ -207,81 +258,126 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
       playerName: "", statType: "", lineVal: 0, side: pickH ? "home" : "away",
       pmSlug: mlSlug, rawModelProb: r4(mlRawP), modelProb: r4(mlModelP),
       pmAsk: isFinite(mlAsk) ? mlAsk : null, pmBid: mlBid, pmSpread: mlSpread,
-      baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
-      signalCategory: cls.category, categoryLabel: cls.categoryLabel,
+      baseEdge: mlCls.netEdge, expRoi: mlCls.expRoi, tier: mlCls.tier,
+      signalCategory: mlCls.category, categoryLabel: mlCls.categoryLabel,
       projScore, distType: "normal_margin", projMu: pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
-      factors: [
-        { label: "FBS SOS Rating", impactPts: r2(fNet * (pickH ? 1 : -1)), detail: `${homeAbbr} ${sgn(hNet)} vs ${awayAbbr} ${sgn(aNet)}` },
-        { label: isNeutral ? "Neutral Bowl Site" : "Home Field", impactPts: r2(fHca * (pickH ? 1 : -1)), detail: isNeutral ? "Neutral bowl/CFP venue (0 HCA)" : `${homeTeam} home field` },
-        { label: "Market Anchor Guardrail", impactPts: r2((mlModelP - mlRawP) * 18), detail: `Blends ${Math.round(shrinkH.marketWeight * 100)}% PM-US prior (${shrinkH.catStatus || "LEARNING"})` }
-      ],
-      whatIf: { label: "Opt-out / transfer portal swing (-3.5 pts)", deltaMargin: -3.5, deltaProb: -0.09 },
+      factors: buildGameFactors(pickH, { ...shrinkH, rawProb: mlRawP, prob: mlModelP }),
+      whatIf: buildGameWhatIf(),
       shockTag: isNeutral ? "NEUTRAL BOWL" : "", featureVec, startMs, timeStr, isStarted: false
     });
 
-    // Spread (strict single main line)
+    // --- B. SPREAD (Strict Single Official Main Line Only + Blowout Variance Scaling) ---
     if (pmSpreads.length) {
       const validSp = pmSpreads.filter((sp) => isFinite(sp.ask0) && isFinite(sp.ask1) && sp.ask0 >= 0.25 && sp.ask0 <= 0.75);
-      validSp.sort((a, b) => Math.abs(a.ask0 - 0.5) - Math.abs(b.ask0 - 0.5));
+      validSp.sort((a, b) => {
+        const mA = a.evMainSpread != null ? Math.abs(Math.abs(a.line0) - a.evMainSpread) : 99;
+        const mB = b.evMainSpread != null ? Math.abs(Math.abs(b.line0) - b.evMainSpread) : 99;
+        if (Math.abs(mA - mB) > 0.25) return mA - mB;
+        return Math.abs(a.ask0 - 0.5) - Math.abs(b.ask0 - 0.5);
+      });
       const sp = validSp[0] || null;
       if (sp) {
-        const t0Home = resolveSideIsHome(sp, homeTeam, awayTeam, { homeLoc, awayLoc, homeAbbr, awayAbbr, side0Override: sp.team0, side1Override: sp.team1 });
+        const t0Home = resolveSideIsHome(sp, homeTeam, awayTeam, {
+          homeLoc, awayLoc, homeAbbr, awayAbbr, side0Override: sp.team0, side1Override: sp.team1
+        });
         if (t0Home !== null) {
           const homeLine = t0Home ? sp.line0 : sp.line1;
           const awayLine = -homeLine;
           const askHome = t0Home ? sp.ask0 : sp.ask1;
           const askAway = t0Home ? sp.ask1 : sp.ask0;
-          const rawCovH = probSpreadCover(homeLine, projHomeMargin, sigmaMargin);
+
+          const blowoutSigma = r2(sigmaMargin * (1 + Math.max(0, Math.abs(homeLine) - 17) * 0.015));
+          const rawCovH = probSpreadCover(homeLine, projHomeMargin, blowoutSigma);
           const fairCovH = marketFairMid(askHome, askAway);
-          const shH = shrinkTowardMarket(rawCovH, fairCovH, { bboSpread: sp.bboSpread, hasConfirmedOutShock: false, marketCat: "GAME_LINE", catCal: calSp, isSoftMarket: true });
-          const cCovH = classifySignalFull(shH.prob, askHome, DEFAULT_THETA);
-          const cCovA = classifySignalFull(1 - shH.prob, askAway, DEFAULT_THETA);
-          const pH = (cCovH.playable && !cCovA.playable) ? true : ((cCovA.playable && !cCovH.playable) ? false : (cCovH.playable && cCovA.playable ? cCovH.netEdge >= cCovA.netEdge : shH.prob >= 0.5));
+          const shH = shrinkTowardMarket(rawCovH, fairCovH, {
+            bboSpread: sp.bboSpread, hasConfirmedOutShock: false, marketCat: "GAME_LINE", catCal: calSp, isSoftMarket: true
+          });
+          const calCovH = shH.prob;
+          const calCovA = r4(1 - calCovH);
+
+          const cCovH = classifySignalFull(calCovH, askHome, DEFAULT_THETA);
+          const cCovA = classifySignalFull(calCovA, askAway, DEFAULT_THETA);
+          let pH = calCovH >= calCovA;
+          if (cCovH.playable && !cCovA.playable) pH = true;
+          else if (cCovA.playable && !cCovH.playable) pH = false;
+          else if (cCovH.playable && cCovA.playable) pH = cCovH.netEdge >= cCovA.netEdge;
+
           const cls = pH ? cCovH : cCovA;
           const line = pH ? homeLine : awayLine;
+          const modelP = pH ? calCovH : calCovA;
+          const rawP = pH ? rawCovH : r4(1 - rawCovH);
+          const ask = pH ? askHome : askAway;
+
           signals.push({
             sigKey: `${gameKey}|SPREAD|${line}`, gameKey, dateIso, sport: "CFB", espnId,
             marketCat: "GAME_LINE", marketType: "Spread", matchup: matchupStr,
-            awayTeam, homeTeam, awayLogo, homeLogo, pickLabel: `${pH ? homeTeam : awayTeam} ${sgn(line)}`,
+            awayTeam, homeTeam, awayLogo, homeLogo,
+            pickLabel: `${pH ? homeTeam : awayTeam} ${sgn(line)}`,
             playerName: "", statType: "", lineVal: line, side: pH ? "home" : "away",
-            pmSlug: sp.slug, rawModelProb: r4(pH ? rawCovH : 1 - rawCovH), modelProb: r4(pH ? shH.prob : 1 - shH.prob),
-            pmAsk: isFinite(pH ? askHome : askAway) ? (pH ? askHome : askAway) : null, pmBid: sp.bid0, pmSpread: sp.bboSpread,
-            baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier, signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-            projScore, distType: "normal_margin", projMu: pH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
-            factors: [{ label: "FBS SOS Spread", impactPts: r2(projHomeMargin * (pH ? 1 : -1)), detail: `Proj margin ${sgn(projHomeMargin)} vs ${sgn(line)}` }],
-            whatIf: { label: "Opt-out / portal swing (-3.5 pts)", deltaMargin: -3.5, deltaProb: -0.09 },
+            pmSlug: sp.slug, rawModelProb: r4(rawP), modelProb: r4(modelP),
+            pmAsk: isFinite(ask) ? ask : null, pmBid: sp.bid0, pmSpread: sp.bboSpread,
+            baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
+            signalCategory: cls.category, categoryLabel: cls.categoryLabel,
+            projScore, distType: "normal_margin", projMu: pH ? projHomeMargin : -projHomeMargin, projSigma: blowoutSigma,
+            factors: buildGameFactors(pH, { ...shH, rawProb: rawP, prob: modelP }),
+            whatIf: buildGameWhatIf(),
             shockTag: isNeutral ? "NEUTRAL BOWL" : "", featureVec, startMs, timeStr, isStarted: false
           });
         }
       }
     }
 
-    // Total (strict single main line)
+    // --- C. TOTAL (Strict Single Official Main Line Only + Proper Signed Direction) ---
     if (pmTotals.length) {
       const validTot = pmTotals.filter((t) => isFinite(t.ask0) && isFinite(t.ask1) && t.ask0 >= 0.25 && t.ask0 <= 0.75);
-      validTot.sort((a, b) => Math.abs(a.ask0 - 0.5) - Math.abs(b.ask0 - 0.5));
+      validTot.sort((a, b) => {
+        const mA = a.evMainTotal != null ? Math.abs(a.totalLine - a.evMainTotal) : 99;
+        const mB = b.evMainTotal != null ? Math.abs(b.totalLine - b.evMainTotal) : 99;
+        if (Math.abs(mA - mB) > 0.25) return mA - mB;
+        return Math.abs(a.ask0 - 0.5) - Math.abs(b.ask0 - 0.5);
+      });
       const tot = validTot[0] || null;
       if (tot) {
         const askOver = tot.is0Over ? tot.ask0 : tot.ask1;
         const askUnder = tot.is0Over ? tot.ask1 : tot.ask0;
         const rawOver = probOverNormal(tot.totalLine, projTotal, sigmaTotal);
         const fairOver = marketFairMid(askOver, askUnder);
-        const shO = shrinkTowardMarket(rawOver, fairOver, { bboSpread: tot.bboSpread, hasConfirmedOutShock: false, marketCat: "GAME_LINE", catCal: calTot, isSoftMarket: true });
-        const cO = classifySignalFull(shO.prob, askOver, DEFAULT_THETA);
-        const cU = classifySignalFull(1 - shO.prob, askUnder, DEFAULT_THETA);
-        const pO = (cO.playable && !cU.playable) ? true : ((cU.playable && !cO.playable) ? false : (cO.playable && cU.playable ? cO.netEdge >= cU.netEdge : shO.prob >= 0.5));
+        const shO = shrinkTowardMarket(rawOver, fairOver, {
+          bboSpread: tot.bboSpread, hasConfirmedOutShock: false, marketCat: "GAME_LINE", catCal: calTot, isSoftMarket: true
+        });
+        const calOver = shO.prob;
+        const calUnder = r4(1 - calOver);
+
+        const cO = classifySignalFull(calOver, askOver, DEFAULT_THETA);
+        const cU = classifySignalFull(calUnder, askUnder, DEFAULT_THETA);
+        let pO = calOver >= calUnder;
+        if (cO.playable && !cU.playable) pO = true;
+        else if (cU.playable && !cO.playable) pO = false;
+        else if (cO.playable && cU.playable) pO = cO.netEdge >= cU.netEdge;
+
         const cls = pO ? cO : cU;
+        const s = pO ? 1 : -1;
+        const modelP = pO ? calOver : calUnder;
+        const rawP = pO ? rawOver : r4(1 - rawOver);
+        const ask = pO ? askOver : askUnder;
+
         signals.push({
           sigKey: `${gameKey}|TOTAL|${tot.totalLine}`, gameKey, dateIso, sport: "CFB", espnId,
           marketCat: "GAME_LINE", marketType: "Total", matchup: matchupStr,
-          awayTeam, homeTeam, awayLogo, homeLogo, pickLabel: `${pO ? "Over" : "Under"} ${tot.totalLine}`,
+          awayTeam, homeTeam, awayLogo, homeLogo,
+          pickLabel: `${pO ? "Over" : "Under"} ${tot.totalLine}`,
           playerName: "", statType: "", lineVal: tot.totalLine, side: pO ? "over" : "under",
-          pmSlug: tot.slug, rawModelProb: r4(pO ? rawOver : 1 - rawOver), modelProb: r4(pO ? shO.prob : 1 - shO.prob),
-          pmAsk: isFinite(pO ? askOver : askUnder) ? (pO ? askOver : askUnder) : null, pmBid: tot.bid0, pmSpread: tot.bboSpread,
-          baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier, signalCategory: cls.category, categoryLabel: cls.categoryLabel,
+          pmSlug: tot.slug, rawModelProb: r4(rawP), modelProb: r4(modelP),
+          pmAsk: isFinite(ask) ? ask : null, pmBid: tot.bid0, pmSpread: tot.bboSpread,
+          baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
+          signalCategory: cls.category, categoryLabel: cls.categoryLabel,
           projScore, distType: "normal_total", projMu: projTotal, projSigma: sigmaTotal,
-          factors: [{ label: "FBS SOS Total", impactPts: r2(projTotal - tot.totalLine), detail: `Model ${projTotal} vs ${tot.totalLine}` }],
-          whatIf: { label: "Red-zone variance (+4.5 pts)", deltaMargin: 4.5, deltaProb: 0.09 },
+          factors: [
+            { label: "SOS Combined Scoring", impactPts: r2((projTotal - tot.totalLine) * s), detail: `Model projects ${projTotal} pts vs ${tot.totalLine}` },
+            { label: "Defense Allowed", impactPts: r2(((hDef + aDef) / 2 - lgPpg) * s), detail: `${homeAbbr} allows ${hDef} · ${awayAbbr} allows ${aDef}` },
+            { label: "Market Anchor Guardrail", impactPts: r2((modelP - rawP) * 24), detail: `Blends ${Math.round(shO.marketWeight * 100)}% PM-US prior (${shO.catStatus || "LEARNING"})` }
+          ],
+          whatIf: { label: "Red-zone / explosive play surge (+4.5 pts)", deltaMargin: 4.5 * s, deltaProb: 0.08 * s },
           shockTag: isNeutral ? "NEUTRAL BOWL" : "", featureVec, startMs, timeStr, isStarted: false
         });
       }
@@ -292,13 +388,16 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
       awayTeam, homeTeam, awayAbbr, homeAbbr, awayLogo, homeLogo, awayRecord, homeRecord,
       awayScore: null, homeScore: null, venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
-      meta: { projHomeMargin, projTotal, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore, awayNet: aNet, homeNet: hNet, neutralSite: isNeutral, shockCount: 0 }
+      meta: {
+        projHomeMargin, projTotal, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
+        awayNet: aNet, homeNet: hNet, neutralSite: isNeutral, shockCount: 0
+      }
     });
   }
 
   return {
     matchups, signals, shocks, trainingGames,
-    pmSummary: `CFB: ${matchups.length} bowls (${pmRes.summary}) · ${hasBrain ? `brain:${brainAsset.gamesAnalyzed}g/${brainAsset.teamCount}t` : "no brain yet"}${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
+    pmSummary: `CFB: ${matchedToPm} PM bowls (${pmRes.summary}) · ${hasBrain ? `brain:${brainAsset.gamesAnalyzed}g/${brainAsset.teamCount}t` : "no brain yet"}${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
     maintenance: pmRes.maintenance
   };
 }

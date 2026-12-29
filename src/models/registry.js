@@ -61,7 +61,7 @@ export const SPORT_REGISTRY = [
       lines: ["ML", "Spread", "Total"],
       props: []
     },
-    modelDesc: "Plug-in Ready · College Game Lines Only (EPA & Key Numbers)",
+    modelDesc: "FBS Sparse Ridge SOS + Neutral Bowl/CFP Aware + Game Lines Only",
     color: "#F43F5E"
   },
   {

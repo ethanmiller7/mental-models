@@ -231,10 +231,11 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
       return list;
     };
 
-    const gameWhatIf = {
-      label: isNeutral ? "Simulate loud partisan crowd (+2.5 pts)" : "Simulate neutral-site HCA removal",
-      deltaMargin: isNeutral ? 2.5 : -baseHca,
-      deltaProb: isNeutral ? 0.065 : r3(-(baseHca / sigmaMargin) * 0.36)
+    const buildGameWhatIf = (pickHome) => {
+      const s = pickHome ? 1 : -1;
+      return isNeutral
+        ? { label: "Simulate partisan crowd swing on picked side (+2.5 pts)", deltaMargin: 2.5, deltaProb: 0.065 }
+        : { label: "Simulate neutral-site HCA removal", deltaMargin: r2(-baseHca * s), deltaProb: r3(-(baseHca / sigmaMargin) * 0.36 * s) };
     };
 
     // --- A. MONEYLINE ---
@@ -297,7 +298,7 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
       signalCategory: mlCls.category, categoryLabel: mlCls.categoryLabel,
       projScore, distType: "normal_margin", projMu: pickHomeMl ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
       factors: buildGameFactors(pickHomeMl, { ...shrinkH, rawProb: mlRawP, prob: mlModelP }),
-      whatIf: gameWhatIf, shockTag: isNeutral ? "NEUTRAL SITE" : "", featureVec, startMs, timeStr, isStarted: false
+      whatIf: buildGameWhatIf(pickHomeMl), shockTag: isNeutral ? "NEUTRAL SITE" : "", featureVec, startMs, timeStr, isStarted: false
     });
 
     // --- B. SPREAD (Strict Single Main Line Only) ---
@@ -355,7 +356,7 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
           signalCategory: cls.category, categoryLabel: cls.categoryLabel,
           projScore, distType: "normal_margin", projMu: pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
           factors: buildGameFactors(pickH, { ...shH, rawProb: rawP, prob: modelP }),
-          whatIf: gameWhatIf, shockTag: isNeutral ? "NEUTRAL SITE" : "", featureVec, startMs, timeStr, isStarted: false
+          whatIf: buildGameWhatIf(pickH), shockTag: isNeutral ? "NEUTRAL SITE" : "", featureVec, startMs, timeStr, isStarted: false
         });
         }
       }

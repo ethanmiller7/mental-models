@@ -51,7 +51,7 @@ function isPeriodOrSubGameMarket(m) {
     return true;
   }
   const q = `${m.question || ""} ${m.title || ""} ${m.groupItemTitle || ""} ${m.slug || ""}`.toLowerCase();
-  return /\b(1st half|2nd half|first half|second half|1h|2h|1st quarter|2nd quarter|3rd quarter|4th quarter|1q|2q|3q|4q|first quarter|1st period|2nd period|3rd period|first period|second period|third period|1p|2p|3p|regulation time|60 min|3-way|three-way|first goal|first to score|last goal|both teams to score|race to|odd\/even|team total|power\s*play|powerplay|pp\s+points?|pp\s+goals?|pp\s+assists?|short[- ]?handed|even\s+strength|hat\s+trick|shutout|empty\s+net|overtime\s+goal|shootout)\b/.test(q);
+  return /\b(1st half|2nd half|first half|second half|1h|2h|1st quarter|2nd quarter|3rd quarter|4th quarter|1q|2q|3q|4q|first quarter|1st period|2nd period|3rd period|first period|second period|third period|1p|2p|3p|regulation time|60 min|3-way|three-way|first goal|first to score|last goal|both teams to score|race to|odd\/even|team total|power\s*play|powerplay|pp\s+points?|pp\s+goals?|pp\s+assists?|short[- ]?handed|even\s+strength|hat\s+trick|shutout|empty\s+net|overtime\s+goal|shootout|winning\s+margin|exact\s+score|go\s+to\s+overtime|will\s+there\s+be\s+overtime)\b/.test(q);
 }
 
 function detectStatType(text, sport = "NBA") {
@@ -338,10 +338,16 @@ const COLLEGE_SYNONYMS = {
   "st bonaventure": ["saint bonaventure"], "saint bonaventure": ["st bonaventure"],
   "st josephs": ["saint josephs"], "saint josephs": ["st josephs"],
   "st louis": ["saint louis"], "saint louis": ["st louis"],
-  "utah mammoth": ["utah hockey club", "utah"], "utah hockey club": ["utah mammoth", "utah"]
+  "utah mammoth": ["utah hockey club", "utah"], "utah hockey club": ["utah mammoth", "utah"],
+  "east carolina": ["ecu"], "ecu": ["east carolina"],
+  "south carolina": ["s carolina"], "oklahoma state": ["oklahoma st", "ok state"],
+  "louisiana tech": ["la tech"], "la tech": ["louisiana tech"],
+  "north dakota state": ["ndsu", "north dakota st"], "ndsu": ["north dakota state"],
+  "florida state": ["fsu"], "fsu": ["florida state"],
+  "penn state": ["psu"], "iowa state": ["isu"]
 };
 
-const QUALIFIER_TOKENS = new Set(["state", "tech", "christian", "central", "northern", "southern", "eastern", "western", "international", "atlantic", "pacific", "am", "ohio", "fl", "oh", "mount", "st", "saint"]);
+const QUALIFIER_TOKENS = new Set(["state", "tech", "christian", "central", "northern", "southern", "eastern", "western", "international", "atlantic", "pacific", "am", "ohio", "oh", "mount", "st", "saint"]);
 
 function expandSchoolAliases(teamName, teamLoc = "", teamAbbr = "") {
   const out = new Set();
@@ -384,7 +390,7 @@ function canonProAb(a) {
 }
 
 function scoreSingleTeamMatch(pmLabel, pmAbbr, teamName, teamLoc = "", teamAbbr = "") {
-  const cand = norm(pmLabel).replace(/\s*[+-]\d+(?:\.\d+)?$/, "").trim();
+  const cand = norm(pmLabel).replace(/\s*[+-]\d+(?:\.\d+)?$/, "").replace(/\bmiami\s+fl\b/g, "miami").trim();
   const candAb = canonProAb(pmAbbr);
   const espnFull = norm(teamName);
   const espnLoc = norm(teamLoc);
@@ -698,4 +704,8 @@ export async function fetchPolymarketMcbb(budget, todayGames = []) {
 
 export async function fetchPolymarketNhl(budget, todayGames = []) {
   return fetchPolymarketLeague("nhl", "NHL", budget, todayGames, { maxHydrate: 16, includeProps: true });
+}
+
+export async function fetchPolymarketCfb(budget, todayGames = []) {
+  return fetchPolymarketLeague("cfb", "CFB", budget, todayGames, { maxHydrate: 14, includeProps: false });
 }

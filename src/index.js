@@ -19,7 +19,7 @@ import { runNhlModel } from "./models/nhl.js";
 import { runCfbModel } from "./models/cfb.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.8.0";
+const VERSION = "3.8.1";
 const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
@@ -223,7 +223,7 @@ export default {
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
-    return new Response("Mental Models V3.6 Worker Online", { status: 200 });
+    return new Response("Mental Models V3.8.1 Worker Online", { status: 200 });
   },
 
   async scheduled(event, env, ctx) {

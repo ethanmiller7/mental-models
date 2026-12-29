@@ -1,13 +1,14 @@
 #!/usr/bin/env python3
 """
-engine/cfb_brain.py - Mental Models V3.8 Free Quant Brain (CFB - FBS Game Lines)
+engine/cfb_brain.py - Mental Models V3.8.1 Free Quant Brain (CFB - FBS Game Lines)
 Zero paid APIs, zero pip dependencies (pure Python 3 stdlib), runs on free GitHub Actions.
 
-Pulls official public ESPN FBS scoreboard games from the 2026 season (including CFP First Round)
-and solves:
-  1) Recency-weighted Sparse Ridge FBS ratings (with exact neutral-site / bowl handling!)
-  2) SOS-adjusted Offense & Defense PPG
-  3) Chronological walk-forward backtest + out-of-sample OLS `marginScale` calibration
+Fixes V3.8.0 Saturday-only sampling bug:
+  1) Pulls EVERY date from Aug 22 through yesterday across official ESPN FBS scoreboards
+     (capturing Week 0, Labor Day, Tue/Wed MACtion, Thu/Fri, Black Friday, Conf Champ, and Bowls/CFP).
+  2) Filters strictly to official FBS-vs-FBS games via ESPN's FBS teams directory (drops FCS buy games).
+  3) Solves recency-weighted Sparse Ridge SOS Margin, Offense & Defense PPG with neutral-site awareness.
+  4) Runs chronological out-of-sample walk-forward backtest + OLS `marginScale` calibration.
 Outputs compact JSON to: public/data/cfb_brain.json
 """
 
@@ -26,7 +27,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_CFB = "https://site.api.espn.com/apis/site/v2/sports/football/college-football"
-USER_AGENT = "MentalModels-QuantBrain/3.8"
+USER_AGENT = "MentalModels-QuantBrain/3.8.1"
 OUT_PATH = Path("public/data/cfb_brain.json")
 
 
@@ -52,6 +53,7 @@ def fetch_json(url: str, timeout: int = 14, retries: int = 2):
 
 
 def fetch_official_fbs_ids() -> set[str]:
+    """Fetches ESPN's official FBS (~136-138 programs) team directory so FCS buy games are excluded."""
     ids: set[str] = set()
     j = fetch_json(f"{ESPN_CFB}/teams?groups=80&limit=300")
     if not j:
@@ -73,9 +75,9 @@ def fit_sos_margin_ridge(
     games: list[dict],
     team_ids: list[str],
     ref_date: dt.date,
-    half_life_days: float = 55.0,
-    ridge_lam: float = 2.2,
-    margin_cap: float = 38.0,
+    half_life_days: float = 65.0,
+    ridge_lam: float = 1.6,
+    margin_cap: float = 40.0,
     iters: int = 120,
 ) -> tuple[dict[str, float], float]:
     idx = {t: i for i, t in enumerate(team_ids)}
@@ -131,8 +133,8 @@ def fit_sos_off_def_ridge(
     games: list[dict],
     team_ids: list[str],
     ref_date: dt.date,
-    half_life_days: float = 55.0,
-    ridge_lam: float = 2.5,
+    half_life_days: float = 65.0,
+    ridge_lam: float = 2.0,
     iters: int = 120,
 ) -> tuple[dict[str, float], dict[str, float], float]:
     idx = {t: i for i, t in enumerate(team_ids)}
@@ -194,7 +196,7 @@ def fit_sos_off_def_ridge(
     return (
         {team_ids[i]: round(league_ppg + off[i], 2) for i in range(k)},
         {team_ids[i]: round(league_ppg + defn[i], 2) for i in range(k)},
-        round(league_ppg, 2)
+        round(league_ppg, 2),
     )
 
 
@@ -216,10 +218,10 @@ def run_walk_forward_backtest(games: list[dict], team_ids: list[str]) -> dict:
 
     for di, d_iso in enumerate(dates):
         day_g = by_date[d_iso]
-        if len(history) >= 180:
+        if len(history) >= 200:
             if cached is None or (di - last_fit) >= 4:
                 ref_d = dt.date.fromisoformat(d_iso) - dt.timedelta(days=1)
-                cached, cached_hca = fit_sos_margin_ridge(history, team_ids, ref_d, iters=75)
+                cached, cached_hca = fit_sos_margin_ridge(history, team_ids, ref_d, iters=80)
                 last_fit = di
             for g in day_g:
                 hc = 0.0 if g.get("neutral") else cached_hca
@@ -227,7 +229,7 @@ def run_walk_forward_backtest(games: list[dict], team_ids: list[str]) -> dict:
                 preds.append((pm, float(g["margin"])))
         history.extend(day_g)
 
-    if len(preds) < 60:
+    if len(preds) < 80:
         return {"games": 0, "accuracy": None, "brier": None, "marginMae": None, "marginScale": 1.0, "empSigmaMargin": 13.8, "empSigmaTotal": 14.2}
 
     num = sum(p * y for p, y in preds)
@@ -265,18 +267,17 @@ def run_walk_forward_backtest(games: list[dict], team_ids: list[str]) -> dict:
 
 
 def fetch_season_games(today: dt.date) -> tuple[list[dict], dict[str, dict]]:
+    """Pulls EVERY date from Aug 22 through yesterday (captures Week 0, MACtion, Thu/Fri, Sat, Bowls, CFP)."""
     season_start_year = today.year if today.month >= 7 else today.year - 1
-    start_date = dt.date(season_start_year, 8, 28)
+    start_date = dt.date(season_start_year, 8, 22)
     end_date = today - dt.timedelta(days=1)
     if end_date < start_date:
         return [], {}
 
-    # Sample weekly Saturdays + bowl/CFP dates to keep runtime fast (~20s on GitHub Actions)
     dates: list[dt.date] = []
     cur = start_date
     while cur <= end_date:
-        if cur.weekday() == 5 or cur.month >= 12:
-            dates.append(cur)
+        dates.append(cur)
         cur += dt.timedelta(days=1)
 
     def fetch_day(d: dt.date):
@@ -330,7 +331,7 @@ def fetch_season_games(today: dt.date) -> tuple[list[dict], dict[str, dict]]:
 
     games = []
     tmeta: dict[str, dict] = {}
-    with concurrent.futures.ThreadPoolExecutor(max_workers=10) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
         for dg, dm in ex.map(fetch_day, dates):
             games.extend(dg)
             tmeta.update(dm)
@@ -342,17 +343,24 @@ def fetch_season_games(today: dt.date) -> tuple[list[dict], dict[str, dict]]:
 def main() -> int:
     now_utc = dt.datetime.now(dt.timezone.utc)
     today_cst = (now_utc - dt.timedelta(hours=6)).date()
-    print(f"[CFB Brain] Building FBS SOS Quant Brain for {today_cst.isoformat()}")
+    print(f"[CFB Brain] Building Full-Season FBS SOS Quant Brain for {today_cst.isoformat()}")
 
     all_games, tmeta = fetch_season_games(today_cst)
     fbs_ids = fetch_official_fbs_ids()
     if len(fbs_ids) >= 110:
         games = [g for g in all_games if g["home_id"] in fbs_ids and g["away_id"] in fbs_ids]
+        print(f"[CFB Brain] Filtered strictly to FBS-vs-FBS: {len(games)}/{len(all_games)} games across {len(fbs_ids)} official FBS teams.")
     else:
-        games = all_games
+        gp_cnt = defaultdict(int)
+        for g in all_games:
+            gp_cnt[g["home_id"]] += 1
+            gp_cnt[g["away_id"]] += 1
+        fbs_fb = {tid for tid, c in gp_cnt.items() if c >= 5}
+        games = [g for g in all_games if g["home_id"] in fbs_fb and g["away_id"] in fbs_fb]
+        print(f"[CFB Brain] Fallback FBS filter (>=5g): {len(games)}/{len(all_games)} games across {len(fbs_fb)} teams.")
 
     if len(games) < 80:
-        print("[CFB Brain] Not enough games yet; keeping existing brain file.", file=sys.stderr)
+        print("[CFB Brain] Not enough FBS-vs-FBS games yet; keeping existing brain file.", file=sys.stderr)
         return 0
 
     team_ids = sorted({g["home_id"] for g in games} | {g["away_id"] for g in games})
@@ -372,7 +380,7 @@ def main() -> int:
     teams_out = {}
     for tid in team_ids:
         tg = sorted(by_team[tid], key=lambda x: x[0])
-        if len(tg) < 3:
+        if len(tg) < 4:
             continue
         l6 = tg[-6:]
         meta = tmeta.get(tid, {})
@@ -388,7 +396,7 @@ def main() -> int:
         }
 
     payload = {
-        "version": "3.8.0",
+        "version": "3.8.1",
         "sport": "CFB",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),
@@ -406,7 +414,11 @@ def main() -> int:
 
     OUT_PATH.parent.mkdir(parents=True, exist_ok=True)
     OUT_PATH.write_text(json.dumps(payload, separators=(",", ":")), encoding="utf-8")
-    print(f"[CFB Brain] Saved {OUT_PATH} | Teams={len(teams_out)} | HCA={emp_hca} | Backtest={backtest}")
+    print(
+        f"[CFB Brain] Saved {OUT_PATH} ({OUT_PATH.stat().st_size} bytes) | "
+        f"Teams={len(teams_out)} | scale={m_scale} | HCA={emp_hca} | "
+        f"Backtest ({backtest['games']}g): Acc={backtest['accuracy']} Brier={backtest['brier']} MAE={backtest['marginMae']}"
+    )
     return 0
 
 
