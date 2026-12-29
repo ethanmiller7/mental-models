@@ -12,7 +12,7 @@
 
 import { kvGetJson, kvSetJson } from "../db.js";
 import {
-  DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, formatCstTime, isPreGame,
+  DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, formatCstTime, invNormCdf, isPreGame,
   negBinOverProb, norm, playerMatch, poissonOverProb, probOverNormal, probSpreadCover,
   r2, r3, r4, sgn, shrinkTowardMarket, tokMatch
 } from "../math.js";
@@ -739,6 +739,12 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       }
       if (bestTot) {
         const s = bestTot.pickOver ? 1 : -1;
+        const calTotSynced = r2(bestTot.line + invNormCdf(bestTot.shInfo.prob) * sigmaTotal);
+        const syncedScore = buildProjectedScore("NBA", {
+          awayAbbr, homeAbbr, awayTeam, homeTeam,
+          projTotal, calTotal: calTotSynced, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
+        });
+        Object.assign(projScore, syncedScore);
         signals.push({
           sigKey: `${gameKey}|TOTAL|${bestTot.line}`, gameKey, dateIso, sport: "NBA", espnId,
           marketCat: "GAME_LINE", marketType: "Total", matchup: matchupStr,
@@ -951,7 +957,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
       meta: {
-        projHomeMargin, projTotal, projAwayScore, projHomeScore, projScore,
+        projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
         awayNet: aSt.netRating, homeNet: hSt.netRating,
         awayPpg: aSt.ppg, homePpg: hSt.ppg,
         awayB2b: b2bTeams.has(awayAbbr), homeB2b: b2bTeams.has(homeAbbr),

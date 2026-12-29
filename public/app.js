@@ -722,7 +722,7 @@ function renderVisuals() {
 
 function renderSimChart(sig, mu, prob) {
   // Clean 2-bar Probability Split SVG for binary Yes/No props (Double-Double / Triple-Double)
-  if (sig.distType === "normal_prop") {
+  if (sig.distType === "normal_prop" || sig.distType === "elo_tennis") {
     const pHit = Math.max(0.02, Math.min(0.98, Number(prob || 0.5)));
     const pMiss = 1 - pHit;
     const W = 540, H = 190, barY1 = 42, barY2 = 104, barH = 38, padL = 92, maxW = 390;
@@ -746,7 +746,7 @@ function renderSimChart(sig, mu, prob) {
       <text x="${askX.toFixed(1)}" y="15" text-anchor="middle" fill="#FACC15" font-size="11" font-family="IBM Plex Mono">PM Ask ${fmtPct(askPx, 1)}</text>` : ""}
     </svg>`;
     $("#visMathFormula").classList.toggle("hidden", !state.showMath);
-    $("#visMathFormula").textContent = `Distribution: Binary Compound Event (${sig.statType}) · P(Hit) = ${fmtPct(pHit, 2)} · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`;
+    $("#visMathFormula").textContent = sig.distType === "elo_tennis" ? `Distribution: Surface Elo + Markov Set Model (${sig.shockTag || "ML"}) · P(Win) = ${fmtPct(pHit, 2)} · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)` : `Distribution: Binary Compound Event (${sig.statType}) · P(Hit) = ${fmtPct(pHit, 2)} · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`;
     return;
   }
 
@@ -757,7 +757,7 @@ function renderSimChart(sig, mu, prob) {
   const targetThreshold = isSpreadOrMl ? -line : line;
   const winAbove = isSpreadOrMl ? true : (sig.side !== "under");
 
-  const isDiscreteSkew = (sig.distType === "negbin" || sig.distType === "poisson") && center > 0;
+  const isDiscreteSkew = (sig.distType === "negbin" || sig.distType === "poisson" || sig.distType === "gamma") && center > 0;
   const bins = 28;
   const lo = isDiscreteSkew ? Math.max(0, center - (2.1 * sigma)) : (center - (2.6 * sigma));
   const hi = isDiscreteSkew ? (center + (3.1 * sigma)) : (center + (2.6 * sigma));
@@ -814,7 +814,9 @@ function renderSimChart(sig, mu, prob) {
     ? `Distribution: Poisson(λ = ${center.toFixed(2)}) · Right-Skewed Count Model · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`
     : (sig.distType === "negbin"
       ? `Distribution: Negative Binomial (μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · Right-Skewed Stat Model · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`
-      : `Distribution: Normal(μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · P(Hit) = ${fmtPct(prob, 2)} · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`);
+      : (sig.distType === "gamma"
+        ? `Distribution: Gamma Yards Model (μ = ${center.toFixed(1)}, σ = ${sigma.toFixed(1)}) · Right-Skewed Yardage · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`
+        : `Distribution: Normal(μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · P(Hit) = ${fmtPct(prob, 2)} · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`));
 }
 
 function renderSlateMap(signals) {
@@ -1072,11 +1074,13 @@ function renderLab() {
     ${fmtBrainRow("MCBB", qbs.MCBB)}
     ${fmtBrainRow("NHL", qbs.NHL)}
     ${fmtBrainRow("CFB", qbs.CFB)}
+    ${fmtBrainRow("NFL", qbs.NFL)}
+    ${fmtBrainRow("TENNIS", qbs.TENNIS)}
   `;
 
   // 3) Model Generations (Per-Sport Switcher: NBA / MCBB)
   const activeSportIds = reg.filter((x) => x.active).map((x) => x.id);
-  const genSports = activeSportIds.length ? activeSportIds : ["NBA", "MCBB", "NHL", "CFB"];
+  const genSports = activeSportIds.length ? activeSportIds : ["NBA", "MCBB", "NHL", "CFB", "NFL", "TENNIS"];
   if (!genSports.includes(state.labGenSport)) state.labGenSport = genSports[0];
 
   $("#labGenSportCtrl").innerHTML = genSports.map((sp) =>
@@ -1108,7 +1112,7 @@ function renderLab() {
     const gObj = gens.find((g) => g.genNum === state.selectedGen) || latest;
     const w = gObj.weights || {};
     const fsSp = fbs[state.labGenSport] || { gradedGames: 0 };
-    const reqBatch = state.labGenSport === "MCBB" ? 25 : (state.labGenSport === "CFB" ? 12 : 15);
+    const reqBatch = state.labGenSport === "MCBB" ? 25 : (state.labGenSport === "TENNIS" ? 20 : ((state.labGenSport === "CFB" || state.labGenSport === "NFL") ? 12 : 15));
     const deltasHtml = (gObj.deltas || []).length
       ? gObj.deltas.map((d) => `<div class="roster-row">
           <span><strong>${esc(d.label)}</strong> <span class="muted mono">${d.from} → ${d.to}</span></span>
@@ -1218,7 +1222,7 @@ function bindEvents() {
     if (b2) { b2.disabled = true; b2.textContent = "..."; }
     try {
       const activeIds = (state.board?.sports || []).filter((x) => x.active).map((x) => x.id);
-      const targets = activeIds.length ? activeIds : ["NBA", "MCBB", "NHL", "CFB"];
+      const targets = activeIds.length ? activeIds : ["NBA", "MCBB", "NHL", "CFB", "NFL", "TENNIS"];
       let okAll = true;
       for (const sp of targets) {
         const resp = await fetch(`/api/refresh?sport=${encodeURIComponent(sp)}&grade=0`, { method: "POST" });

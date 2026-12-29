@@ -43,13 +43,13 @@ export const SPORT_REGISTRY = [
   {
     id: "NFL",
     name: "NFL",
-    active: false,
+    active: true,
     markets: ["ML", "Spread", "Total", "Player Props"],
     subcats: {
       lines: ["ML", "Spread", "Total"],
       props: ["Pass Yds", "Rush Yds", "Rec Yds", "Receptions", "Anytime TD"]
     },
-    modelDesc: "Plug-in Ready · Key-Number Spreads + Gamma Yards / Poisson TD Props",
+    modelDesc: "SOS Ridge + Key-Number Spreads + Injury Shocks + Gamma Yards / Poisson TD Props",
     color: "#22C55E"
   },
   {
@@ -67,13 +67,13 @@ export const SPORT_REGISTRY = [
   {
     id: "TENNIS",
     name: "Tennis",
-    active: false,
+    active: true,
     markets: ["ML"],
     subcats: {
       lines: ["ML"],
       props: []
     },
-    modelDesc: "Plug-in Ready · Surface Elo + Hold/Break Markov (ML Only)",
+    modelDesc: "ATP & WTA Surface Elo (Hard/Clay/Grass) + Exact Bo5 Markov (ML Only)",
     color: "#A3E635"
   }
 ];

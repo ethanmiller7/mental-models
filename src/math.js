@@ -251,6 +251,98 @@ export function negBinOverProb(line, mu, dispersionR = 8.0) {
  * (accounting for the fact that OT/SO games ALWAYS finish with a 1-goal margin, NEVER covering -1.5!),
  * and exact Final-Score Total Over/Under% (adding +1 goal on tied regulation scores for OT/SO!).
  */
+
+function logGamma(z) {
+  const g = 7;
+  const p = [
+    0.99999999999980993, 676.5203681218851, -1259.1392167224028,
+    771.32342877765313, -176.61502916214059, 12.507343278686905,
+    -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7
+  ];
+  if (z < 0.5) return Math.log(Math.PI / Math.sin(Math.PI * z)) - logGamma(1 - z);
+  z -= 1;
+  let x = p[0];
+  for (let i = 1; i < g + 2; i++) x += p[i] / (z + i);
+  const t = z + g + 0.5;
+  return 0.5 * Math.log(2 * Math.PI) + (z + 0.5) * Math.log(t) - t + Math.log(x);
+}
+
+function gammaCdf(x, a) {
+  if (x <= 0) return 0;
+  const lg = logGamma(a);
+  if (x < a + 1) {
+    let ap = a, sum = 1 / a, del = sum;
+    for (let n = 1; n <= 120; n++) {
+      ap += 1;
+      del *= x / ap;
+      sum += del;
+      if (Math.abs(del) < Math.abs(sum) * 1e-8) break;
+    }
+    return Math.max(0, Math.min(1, sum * Math.exp(-x + a * Math.log(x) - lg)));
+  }
+  let b = x + 1 - a, c = 1 / 1e-30, d = 1 / b, h = d;
+  for (let i = 1; i <= 120; i++) {
+    const an = -i * (i - a);
+    b += 2;
+    d = an * d + b; if (Math.abs(d) < 1e-30) d = 1e-30;
+    c = b + an / c; if (Math.abs(c) < 1e-30) c = 1e-30;
+    d = 1 / d;
+    const del = d * c;
+    h *= del;
+    if (Math.abs(del - 1) < 1e-8) break;
+  }
+  const q = Math.exp(-x + a * Math.log(x) - lg) * h;
+  return Math.max(0, Math.min(1, 1 - q));
+}
+
+export function gammaOverProb(line, mu, shapeK = 4.0) {
+  const m = Number(mu), k = Number(shapeK), ln = Number(line);
+  if (!isFinite(m) || m <= 0.5 || !isFinite(k) || k <= 0.4) return 0.5;
+  if (!isFinite(ln) || ln <= 0) return 0.98;
+  const x = (ln * k) / m;
+  return clampP(1 - gammaCdf(x, k));
+}
+
+export function probNflSpreadCover(teamLine, teamExpectedMargin, sigma = 13.4) {
+  const ln = Number(teamLine), mu = Number(teamExpectedMargin), sig = Number(sigma);
+  if (!isFinite(ln) || !isFinite(mu) || !isFinite(sig) || sig <= 0) return 0.5;
+  const keys = [
+    { m: 3, w: 0.058 }, { m: -3, w: 0.058 },
+    { m: 7, w: 0.036 }, { m: -7, w: 0.036 },
+    { m: 6, w: 0.016 }, { m: -6, w: 0.016 },
+    { m: 10, w: 0.015 }, { m: -10, w: 0.015 },
+    { m: 4, w: 0.011 }, { m: -4, w: 0.011 }
+  ];
+  let spikeTot = 0, spikeWin = 0, spikePush = 0;
+  for (const k of keys) {
+    const localDens = Math.exp(-0.5 * Math.pow((k.m - mu) / sig, 2));
+    const effW = k.w * (0.35 + 0.95 * localDens);
+    spikeTot += effW;
+    const net = k.m + ln;
+    if (Math.abs(net) < 0.01) spikePush += effW;
+    else if (net > 0) spikeWin += effW;
+  }
+  const contW = Math.max(0.55, 1 - spikeTot);
+  const contWin = 1 - normCdf((-ln - mu) / sig);
+  const totalWin = (contW * contWin) + spikeWin;
+  const denom = Math.max(0.20, 1 - spikePush);
+  return clampP(totalWin / denom, 0.03, 0.97);
+}
+
+export function tennisBestOf5Prob(pBo3) {
+  const p3 = clampP(pBo3, 0.02, 0.98);
+  let lo = 0.01, hi = 0.99;
+  for (let i = 0; i < 28; i++) {
+    const ps = (lo + hi) * 0.5;
+    const val = ps * ps * (3 - 2 * ps);
+    if (val < p3) lo = ps;
+    else hi = ps;
+  }
+  const ps = (lo + hi) * 0.5;
+  const p5 = ps * ps * ps * (10 - 15 * ps + 6 * ps * ps);
+  return r4(clampP(p5, 0.02, 0.98));
+}
+
 export function poissonMatchProbs(lambdaHome, lambdaAway, otHomeEdge = 0.515) {
   const lh = Math.max(0.5, Math.min(8.0, Number(lambdaHome) || 3.0));
   const la = Math.max(0.5, Math.min(8.0, Number(lambdaAway) || 3.0));
@@ -362,6 +454,7 @@ export function buildProjectedScore(sport, {
   awayTeam = "",
   homeTeam = "",
   projTotal = null,
+  calTotal = null,
   rawHomeMargin = 0,
   calHomeWinProb = 0.5,
   sigmaMargin = 12.2,
@@ -398,7 +491,8 @@ export function buildProjectedScore(sport, {
     : r2(rawHomeMargin);
 
   if (sp === "NHL") {
-    const tot = isFinite(Number(projTotal)) && Number(projTotal) > 2 ? Number(projTotal) : 6.0;
+    const useTot = (calTotal != null && isFinite(Number(calTotal)) && Number(calTotal) > 2) ? Number(calTotal) : Number(projTotal);
+    const tot = isFinite(useTot) && useTot > 2 ? useTot : 6.0;
     // Calibrated NHL goal margin (~2.35 goal std dev for Poisson difference -> synced strictly with calHomeWinProb!)
     const nhlCalMargin = invNormCdf(pHome) * 2.35;
     let hGoals = r1(Math.max(1.1, (tot + nhlCalMargin) / 2));
@@ -417,7 +511,8 @@ export function buildProjectedScore(sport, {
 
   // NBA, MCBB, NFL, CFB — Whole-number calibrated scores with zero impossible ties
   const defaultTot = (sp === "NFL" || sp === "CFB") ? 45.0 : (sp === "MCBB" ? 144.0 : 224.0);
-  const tot = isFinite(Number(projTotal)) && Number(projTotal) > 10 ? Number(projTotal) : defaultTot;
+  const useTot = (calTotal != null && isFinite(Number(calTotal)) && Number(calTotal) > 10) ? Number(calTotal) : Number(projTotal);
+  const tot = isFinite(useTot) && useTot > 10 ? useTot : defaultTot;
 
   let homePts = Math.round((tot + calMargin) / 2);
   let awayPts = Math.round((tot - calMargin) / 2);
@@ -485,6 +580,12 @@ export function formatCstTime(ms) {
 export function prevYmd(ymd) {
   const y = Number(ymd.slice(0, 4)), m = Number(ymd.slice(4, 6)) - 1, d = Number(ymd.slice(6, 8));
   const dt = new Date(Date.UTC(y, m, d) - 86400000);
+  return `${dt.getUTCFullYear()}${String(dt.getUTCMonth() + 1).padStart(2, "0")}${String(dt.getUTCDate()).padStart(2, "0")}`;
+}
+
+export function nextYmd(ymd) {
+  const y = Number(ymd.slice(0, 4)), m = Number(ymd.slice(4, 6)) - 1, d = Number(ymd.slice(6, 8));
+  const dt = new Date(Date.UTC(y, m, d) + 86400000);
   return `${dt.getUTCFullYear()}${String(dt.getUTCMonth() + 1).padStart(2, "0")}${String(dt.getUTCDate()).padStart(2, "0")}`;
 }
 

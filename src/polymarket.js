@@ -5,7 +5,7 @@
  * - Early-drops period/quarter/team-total/extreme-lottery markets BEFORE regex parsing to stay well under 10ms CPU!
  */
 
-import { isPolymarketMaintenance, norm, r3, tokMatch } from "./math.js";
+import { isPolymarketMaintenance, norm, playerMatch, r3, tokMatch } from "./math.js";
 
 const GW_BASE = "https://gateway.polymarket.us";
 
@@ -40,18 +40,35 @@ function extractEventsList(json) {
   return out;
 }
 
-function isPeriodOrSubGameMarket(m) {
+function isPeriodOrSubGameMarket(m, sport = "") {
   const sl = String(m.slug || "").toLowerCase();
-  if (/-(1h|2h|1q|2q|3q|4q|1p|2p|3p|reg|3way)-/.test(sl)) return true;
+  if (/-(1h|2h|1q|2q|3q|4q|1p|2p|3p|reg|3way|set1|set2|1stset)-/.test(sl)) return true;
   const smt = String(m.sportsMarketTypeV2 || m.sportsMarketType || "").toLowerCase();
   if (smt.includes("first_half") || smt.includes("second_half") || smt.includes("quarter") || smt.includes("period")
       || smt.includes("team_total") || smt.includes("race") || smt.includes("three_way") || smt.includes("3_way")
       || smt.includes("first_goal") || smt.includes("both_teams") || smt.includes("power_play") || smt.includes("powerplay")
-      || smt.includes("shorthanded") || smt.includes("shutout") || smt.includes("hat_trick")) {
+      || smt.includes("shorthanded") || smt.includes("shutout") || smt.includes("hat_trick")
+      || smt.includes("first_td") || smt.includes("last_td") || smt.includes("first_touchdown")
+      || smt.includes("set_spread") || smt.includes("game_spread") || smt.includes("total_games") || smt.includes("total_sets")
+      || smt.includes("first_set") || smt.includes("tiebreak")) {
     return true;
   }
   const q = `${m.question || ""} ${m.title || ""} ${m.groupItemTitle || ""} ${m.slug || ""}`.toLowerCase();
-  return /\b(1st half|2nd half|first half|second half|1h|2h|1st quarter|2nd quarter|3rd quarter|4th quarter|1q|2q|3q|4q|first quarter|1st period|2nd period|3rd period|first period|second period|third period|1p|2p|3p|regulation time|60 min|3-way|three-way|first goal|first to score|last goal|both teams to score|race to|odd\/even|team total|power\s*play|powerplay|pp\s+points?|pp\s+goals?|pp\s+assists?|short[- ]?handed|even\s+strength|hat\s+trick|shutout|empty\s+net|overtime\s+goal|shootout|winning\s+margin|exact\s+score|go\s+to\s+overtime|will\s+there\s+be\s+overtime)\b/.test(q);
+  if (/\b(1st half|2nd half|first half|second half|1h|2h|1st quarter|2nd quarter|3rd quarter|4th quarter|1q|2q|3q|4q|first quarter|1st period|2nd period|3rd period|first period|second period|third period|1p|2p|3p|regulation time|60 min|3-way|three-way|first goal|first to score|last goal|both teams to score|race to|odd\/even|team total|power\s*play|powerplay|pp\s+points?|pp\s+goals?|pp\s+assists?|short[- ]?handed|even\s+strength|hat\s+trick|shutout|empty\s+net|overtime\s+goal|shootout|winning\s+margin|exact\s+score|go\s+to\s+overtime|will\s+there\s+be\s+overtime)\b/.test(q)) {
+    return true;
+  }
+  const sp = String(sport || "").toUpperCase();
+  if (sp === "NFL") {
+    if (/\b(1st\s+td|first\s+td|first\s+touchdown|last\s+td|last\s+touchdown|2\+\s*td|2\+\s*touchdown|multiple\s+td|passing\s+td|passing\s+touchdown|pass\s+td|interception|sacks?|tackles?|field\s+goal|kicking|longest\s+reception|longest\s+rush|longest\s+pass|completions?|pass\s+attempts?|rushing\s+attempts?|carries|rush\s*\+\s*rec|rushing\s*\+\s*receiving|defense\/special)\b/.test(q)) {
+      return true;
+    }
+  }
+  if (sp === "TENNIS") {
+    if (/\b(set\s+spread|game\s+spread|games?\s+handicap|sets?\s+handicap|total\s+games?|total\s+sets?|first\s+set|1st\s+set|2nd\s+set|exact\s+sets?|to\s+win\s+a\s+set|tiebreak|tie[- ]?break|aces?|double\s+faults?)\b/.test(q)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function detectStatType(text, sport = "NBA") {
@@ -66,6 +83,15 @@ function detectStatType(text, sport = "NBA") {
     if (/\b(points?|pts)\b/.test(s)) return "Points";
     return "";
   }
+  if (sp === "NFL") {
+    if (/\b(passing\s+yards?|pass\s+yards?|pass\s+yds)\b/.test(s)) return "Pass Yds";
+    if (/\b(rushing\s+yards?|rush\s+yards?|rush\s+yds)\b/.test(s)) return "Rush Yds";
+    if (/\b(receiving\s+yards?|rec\s+yards?|rec\s+yds)\b/.test(s)) return "Rec Yds";
+    if (/\b(receptions?|catches)\b/.test(s)) return "Receptions";
+    if (/\b(anytime\s+td|anytime\s+touchdown|score\s+a\s+touchdown|to\s+score\s+a\s+td|1\+\s*touchdown|1\+\s*td)\b/.test(s)) return "Anytime TD";
+    return "";
+  }
+  if (sp === "TENNIS" || sp === "MCBB" || sp === "CFB") return "";
   if (/\b(points?\s*\+\s*rebounds?\s*\+\s*assists?|pts\s*\+\s*reb\s*\+\s*ast|pra)\b/.test(s)) return "PRA";
   if (/\b(double[- ]?double)\b/.test(s)) return "DD";
   if (/\b(triple[- ]?double)\b/.test(s)) return "TD";
@@ -97,7 +123,7 @@ function parsePlayerProp(m, evTitle, sport = "NBA", sInfo = null) {
 
   if (!isFinite(line)) {
     const sideBlob = sInfo ? `${sInfo.o0 || ""} ${sInfo.o1 || ""}` : "";
-    const lm = q.match(/(\d+(?:\.\d+)?)\+?\s*(?:points?\s*\+\s*rebounds?\s*\+\s*assists?|shots?\s+on\s+goal|sog|shots?|saves?|goals?|points?|pts|rebounds?|rebs?|assists?|asts?|threes?|3pm|three|pra)/i)
+    const lm = q.match(/(\d+(?:\.\d+)?)\+?\s*(?:points?\s*\+\s*rebounds?\s*\+\s*assists?|passing\s+yards?|pass\s+yards?|pass\s+yds|rushing\s+yards?|rush\s+yards?|rush\s+yds|receiving\s+yards?|rec\s+yards?|rec\s+yds|receptions?|catches|shots?\s+on\s+goal|sog|shots?|saves?|goals?|points?|pts|rebounds?|rebs?|assists?|asts?|threes?|3pm|three|pra)/i)
       || q.match(/(?:over|under|o\/u|at least)\s+(\d+(?:\.\d+)?)/i)
       || sideBlob.match(/(?:over|under)\s+(\d+(?:\.\d+)?)/i)
       || sideBlob.match(/\b(\d+(?:\.\d+)?)\+/);
@@ -110,6 +136,10 @@ function parsePlayerProp(m, evTitle, sport = "NBA", sInfo = null) {
       line = 0.5;
       isMilestone = true;
     }
+  }
+  if (!isFinite(line) && sport === "NFL" && stat === "Anytime TD") {
+    line = 0.5;
+    isMilestone = true;
   }
 
   // On Polymarket US, EVERY integer discrete count prop (2 3PM, 10 PTS, 3 SOG, 25 Saves, 1 Goal)
@@ -234,7 +264,7 @@ function classifyMarketKind(m, sInfo, sport = "NBA") {
 
 function buildParsedRecord(m, ev, sport, mainLines = null) {
   if (!m || m.closed === true) return null;
-  if (isPeriodOrSubGameMarket(m)) return null;
+  if (isPeriodOrSubGameMarket(m, sport)) return null;
   const slug = String(m.slug || m.marketSlug || "").trim();
   if (!slug) return null;
 
@@ -380,7 +410,7 @@ const PRO_ABBR_NORM = {
   no: "nop", nop: "nop", gs: "gsw", gsw: "gsw", ny: "nyk", nyk: "nyk",
   sa: "sas", sas: "sas", utah: "uta", uta: "uta", wsh: "was", was: "was",
   pho: "phx", phx: "phx", brk: "bkn", bkn: "bkn",
-  la: "lak", lak: "lak", nj: "njd", njd: "njd", sj: "sjs", sjs: "sjs",
+  la: "la", lak: "lak", lar: "lar", jac: "jax", jax: "jax", lvr: "lv", lv: "lv", nj: "njd", njd: "njd", sj: "sjs", sjs: "sjs",
   tb: "tbl", tbl: "tbl", mon: "mtl", mtl: "mtl", clb: "cbj", cbj: "cbj",
   veg: "vgk", vgk: "vgk", cal: "cgy", cgy: "cgy", nas: "nsh", nsh: "nsh", win: "wpg", wpg: "wpg"
 };
@@ -708,4 +738,81 @@ export async function fetchPolymarketNhl(budget, todayGames = []) {
 
 export async function fetchPolymarketCfb(budget, todayGames = []) {
   return fetchPolymarketLeague("cfb", "CFB", budget, todayGames, { maxHydrate: 14, includeProps: false });
+}
+
+function scoreTennisPlayer(pmLabel, espnName) {
+  const a = norm(String(pmLabel || "").replace(/-/g, " "));
+  const b = norm(String(espnName || "").replace(/-/g, " "));
+  if (!a || !b) return 0;
+  if (a === b) return 100;
+  if (playerMatch(a, b)) return 90;
+  const ta = a.split(" ").filter(Boolean);
+  const tb = b.split(" ").filter(Boolean);
+  if (ta.length >= 1 && tb.length >= 2) {
+    const tailB = tb.slice(1).join(" ");
+    if (a === tailB || a === tb[tb.length - 1]) return 72;
+  }
+  if (tb.length >= 1 && ta.length >= 2) {
+    const tailA = ta.slice(1).join(" ");
+    if (b === tailA || b === ta[ta.length - 1]) return 72;
+  }
+  return 0;
+}
+
+export function matchTennisMarketToMatch(pm, pAway, pHome, startMs = 0) {
+  if (startMs && pm.startMs && Math.abs(pm.startMs - startMs) > 30 * 3600000) return false;
+  let left = pm.o0TeamN || pm.o0N || "";
+  let right = pm.o1TeamN || pm.o1N || "";
+  if (!left || !right || /^yes$|^no$|^over\b|^under\b/.test(left)) {
+    const split = splitEventTitleTeams(pm.evTitle || "");
+    if (split) { left = split[0]; right = split[1]; }
+  }
+  if (!left || !right) return false;
+  const s1 = scoreTennisPlayer(left, pAway) + scoreTennisPlayer(right, pHome);
+  const s2 = scoreTennisPlayer(left, pHome) + scoreTennisPlayer(right, pAway);
+  return Math.max(s1, s2) >= 140;
+}
+
+export function resolveTennisSideIsHome(pm, pHome, pAway) {
+  const c0 = pm.o0TeamN || pm.o0N || "";
+  const c1 = pm.o1TeamN || pm.o1N || "";
+  const sc0Home = scoreTennisPlayer(c0, pHome) + scoreTennisPlayer(c1, pAway);
+  const sc0Away = scoreTennisPlayer(c0, pAway) + scoreTennisPlayer(c1, pHome);
+  if (sc0Home >= 140 && sc0Home > sc0Away + 20) return true;
+  if (sc0Away >= 140 && sc0Away > sc0Home + 20) return false;
+  return null;
+}
+
+export async function fetchPolymarketNfl(budget, todayGames = []) {
+  return fetchPolymarketLeague("nfl", "NFL", budget, todayGames, { maxHydrate: 16, includeProps: true });
+}
+
+export async function fetchPolymarketTennis(budget, todayMatches = []) {
+  if (isPolymarketMaintenance()) {
+    return { ok: false, maintenance: true, markets: [], summary: "PM-US Weekly Maintenance (Thu 6–8 AM ET)" };
+  }
+  const atpMatches = todayMatches.filter((m) => m.tour === "ATP");
+  const wtaMatches = todayMatches.filter((m) => m.tour === "WTA");
+
+  const runTour = async (slug, list) => {
+    if (!list.length) return { markets: [], summary: `0 ${slug.toUpperCase()}` };
+    const r = await fetchPolymarketLeague(slug, "TENNIS", budget, [], { maxHydrate: 0, includeProps: false });
+    const mlOnly = (r.markets || []).filter((m) =>
+      m.kind === "ml" && list.some((g) => matchTennisMarketToMatch(m, g.awayTeam, g.homeTeam, g.startMs))
+    );
+    return { markets: mlOnly, summary: `${mlOnly.length} ${slug.toUpperCase()} ML` };
+  };
+
+  const [atpRes, wtaRes] = await Promise.all([
+    runTour("atp", atpMatches),
+    runTour("wta", wtaMatches)
+  ]);
+
+  const combined = [...atpRes.markets, ...wtaRes.markets];
+  return {
+    ok: true,
+    maintenance: false,
+    markets: combined,
+    summary: `${combined.length} ML mkts (${atpRes.summary} · ${wtaRes.summary})`
+  };
 }

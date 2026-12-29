@@ -57,11 +57,35 @@ export const DEFAULT_CFB_WEIGHTS = {
   sigma_total: 14.2
 };
 
+export const DEFAULT_NFL_WEIGHTS = {
+  w_net_rating: 0.96,
+  w_home_court: 1.90,
+  w_recent_form: 0.25,
+  w_rest_fatigue: 1.00,
+  w_injury_shock: 1.00,
+  w_total_pace: 1.00,
+  sigma_margin: 13.4,
+  sigma_total: 13.6
+};
+
+export const DEFAULT_TENNIS_WEIGHTS = {
+  w_net_rating: 1.00,
+  w_home_court: 0.40,
+  w_recent_form: 25.0,
+  w_rest_fatigue: 0.00,
+  w_injury_shock: 0.00,
+  w_total_pace: 1.00,
+  sigma_margin: 4.0,
+  sigma_total: 2.0
+};
+
 export function getDefaultWeights(sport = "NBA") {
   const sp = String(sport || "NBA").toUpperCase();
   if (sp === "MCBB") return { ...DEFAULT_MCBB_WEIGHTS };
   if (sp === "NHL") return { ...DEFAULT_NHL_WEIGHTS };
   if (sp === "CFB") return { ...DEFAULT_CFB_WEIGHTS };
+  if (sp === "NFL") return { ...DEFAULT_NFL_WEIGHTS };
+  if (sp === "TENNIS") return { ...DEFAULT_TENNIS_WEIGHTS };
   return { ...DEFAULT_NBA_WEIGHTS };
 }
 
@@ -129,7 +153,9 @@ export async function ensureSchema(db) {
     ["NBA", DEFAULT_NBA_WEIGHTS, "NBA Gen 1 calibrated priors active. Full-slate Ridge retraining runs every 15 settled games."],
     ["MCBB", DEFAULT_MCBB_WEIGHTS, "MCBB Gen 1 D1 SOS priors active. Full-slate Ridge retraining runs every 25 settled games."],
     ["NHL", DEFAULT_NHL_WEIGHTS, "NHL Gen 1 Poisson SOS & Goalie priors active. Full-slate retraining runs every 15 settled games."],
-    ["CFB", DEFAULT_CFB_WEIGHTS, "CFB Gen 1 full-season FBS SOS bowl/CFP priors active. Full-slate retraining runs every 12 settled games."]
+    ["CFB", DEFAULT_CFB_WEIGHTS, "CFB Gen 1 full-season FBS SOS bowl/CFP priors active. Full-slate retraining runs every 12 settled games."],
+    ["NFL", DEFAULT_NFL_WEIGHTS, "NFL Gen 1 SOS Ridge & key-number spread priors active. Full-slate retraining runs every 12 settled games."],
+    ["TENNIS", DEFAULT_TENNIS_WEIGHTS, "Tennis Gen 1 ATP/WTA Surface Elo & Bo5 Markov priors active. Full-slate retraining runs every 20 settled matches."]
   ];
   for (const [sp, wObj, msg] of activeSeeds) {
     const exists = await db.prepare("SELECT gen_num FROM model_generations WHERE sport = ? AND gen_num = 1").bind(sp).first();

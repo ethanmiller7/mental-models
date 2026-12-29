@@ -1,0 +1,604 @@
+/**
+ * src/models/nfl.js - Model #5: NFL Engine (V4.0)
+ * - Strictly Pre-Game Only (`isPreGame(startMs, status, nowMs)`).
+ * - Key-Number Spread Model (`probNflSpreadCover`) accounting for NFL margin clustering at ±3, ±7, ±6, ±10, ±4.
+ * - Calibrated Total & Margin `projScore` synced to BOTH ML and Total post-shrinkage probabilities.
+ * - Live ESPN NFL Injury Shocks (QB1 / WR1 / RB1 / TE1 with anti-double-counting `gpRecent / teamGpRecent`).
+ * - All 5 Official NFL Player Props:
+ *     - Pass Yds (Gamma k=11.0), Rush Yds (Gamma k=4.0), Rec Yds (Gamma k=3.2)
+ *     - Receptions (NegBin r=6.5)
+ *     - Anytime TD (Poisson scrimmage TDs ONLY: rushTD + recTD, NEVER passing TDs!)
+ * - Calibrated 56%–84% prop anchor + >32% anti-misparsed-prop rejection guardrail.
+ */
+
+import {
+  DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, formatCstTime,
+  gammaOverProb, invNormCdf, isPreGame, negBinOverProb, norm, playerMatch,
+  poissonOverProb, probNflSpreadCover, probOverNormal, r2, r3, r4, sgn,
+  shrinkTowardMarket
+} from "../math.js";
+import { fetchPolymarketNfl, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
+
+const ESPN_NFL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl";
+
+const NFL_ABBR_ALIAS = {
+  WSH: "WAS", WAS: "WAS", JAC: "JAX", JAX: "JAX", LA: "LAR", LAR: "LAR", LVR: "LV", LV: "LV", SD: "LAC", LAC: "LAC"
+};
+function canonNflAbbr(ab) {
+  const s = String(ab || "").trim().toUpperCase();
+  return NFL_ABBR_ALIAS[s] || s;
+}
+
+function espnNflLogo(team) {
+  if (!team) return "";
+  let u = String(team.logo || (Array.isArray(team.logos) && team.logos[0]?.href) || "").trim();
+  if (u.startsWith("//")) u = "https:" + u;
+  else if (u.startsWith("http://")) u = "https://" + u.slice(7);
+  if (/^https:\/\//i.test(u)) return u;
+  const ab = String(team.abbreviation || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+  return ab ? `https://a.espncdn.com/i/teamlogos/nfl/500/${ab}.png` : "";
+}
+
+async function fetchJsonSafe(url, budget) {
+  if (budget && budget.take(1) < 1) return null;
+  try {
+    const r = await fetch(url, { headers: { "Accept": "application/json", "User-Agent": "MentalModels/4.0" } });
+    if (!r.ok) return null;
+    return await r.json();
+  } catch {
+    return null;
+  }
+}
+
+function parseNflInjuries(json) {
+  const byTeam = {};
+  if (!json || !Array.isArray(json.injuries)) return byTeam;
+  for (const grp of json.injuries) {
+    const tName = norm(grp.displayName || grp.team?.displayName || "");
+    const tAbbr = canonNflAbbr(grp.team?.abbreviation);
+    const list = [];
+    for (const item of (grp.injuries || [])) {
+      const statusRaw = String(item.status || "").trim();
+      const low = statusRaw.toLowerCase();
+      if (!low.includes("out") && !low.includes("ir") && !low.includes("doubtful") && !low.includes("questionable")) continue;
+      const ath = item.athlete || {};
+      const pName = String(ath.displayName || ath.fullName || "").trim();
+      if (!pName) continue;
+      list.push({
+        playerName: pName,
+        position: String(ath.position?.abbreviation || "").toUpperCase(),
+        status: (low.includes("out") || low.includes("ir")) ? "OUT" : (low.includes("doubtful") ? "DOUBTFUL" : "QUESTIONABLE"),
+        detail: String(item.shortComment || item.longComment || item.details?.type || statusRaw).slice(0, 140)
+      });
+    }
+    if (tName) byTeam[tName] = list;
+    if (tAbbr) byTeam[tAbbr] = list;
+  }
+  return byTeam;
+}
+
+function marketFairMid(askSide, askOpp) {
+  if (!isFinite(askSide) || !isFinite(askOpp) || askSide <= 0.01 || askOpp <= 0.01) return NaN;
+  const sum = askSide + askOpp;
+  if (sum < 0.985 || sum > 1.20) return NaN;
+  return r4(askSide / sum);
+}
+
+export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget, brainAsset = null, catCalMap = {}) {
+  const nowMs = Date.now();
+  const hasBrain = Boolean(brainAsset && brainAsset.gamesAnalyzed >= 32 && brainAsset.teams && Object.keys(brainAsset.teams).length >= 28);
+  const brainTeams = hasBrain ? brainAsset.teams : {};
+  const playerPool = (hasBrain && brainAsset.players) ? brainAsset.players : {};
+  const lgPpg = (hasBrain && isFinite(Number(brainAsset.leaguePpg))) ? Number(brainAsset.leaguePpg) : 22.5;
+
+  const sbToday = await fetchJsonSafe(`${ESPN_NFL}/scoreboard?dates=${ymd}`, budget);
+  const events = sbToday?.events || [];
+
+  const todayGamesMeta = [];
+  let skippedLiveOrFinal = 0;
+
+  for (const ev of events) {
+    const comp = ev.competitions?.[0];
+    const awayC = comp?.competitors?.find((c) => c.homeAway === "away");
+    const homeC = comp?.competitors?.find((c) => c.homeAway === "home");
+    if (!awayC || !homeC) continue;
+    const stType = String(comp.status?.type?.state || ev.status?.type?.state || "pre").toLowerCase();
+    const startMs = Date.parse(ev.date || comp.date || "") || 0;
+    if (!isPreGame(startMs, stType, nowMs)) {
+      skippedLiveOrFinal++;
+      continue;
+    }
+    todayGamesMeta.push({
+      awayTeam: awayC.team?.displayName || awayC.team?.name || "",
+      homeTeam: homeC.team?.displayName || homeC.team?.name || "",
+      awayAbbr: canonNflAbbr(awayC.team?.abbreviation),
+      homeAbbr: canonNflAbbr(homeC.team?.abbreviation),
+      startMs
+    });
+  }
+
+  if (!todayGamesMeta.length) {
+    return {
+      matchups: [], signals: [], shocks: [], trainingGames: [],
+      pmSummary: `NFL: 0 pre-game slates today · ${hasBrain ? `brain:${brainAsset.gamesAnalyzed}g/${Object.keys(playerPool).length}p` : "no brain yet"}${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
+      maintenance: false
+    };
+  }
+
+  const [injuriesJson, pmRes] = await Promise.all([
+    fetchJsonSafe(`${ESPN_NFL}/injuries`, budget),
+    fetchPolymarketNfl(budget, todayGamesMeta)
+  ]);
+
+  const injMap = parseNflInjuries(injuriesJson);
+  const pmMarkets = pmRes.markets || [];
+
+  const matchups = [];
+  const signals = [];
+  const shocks = [];
+  const trainingGames = [];
+
+  const calMl = catCalMap["NFL|GAME_LINE|ML"] || null;
+  const calSp = catCalMap["NFL|GAME_LINE|Spread"] || null;
+  const calTot = catCalMap["NFL|GAME_LINE|Total"] || null;
+
+  for (const ev of events) {
+    const comp = ev.competitions?.[0];
+    if (!comp) continue;
+    const awayC = comp.competitors?.find((c) => c.homeAway === "away");
+    const homeC = comp.competitors?.find((c) => c.homeAway === "home");
+    if (!awayC || !homeC) continue;
+
+    const startMs = Date.parse(ev.date || comp.date || "") || 0;
+    const stType = String(comp.status?.type?.state || ev.status?.type?.state || "pre").toLowerCase();
+    if (!isPreGame(startMs, stType, nowMs)) continue;
+
+    const espnId = String(ev.id || "");
+    const awayTeam = awayC.team?.displayName || awayC.team?.name || "Away";
+    const homeTeam = homeC.team?.displayName || homeC.team?.name || "Home";
+    const awayAbbr = canonNflAbbr(awayC.team?.abbreviation);
+    const homeAbbr = canonNflAbbr(homeC.team?.abbreviation);
+    const awayLogo = espnNflLogo(awayC.team);
+    const homeLogo = espnNflLogo(homeC.team);
+    const awayRecord = awayC.records?.[0]?.summary || "";
+    const homeRecord = homeC.records?.[0]?.summary || "";
+    const isNeutral = Boolean(comp.neutralSite);
+    const timeStr = formatCstTime(startMs);
+    const matchupStr = `${awayTeam} at ${homeTeam}`;
+    const gameKey = `NFL|${dateIso}|${espnId || `${awayAbbr}_${homeAbbr}`}`;
+
+    const aBase = brainTeams[awayAbbr] || { sosNet: 0, sosOff: lgPpg, sosDef: lgPpg, l5Pct: 0.5, daysRest: 7 };
+    const hBase = brainTeams[homeAbbr] || { sosNet: 0, sosOff: lgPpg, sosDef: lgPpg, l5Pct: 0.5, daysRest: 7 };
+
+    const aInjList = injMap[awayAbbr] || injMap[norm(awayTeam)] || [];
+    const hInjList = injMap[homeAbbr] || injMap[norm(homeTeam)] || [];
+
+    const gameShocks = [];
+    const evalNflSideInj = (list, sideTeam, sideAbbr, sideLogo, oppLogo, isHome) => {
+      let ptsLoss = 0;
+      const teamGp = Number(brainAsset?.teamRecentGp?.[sideAbbr] || 0);
+      for (const inj of list) {
+        const nk = norm(inj.playerName);
+        const prof = playerPool[nk] || null;
+        const pos = prof?.pos || inj.position || "";
+        const statusMult = inj.status === "OUT" ? 1.0 : (inj.status === "DOUBTFUL" ? 0.72 : 0.30);
+
+        let freshness = 0.55;
+        if (prof && prof.gpRecent != null && prof.teamGpRecent >= 3) {
+          const rate = prof.gpRecent / Math.max(1, prof.teamGpRecent);
+          freshness = rate >= 0.65 ? 0.85 : (rate >= 0.35 ? 0.45 : 0.15);
+        } else if (teamGp >= 4 && !prof) {
+          freshness = 0.12;
+        }
+
+        let baseVal = 0;
+        if (pos === "QB" && prof && prof.passAtt >= 18) baseVal = 4.6;
+        else if (prof && prof.recYds >= 62) baseVal = 1.8;
+        else if (prof && prof.rushYds >= 55) baseVal = 1.4;
+        else if (prof && (prof.recYds >= 40 || prof.rushYds >= 35)) baseVal = 0.8;
+
+        const impact = r2(baseVal * statusMult * freshness);
+        if (impact < 0.4) continue;
+        ptsLoss += impact;
+
+        if (impact >= 1.0) {
+          gameShocks.push({
+            shockKey: `${gameKey}|${nk}`, sport: "NFL", gameKey, matchup: matchupStr, team: sideTeam,
+            teamLogo: sideLogo, oppLogo, playerName: inj.playerName, position: pos,
+            status: inj.status, severity: impact >= 2.2 ? "HIGH" : "MEDIUM",
+            spreadDelta: isHome ? r2(-impact) : r2(impact),
+            mlDelta: r3((isHome ? -impact : impact) * 0.026),
+            summary: `${pos || "Starter"} ${inj.playerName} (${inj.status}) shifts ${sideTeam} by -${impact.toFixed(1)} pts${inj.detail ? ` · ${inj.detail}` : ""}`,
+            teammates: [], linkedSigKey: ""
+          });
+        }
+      }
+      return Math.min(6.5, r2(ptsLoss));
+    };
+
+    const aInjLoss = evalNflSideInj(aInjList, awayTeam, awayAbbr, awayLogo, homeLogo, false);
+    const hInjLoss = evalNflSideInj(hInjList, homeTeam, homeAbbr, homeLogo, awayLogo, true);
+    const hasOutShock = gameShocks.some((sh) => sh.status === "OUT");
+
+    const restScore = (d) => (d >= 10 ? 0.9 : (d <= 5 ? -0.7 : 0));
+    const restDiff = r2(restScore(hBase.daysRest ?? 7) - restScore(aBase.daysRest ?? 7));
+
+    const netDiff = r2(hBase.sosNet - aBase.sosNet);
+    const formDiff = r2(((hBase.l5Pct ?? 0.5) - (aBase.l5Pct ?? 0.5)) * 3.0);
+    const injDiff = r2(aInjLoss - hInjLoss);
+    const hcaFlag = isNeutral ? 0 : 1;
+
+    const baseHca = hasBrain && isFinite(Number(brainAsset.empHca))
+      ? r2(((weights.w_home_court ?? 1.90) * 0.4) + (Number(brainAsset.empHca) * 0.6))
+      : (weights.w_home_court ?? 1.90);
+
+    const fNet = netDiff * (weights.w_net_rating ?? 0.96);
+    const fHca = hcaFlag * baseHca;
+    const fForm = formDiff * (weights.w_recent_form ?? 0.25);
+    const fRest = restDiff * (weights.w_rest_fatigue ?? 1.00);
+    const fInj = injDiff * (weights.w_injury_shock ?? 1.00);
+
+    const projHomeMargin = r2(fNet + fHca + fForm + fRest + fInj);
+    const sigmaMargin = hasBrain && isFinite(Number(brainAsset.empSigmaMargin))
+      ? Number(brainAsset.empSigmaMargin)
+      : Number(weights.sigma_margin || 13.4);
+    const sigmaTotal = hasBrain && isFinite(Number(brainAsset.empSigmaTotal))
+      ? Number(brainAsset.empSigmaTotal)
+      : Number(weights.sigma_total || 13.6);
+
+    const expHomePts = lgPpg + ((hBase.sosOff - lgPpg) + (aBase.sosDef - lgPpg)) - (hInjLoss * 0.65);
+    const expAwayPts = lgPpg + ((aBase.sosOff - lgPpg) + (hBase.sosDef - lgPpg)) - (aInjLoss * 0.65);
+    const projTotal = r2(Math.max(26, Math.min(68, (expHomePts + expAwayPts) * (weights.w_total_pace ?? 1.0))));
+
+    const rawHomeWin = probNflSpreadCover(0, projHomeMargin, sigmaMargin);
+    const rawAwayWin = r4(1 - rawHomeWin);
+
+    const gamePm = pmMarkets.filter((pm) => pm.kind !== "prop" && matchEventMarketToGame(pm, awayTeam, homeTeam, awayAbbr, homeAbbr, startMs));
+    const pmMl = gamePm.find((m) => m.kind === "ml");
+    const pmSpreads = gamePm.filter((m) => m.kind === "spread");
+    const pmTotals = gamePm.filter((m) => m.kind === "total");
+
+    const featureVec = { netDiff: r3(netDiff), hca: hcaFlag, formDiff: r3(formDiff), restDiff: r2(restDiff), injDiff: r2(injDiff) };
+
+    let mlHomeAsk = null, mlAwayAsk = null, mlSlug = "", mlBid = null, mlSpread = null;
+    if (pmMl) {
+      const o0IsHome = resolveSideIsHome(pmMl, homeTeam, awayTeam, { homeAbbr, awayAbbr });
+      if (o0IsHome !== null) {
+        mlSlug = pmMl.slug; mlSpread = pmMl.bboSpread;
+        mlHomeAsk = o0IsHome ? pmMl.ask0 : pmMl.ask1;
+        mlAwayAsk = o0IsHome ? pmMl.ask1 : pmMl.ask0;
+        mlBid = pmMl.bid0;
+      }
+    }
+    const fairHomeMl = marketFairMid(mlHomeAsk, mlAwayAsk);
+    const shrinkH = shrinkTowardMarket(rawHomeWin, fairHomeMl, {
+      bboSpread: mlSpread, hasConfirmedOutShock: hasOutShock, marketCat: "GAME_LINE", catCal: calMl
+    });
+    const calHomeWin = shrinkH.prob;
+    const calAwayWin = r4(1 - calHomeWin);
+
+    let mainTot = null, calTotalVal = projTotal, totData = null;
+    if (pmTotals.length) {
+      const validTot = pmTotals.filter((t) => isFinite(t.ask0) && isFinite(t.ask1) && t.ask0 >= 0.25 && t.ask0 <= 0.75);
+      validTot.sort((a, b) => {
+        const mA = a.evMainTotal != null ? Math.abs(a.totalLine - a.evMainTotal) : 99;
+        const mB = b.evMainTotal != null ? Math.abs(b.totalLine - b.evMainTotal) : 99;
+        if (Math.abs(mA - mB) > 0.25) return mA - mB;
+        return Math.abs(a.ask0 - 0.5) - Math.abs(b.ask0 - 0.5);
+      });
+      mainTot = validTot[0] || null;
+      if (mainTot) {
+        const askOver = mainTot.is0Over ? mainTot.ask0 : mainTot.ask1;
+        const askUnder = mainTot.is0Over ? mainTot.ask1 : mainTot.ask0;
+        const rawOver = probOverNormal(mainTot.totalLine, projTotal, sigmaTotal);
+        const fairOver = marketFairMid(askOver, askUnder);
+        const shO = shrinkTowardMarket(rawOver, fairOver, {
+          bboSpread: mainTot.bboSpread, hasConfirmedOutShock: hasOutShock, marketCat: "GAME_LINE", catCal: calTot
+        });
+        calTotalVal = r2(mainTot.totalLine + invNormCdf(shO.prob) * sigmaTotal);
+        totData = { mainTot, askOver, askUnder, rawOver, shO };
+      }
+    }
+
+    const projScore = buildProjectedScore("NFL", {
+      awayAbbr, homeAbbr, awayTeam, homeTeam,
+      projTotal, calTotal: calTotalVal, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
+    });
+
+    trainingGames.push({
+      trainKey: `NFL|${dateIso}|${espnId || `${awayAbbr}_${homeAbbr}`}`,
+      dateIso, sport: "NFL", espnId, matchup: matchupStr, homeTeam, awayTeam,
+      rawHomeProb: r4(rawHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin,
+      pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null, features: featureVec, startMs
+    });
+
+    const buildNflFactors = (favorHome, mktInfo = null) => {
+      const s = favorHome ? 1 : -1;
+      const list = [
+        { label: "SOS Net Rating", impactPts: r2(fNet * s), detail: `${homeAbbr} ${sgn(hBase.sosNet)} vs ${awayAbbr} ${sgn(aBase.sosNet)}` },
+        { label: isNeutral ? "Neutral Site" : "Home Field", impactPts: r2(fHca * s), detail: isNeutral ? "Neutral stadium (0 HCA)" : `${homeTeam} at home (+${baseHca})` },
+        { label: "Rest & Recent Form", impactPts: r2((fRest + fForm) * s), detail: `${homeAbbr} ${hBase.daysRest ?? 7}d rest vs ${awayAbbr} ${aBase.daysRest ?? 7}d rest` },
+        { label: "Injury Shock Impact", impactPts: r2(fInj * s), detail: gameShocks.length ? gameShocks[0].summary : "Key offensive starters active" }
+      ];
+      if (mktInfo && mktInfo.marketWeight > 0) {
+        list.push({
+          label: "Market Anchor Guardrail",
+          impactPts: r2((mktInfo.prob - mktInfo.rawProb) * 24),
+          detail: `Blends ${Math.round(mktInfo.marketWeight * 100)}% PM-US prior (${mktInfo.catStatus || "LEARNING"})`
+        });
+      }
+      return list;
+    };
+
+    const shockTag = gameShocks.length ? `${gameShocks[0].playerName} ${gameShocks[0].status}` : (isNeutral ? "NEUTRAL SITE" : "");
+    const buildGameWhatIf = () => ({
+      label: "Late inactive / weather swing on picked side (-3.0 pts)",
+      deltaMargin: -3.0,
+      deltaProb: r3(-(3.0 / sigmaMargin) * 0.38)
+    });
+
+    // --- A. MONEYLINE ---
+    const cH = classifySignalFull(calHomeWin, mlHomeAsk, DEFAULT_THETA);
+    const cA = classifySignalFull(calAwayWin, mlAwayAsk, DEFAULT_THETA);
+    let pickH = calHomeWin >= calAwayWin;
+    if (cH.playable && !cA.playable) pickH = true;
+    else if (cA.playable && !cH.playable) pickH = false;
+    else if (cH.playable && cA.playable) pickH = cH.netEdge >= cA.netEdge;
+
+    const mlCls = pickH ? cH : cA;
+    const mlModelP = pickH ? calHomeWin : calAwayWin;
+    const mlRawP = pickH ? rawHomeWin : rawAwayWin;
+    const mlAsk = pickH ? mlHomeAsk : mlAwayAsk;
+    const mlSigKey = `${gameKey}|ML`;
+
+    signals.push({
+      sigKey: mlSigKey, gameKey, dateIso, sport: "NFL", espnId,
+      marketCat: "GAME_LINE", marketType: "ML", matchup: matchupStr,
+      awayTeam, homeTeam, awayLogo, homeLogo,
+      pickLabel: `${pickH ? homeTeam : awayTeam} ML`,
+      playerName: "", statType: "", lineVal: 0, side: pickH ? "home" : "away",
+      pmSlug: mlSlug, rawModelProb: r4(mlRawP), modelProb: r4(mlModelP),
+      pmAsk: isFinite(mlAsk) ? mlAsk : null, pmBid: mlBid, pmSpread: mlSpread,
+      baseEdge: mlCls.netEdge, expRoi: mlCls.expRoi, tier: mlCls.tier,
+      signalCategory: mlCls.category, categoryLabel: mlCls.categoryLabel,
+      projScore, distType: "normal_margin", projMu: pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
+      factors: buildNflFactors(pickH, { ...shrinkH, rawProb: mlRawP, prob: mlModelP }),
+      whatIf: buildGameWhatIf(), shockTag, featureVec, startMs, timeStr, isStarted: false
+    });
+
+    // --- B. SPREAD (Strict Single Official Main Line + NFL Key-Number Model!) ---
+    if (pmSpreads.length) {
+      const validSp = pmSpreads.filter((sp) => isFinite(sp.ask0) && isFinite(sp.ask1) && sp.ask0 >= 0.25 && sp.ask0 <= 0.75);
+      validSp.sort((a, b) => {
+        const mA = a.evMainSpread != null ? Math.abs(Math.abs(a.line0) - a.evMainSpread) : 99;
+        const mB = b.evMainSpread != null ? Math.abs(Math.abs(b.line0) - b.evMainSpread) : 99;
+        if (Math.abs(mA - mB) > 0.25) return mA - mB;
+        return Math.abs(a.ask0 - 0.5) - Math.abs(b.ask0 - 0.5);
+      });
+      const sp = validSp[0] || null;
+      if (sp) {
+        const t0Home = resolveSideIsHome(sp, homeTeam, awayTeam, {
+          homeAbbr, awayAbbr, side0Override: sp.team0, side1Override: sp.team1
+        });
+        if (t0Home !== null) {
+          const homeLine = t0Home ? sp.line0 : sp.line1;
+          const awayLine = -homeLine;
+          const askHome = t0Home ? sp.ask0 : sp.ask1;
+          const askAway = t0Home ? sp.ask1 : sp.ask0;
+
+          const rawCovH = probNflSpreadCover(homeLine, projHomeMargin, sigmaMargin);
+          const fairCovH = marketFairMid(askHome, askAway);
+          const shH = shrinkTowardMarket(rawCovH, fairCovH, {
+            bboSpread: sp.bboSpread, hasConfirmedOutShock: hasOutShock, marketCat: "GAME_LINE", catCal: calSp
+          });
+          const calCovH = shH.prob;
+          const calCovA = r4(1 - calCovH);
+
+          const cSpH = classifySignalFull(calCovH, askHome, DEFAULT_THETA);
+          const cSpA = classifySignalFull(calCovA, askAway, DEFAULT_THETA);
+          let pSpH = calCovH >= calCovA;
+          if (cSpH.playable && !cSpA.playable) pSpH = true;
+          else if (cSpA.playable && !cSpH.playable) pSpH = false;
+          else if (cSpH.playable && cSpA.playable) pSpH = cSpH.netEdge >= cSpA.netEdge;
+
+          const cls = pSpH ? cSpH : cSpA;
+          const line = pSpH ? homeLine : awayLine;
+          const modelP = pSpH ? calCovH : calCovA;
+          const rawP = pSpH ? rawCovH : r4(1 - rawCovH);
+          const ask = pSpH ? askHome : askAway;
+
+          signals.push({
+            sigKey: `${gameKey}|SPREAD|${line}`, gameKey, dateIso, sport: "NFL", espnId,
+            marketCat: "GAME_LINE", marketType: "Spread", matchup: matchupStr,
+            awayTeam, homeTeam, awayLogo, homeLogo,
+            pickLabel: `${pSpH ? homeTeam : awayTeam} ${sgn(line)}`,
+            playerName: "", statType: "", lineVal: line, side: pSpH ? "home" : "away",
+            pmSlug: sp.slug, rawModelProb: r4(rawP), modelProb: r4(modelP),
+            pmAsk: isFinite(ask) ? ask : null, pmBid: sp.bid0, pmSpread: sp.bboSpread,
+            baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
+            signalCategory: cls.category, categoryLabel: cls.categoryLabel,
+            projScore, distType: "normal_margin", projMu: pSpH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
+            factors: buildNflFactors(pSpH, { ...shH, rawProb: rawP, prob: modelP }),
+            whatIf: buildGameWhatIf(), shockTag, featureVec, startMs, timeStr, isStarted: false
+          });
+        }
+      }
+    }
+
+    // --- C. TOTAL ---
+    if (totData) {
+      const { mainTot: tot, askOver, askUnder, rawOver, shO } = totData;
+      const calOver = shO.prob;
+      const calUnder = r4(1 - calOver);
+      const cO = classifySignalFull(calOver, askOver, DEFAULT_THETA);
+      const cU = classifySignalFull(calUnder, askUnder, DEFAULT_THETA);
+      let pO = calOver >= calUnder;
+      if (cO.playable && !cU.playable) pO = true;
+      else if (cU.playable && !cO.playable) pO = false;
+      else if (cO.playable && cU.playable) pO = cO.netEdge >= cU.netEdge;
+
+      const cls = pO ? cO : cU;
+      const s = pO ? 1 : -1;
+      const modelP = pO ? calOver : calUnder;
+      const rawP = pO ? rawOver : r4(1 - rawOver);
+      const ask = pO ? askOver : askUnder;
+
+      signals.push({
+        sigKey: `${gameKey}|TOTAL|${tot.totalLine}`, gameKey, dateIso, sport: "NFL", espnId,
+        marketCat: "GAME_LINE", marketType: "Total", matchup: matchupStr,
+        awayTeam, homeTeam, awayLogo, homeLogo,
+        pickLabel: `${pO ? "Over" : "Under"} ${tot.totalLine}`,
+        playerName: "", statType: "", lineVal: tot.totalLine, side: pO ? "over" : "under",
+        pmSlug: tot.slug, rawModelProb: r4(rawP), modelProb: r4(modelP),
+        pmAsk: isFinite(ask) ? ask : null, pmBid: tot.bid0, pmSpread: tot.bboSpread,
+        baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
+        signalCategory: cls.category, categoryLabel: cls.categoryLabel,
+        projScore, distType: "normal_total", projMu: calTotalVal, projSigma: sigmaTotal,
+        factors: [
+          { label: "SOS Combined Scoring", impactPts: r2((projTotal - tot.totalLine) * s), detail: `Raw ${projTotal} · Calibrated ${calTotalVal} vs ${tot.totalLine}` },
+          { label: "Defense Allowed", impactPts: r2(((hBase.sosDef + aBase.sosDef) / 2 - lgPpg) * s), detail: `${homeAbbr} ${hBase.sosDef} PA · ${awayAbbr} ${aBase.sosDef} PA` },
+          { label: "Market Anchor Guardrail", impactPts: r2((modelP - rawP) * 24), detail: `Blends ${Math.round(shO.marketWeight * 100)}% PM-US prior (${shO.catStatus || "LEARNING"})` }
+        ],
+        whatIf: { label: "Wind / dome shootout swing (+4.0 pts)", deltaMargin: 4.0 * s, deltaProb: 0.08 * s },
+        shockTag, featureVec, startMs, timeStr, isStarted: false
+      });
+    }
+
+    // --- D. NFL PLAYER PROPS ---
+    const teamPlayers = [];
+    for (const p of Object.values(playerPool || {})) {
+      if (p.team !== awayAbbr && p.team !== homeAbbr) continue;
+      const isHomeP = p.team === homeAbbr;
+      const isOut = (isHomeP ? hInjList : aInjList).some((i) => i.status === "OUT" && playerMatch(p.name, i.playerName));
+      if (isOut) continue;
+      teamPlayers.push({
+        ...p,
+        oppDef: isHomeP ? aBase.sosDef : hBase.sosDef,
+        oppName: isHomeP ? awayTeam : homeTeam
+      });
+    }
+
+    const gameEvSlug = pmMl?.evSlug || gamePm[0]?.evSlug || "";
+    const rawGameProps = pmMarkets.filter((pm) => {
+      if (pm.kind !== "prop") return false;
+      if (gameEvSlug && pm.evSlug) return pm.evSlug === gameEvSlug;
+      return matchEventMarketToGame(pm, awayTeam, homeTeam, awayAbbr, homeAbbr, startMs);
+    });
+
+    const primaryPropByPlStat = new Map();
+    for (const pm of rawGameProps) {
+      const askO = pm.is0Over ? pm.ask0 : pm.ask1;
+      const askU = pm.is0Over ? pm.ask1 : pm.ask0;
+      if (!isFinite(askO) || !isFinite(askU)) continue;
+      if (askO < 0.22 || askO > 0.78) continue;
+      const k = `${pm.playerNorm}|${pm.stat}`;
+      const dist50 = Math.abs(askO - 0.5);
+      const prev = primaryPropByPlStat.get(k);
+      if (!prev || dist50 < prev.dist50) primaryPropByPlStat.set(k, { pm, dist50 });
+    }
+
+    for (const { pm } of primaryPropByPlStat.values()) {
+      const pl = teamPlayers.find((p) => playerMatch(p.name, pm.playerNorm));
+      if (!pl) continue;
+      const sampleN = pl.gpTotal ?? pl.gpRecent ?? 0;
+      if (sampleN < 3) continue;
+
+      let baseVal = 0, distType = "gamma", shapeK = 4.0;
+      if (pm.stat === "Pass Yds") { baseVal = pl.passYds; distType = "gamma"; shapeK = 11.0; }
+      else if (pm.stat === "Rush Yds") { baseVal = pl.rushYds; distType = "gamma"; shapeK = 4.0; }
+      else if (pm.stat === "Rec Yds") { baseVal = pl.recYds; distType = "gamma"; shapeK = 3.2; }
+      else if (pm.stat === "Receptions") { baseVal = pl.receptions; distType = "negbin"; }
+      else if (pm.stat === "Anytime TD") { baseVal = pl.anytimeTd; distType = "poisson"; }
+      if (!isFinite(baseVal) || baseVal <= 0.08) continue;
+
+      const askOver = pm.is0Over ? pm.ask0 : pm.ask1;
+      const askUnder = pm.is0Over ? pm.ask1 : pm.ask0;
+
+      const oppFactor = clampP(1 + ((pl.oppDef / lgPpg) - 1) * 0.40, 0.90, 1.10);
+      const mu = r2(baseVal * oppFactor);
+
+      let rawOver = 0.5, sigma = r2(mu / Math.sqrt(shapeK));
+      if (distType === "gamma") {
+        rawOver = gammaOverProb(pm.line, mu, shapeK);
+        sigma = r2(mu / Math.sqrt(shapeK));
+      } else if (distType === "negbin") {
+        rawOver = negBinOverProb(pm.line, mu, 6.5);
+        sigma = r2(Math.sqrt(mu + (mu * mu / 6.5)));
+      } else {
+        rawOver = poissonOverProb(pm.line, mu);
+        sigma = r2(Math.sqrt(Math.max(0.25, mu)));
+      }
+
+      const fairOver = marketFairMid(askOver, askUnder);
+      if (isFinite(fairOver) && Math.abs(rawOver - fairOver) > 0.32) continue;
+
+      const shP = shrinkTowardMarket(rawOver, fairOver, {
+        bboSpread: pm.bboSpread, hasConfirmedOutShock: false, marketCat: "PROP",
+        sampleGames: sampleN, catCal: catCalMap[`NFL|PROP|${pm.stat}`] || null
+      });
+      const calOver = shP.prob;
+      const calUnder = r4(1 - calOver);
+
+      const cO = classifySignalFull(calOver, askOver, DEFAULT_THETA);
+      const cU = classifySignalFull(calUnder, askUnder, DEFAULT_THETA);
+      let pickOver = calOver >= calUnder;
+      if (cO.playable && !cU.playable) pickOver = true;
+      else if (cU.playable && !cO.playable) pickOver = false;
+      else if (cO.playable && cU.playable) pickOver = cO.netEdge >= cU.netEdge;
+
+      const cls = pickOver ? cO : cU;
+      const chosenAsk = pickOver ? askOver : askUnder;
+      const modelP = pickOver ? calOver : calUnder;
+      const rawP = pickOver ? rawOver : r4(1 - rawOver);
+      const sDir = pickOver ? 1 : -1;
+
+      const wholeN = pm.wholeTarget || Math.ceil(pm.line);
+      let pickLabel = "";
+      if (pm.stat === "Anytime TD" && wholeN === 1) {
+        pickLabel = pickOver ? `${pl.name} Anytime TD` : `${pl.name} No TD`;
+      } else if (pickOver) {
+        pickLabel = `${pl.name} ${wholeN}+ ${pm.stat}`;
+      } else {
+        pickLabel = `${pl.name} Under ${wholeN} ${pm.stat}`;
+      }
+
+      signals.push({
+        sigKey: `${gameKey}|PROP|${pm.slug}`, gameKey, dateIso, sport: "NFL", espnId,
+        marketCat: "PROP", marketType: pm.stat, matchup: matchupStr,
+        awayTeam, homeTeam, awayLogo, homeLogo, pickLabel,
+        playerName: pl.name, statType: pm.stat, lineVal: pm.line, side: pickOver ? "over" : "under",
+        pmSlug: pm.slug, rawModelProb: r4(rawP), modelProb: r4(modelP),
+        pmAsk: chosenAsk, pmBid: pm.bid0, pmSpread: pm.bboSpread,
+        baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
+        signalCategory: cls.category, categoryLabel: cls.categoryLabel,
+        distType, projMu: mu, projSigma: sigma,
+        factors: [
+          { label: "Rolling Baseline", impactPts: r2((baseVal - pm.line) * sDir), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} over ${sampleN}g (line ${pm.line})` },
+          { label: "Opponent Defense", impactPts: r2(baseVal * (oppFactor - 1) * sDir), detail: `vs ${pl.oppName} (${pl.oppDef} PA/g)` },
+          { label: "Market Anchor Guardrail", impactPts: r2((modelP - rawP) * 10), detail: `Blends ${Math.round(shP.marketWeight * 100)}% PM-US prior (${shP.catStatus || "LEARNING"})` }
+        ],
+        whatIf: { label: "Game-script volume bump (+12%)", deltaMargin: r2(mu * 0.12 * sDir), deltaProb: r3(0.06 * sDir) },
+        shockTag, featureVec, startMs, timeStr, isStarted: false
+      });
+    }
+
+    for (const sh of gameShocks) { sh.linkedSigKey = mlSigKey; shocks.push(sh); }
+
+    matchups.push({
+      gameKey, dateIso, sport: "NFL", espnId, startMs, timeStr, status: stType,
+      awayTeam, homeTeam, awayAbbr, homeAbbr, awayLogo, homeLogo, awayRecord, homeRecord,
+      awayScore: null, homeScore: null, venue: comp.venue?.fullName || "",
+      pmEventSlug: pmMl ? pmMl.evSlug : "",
+      meta: {
+        projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
+        awayNet: aBase.sosNet, homeNet: hBase.sosNet, shockCount: gameShocks.length
+      }
+    });
+  }
+
+  return {
+    matchups, signals, shocks, trainingGames,
+    pmSummary: `NFL: ${matchups.length} games (${pmRes.summary}) · ${hasBrain ? `brain:${brainAsset.gamesAnalyzed}g/${Object.keys(playerPool).length}p` : "no brain yet"}${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
+    maintenance: pmRes.maintenance
+  };
+}

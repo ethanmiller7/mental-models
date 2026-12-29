@@ -10,7 +10,7 @@
 
 import {
   DEFAULT_THETA, buildProjectedScore, classifySignalFull, formatCstTime,
-  isPreGame, norm, probOverNormal, probSpreadCover, r2, r3, r4, sgn,
+  invNormCdf, isPreGame, norm, probOverNormal, probSpreadCover, r2, r3, r4, sgn,
   shrinkTowardMarket
 } from "../math.js";
 import { fetchPolymarketCfb, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
@@ -361,6 +361,14 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
         const rawP = pO ? rawOver : r4(1 - rawOver);
         const ask = pO ? askOver : askUnder;
 
+        // Sync projScore badge with calibrated Total so score badge NEVER contradicts Over/Under win%!
+        const calTotSynced = r2(tot.totalLine + invNormCdf(calOver) * (sigmaTotal));
+        const syncedScore = buildProjectedScore("CFB", {
+          awayAbbr, homeAbbr, awayTeam, homeTeam,
+          projTotal, calTotal: calTotSynced, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
+        });
+        Object.assign(projScore, syncedScore);
+
         signals.push({
           sigKey: `${gameKey}|TOTAL|${tot.totalLine}`, gameKey, dateIso, sport: "CFB", espnId,
           marketCat: "GAME_LINE", marketType: "Total", matchup: matchupStr,
@@ -389,7 +397,7 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
       awayScore: null, homeScore: null, venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
       meta: {
-        projHomeMargin, projTotal, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
+        projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
         awayNet: aNet, homeNet: hNet, neutralSite: isNeutral, shockCount: 0
       }
     });

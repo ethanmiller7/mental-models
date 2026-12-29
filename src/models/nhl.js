@@ -10,7 +10,7 @@
 
 import {
   DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, formatCstTime,
-  isPreGame, negBinOverProb, norm, playerMatch, poissonMatchProbs, poissonOverProb,
+  invNormCdf, isPreGame, negBinOverProb, norm, playerMatch, poissonMatchProbs, poissonOverProb,
   r2, r3, r4, sgn, shrinkTowardMarket
 } from "../math.js";
 import { fetchPolymarketNhl, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
@@ -508,6 +508,14 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
         const rawP = pickOver ? rawOver : r4(1 - rawOver);
         const ask = pickOver ? askOver : askUnder;
 
+        // Sync projScore badge with calibrated Total so score badge NEVER contradicts Over/Under win%!
+        const calTotSynced = r2(tot.totalLine + invNormCdf(calOver) * (2.25));
+        const syncedScore = buildProjectedScore("NHL", {
+          awayAbbr, homeAbbr, awayTeam, homeTeam,
+          projTotal: projFinalTotal, calTotal: calTotSynced, rawHomeMargin: projGoalDiff, calHomeWinProb: calHomeWin
+        });
+        Object.assign(projScore, syncedScore);
+
         signals.push({
           sigKey: `${gameKey}|TOTAL|${tot.totalLine}`, gameKey, dateIso, sport: "NHL", espnId,
           marketCat: "GAME_LINE", marketType: "Total", matchup: matchupStr,
@@ -671,7 +679,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
       venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
       meta: {
-        projHomeMargin: projGoalDiff, projTotal: projFinalTotal,
+        projHomeMargin: projGoalDiff, projTotal: projScore.total,
         projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
         awayNet: aBase.sosNet, homeNet: hBase.sosNet,
         awayB2b, homeB2b, shockCount: gameShocks.length

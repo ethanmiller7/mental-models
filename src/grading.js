@@ -15,10 +15,13 @@ const ESPN_ENDPOINTS = {
   NBA:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${ymd}`,
   MCBB: (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates=${ymd}&groups=50&limit=350`,
   NHL:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard?dates=${ymd}`,
-  CFB:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?dates=${ymd}&groups=80&limit=200`
+  CFB:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?dates=${ymd}&groups=80&limit=200`,
+  NFL:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/football/nfl/scoreboard?dates=${ymd}`
 };
 const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
 const ESPN_NHL = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl";
+const ESPN_NFL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl";
+const ESPN_TENNIS = "https://site.api.espn.com/apis/site/v2/sports/tennis";
 
 function gradeGameLine(p, fg) {
   const s = String(p.pick_label || "").trim();
@@ -214,12 +217,153 @@ function gradeNhlPlayerProp(p, boxMap) {
   return { result: win ? "Win" : "Loss", score: `${actual} ${stat}` };
 }
 
-async function fetchFinishedGamesForSport(sport, ymds) {
+
+async function fetchNflBoxscorePlayers(espnId) {
+  if (!espnId) return null;
+  try {
+    const r = await fetch(`${ESPN_NFL}/summary?event=${encodeURIComponent(espnId)}`, {
+      headers: { "Accept": "application/json", "User-Agent": "MentalModels/4.0" }
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const state = String(j.header?.competitions?.[0]?.status?.type?.state || "").toLowerCase();
+    if (state !== "post") return null;
+
+    const map = {};
+    for (const tm of (j.boxscore?.players || [])) {
+      for (const grp of (tm.statistics || [])) {
+        const gname = String(grp.name || "").toLowerCase();
+        if (gname !== "passing" && gname !== "rushing" && gname !== "receiving") continue;
+        const labels = (grp.labels || grp.keys || []).map((x) => String(x).toUpperCase());
+        const iYds = labels.indexOf("YDS"), iTd = labels.indexOf("TD"), iRec = labels.indexOf("REC");
+        for (const row of (grp.athletes || [])) {
+          const nm = row.athlete?.displayName || row.athlete?.shortName || "";
+          const st = row.stats || [];
+          if (!nm || !st.length) continue;
+          const pk = norm(nm);
+          if (!map[pk]) map[pk] = { name: nm, dnp: false, passYds: 0, rushYds: 0, recYds: 0, receptions: 0, scrimTd: 0 };
+          const num = (idx) => (idx >= 0 && idx < st.length && isFinite(Number(st[idx]))) ? Number(st[idx]) : 0;
+          if (gname === "passing") map[pk].passYds += num(iYds);
+          else if (gname === "rushing") { map[pk].rushYds += num(iYds); map[pk].scrimTd += num(iTd); }
+          else if (gname === "receiving") { map[pk].recYds += num(iYds); map[pk].receptions += num(iRec); map[pk].scrimTd += num(iTd); }
+        }
+      }
+    }
+    return map;
+  } catch {
+    return null;
+  }
+}
+
+function gradeNflPlayerProp(p, boxMap) {
+  const plKey = norm(p.player_name || "");
+  if (!plKey || !boxMap) return null;
+  let row = boxMap[plKey];
+  if (!row) {
+    for (const [k, v] of Object.entries(boxMap)) {
+      if (playerMatch(k, plKey)) { row = v; break; }
+    }
+  }
+  if (!row || row.dnp) return { result: "Void", score: "DNP (Void)" };
+
+  const stat = String(p.stat_type || p.market_type || "");
+  const stLow = stat.toLowerCase();
+  const side = String(p.side || "over").toLowerCase();
+  const line = Number(p.line_val);
+
+  let actual = NaN;
+  if (stLow === "pass yds") actual = row.passYds;
+  else if (stLow === "rush yds") actual = row.rushYds;
+  else if (stLow === "rec yds") actual = row.recYds;
+  else if (stLow === "receptions") actual = row.receptions;
+  else if (stLow === "anytime td") actual = row.scrimTd;
+
+  if (!isFinite(actual)) return null;
+  if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)` };
+  const win = side === "under" ? (actual < line) : (actual > line);
+  return { result: win ? "Win" : "Loss", score: `${actual} ${stat}` };
+}
+
+async function fetchFinishedTennisMatches(ymds, budget) {
+  const fin = {};
+  const urls = [];
+  for (const ymd of ymds.slice(0, 2)) {
+    urls.push(`${ESPN_TENNIS}/atp/scoreboard?dates=${ymd}`);
+    urls.push(`${ESPN_TENNIS}/wta/scoreboard?dates=${ymd}`);
+  }
+  const grant = budget ? budget.take(urls.length) : urls.length;
+  if (grant <= 0) return fin;
+
+  const resps = await Promise.allSettled(
+    urls.slice(0, grant).map((u) => fetch(u, { headers: { "User-Agent": "MentalModels/4.0" } }))
+  );
+  for (const r of resps) {
+    if (r.status !== "fulfilled" || !r.value.ok) continue;
+    try {
+      const j = await r.value.json();
+      for (const ev of (j.events || [])) {
+        const comps = [];
+        if (Array.isArray(ev.groupings) && ev.groupings.length) {
+          for (const grp of ev.groupings) {
+            const gn = String(grp?.grouping?.displayName || "").toLowerCase();
+            if (gn.includes("double") || gn.includes("mixed")) continue;
+            for (const c of (grp.competitions || [])) comps.push(c);
+          }
+        } else {
+          for (const c of (ev.competitions || [])) comps.push(c);
+        }
+        for (const comp of comps) {
+          const stType = comp.status?.type || {};
+          if (String(stType.state || "").toLowerCase() !== "post") continue;
+          const desc = String(stType.description || stType.shortDetail || "").toLowerCase();
+          const isWalkover = desc.includes("walkover") || desc.includes("cancel") || desc.includes("abandon");
+          const isRetired = desc.includes("retired") || desc.includes("default");
+
+          const cs = comp.competitors || [];
+          if (cs.length !== 2) continue;
+          const awayTeam = cs[0]?.athlete?.displayName || "";
+          const homeTeam = cs[1]?.athlete?.displayName || "";
+          if (!awayTeam || !homeTeam) continue;
+
+          const aSets = (cs[0]?.linescores || []).filter((l) => l.winner).length;
+          const hSets = (cs[1]?.linescores || []).filter((l) => l.winner).length;
+          const aWon = Boolean(cs[0]?.winner);
+          const hWon = Boolean(cs[1]?.winner);
+
+          const setParts = (cs[0]?.linescores || []).map((l, idx) => {
+            const v0 = l.value ?? "";
+            const v1 = cs[1]?.linescores?.[idx]?.value ?? "";
+            return (v0 !== "" && v1 !== "") ? `${v0}-${v1}` : "";
+          }).filter(Boolean).join(", ");
+
+          const rec = {
+            espnId: String(comp.id || ""),
+            awayTeam, homeTeam,
+            awayScore: aWon ? Math.max(1, aSets) : aSets,
+            homeScore: hWon ? Math.max(1, hSets) : hSets,
+            isWalkover, isRetired,
+            scoreStr: isWalkover ? "Walkover (Void)" : `${setParts || `${aSets}-${hSets}`}${isRetired ? " (Ret.)" : ""}`
+          };
+          if (rec.espnId) fin[`id:${rec.espnId}`] = rec;
+          fin[`m:${norm(`${awayTeam} vs ${homeTeam}`)}`] = rec;
+          fin[`m:${norm(`${awayTeam} at ${homeTeam}`)}`] = rec;
+        }
+      }
+    } catch {}
+  }
+  return fin;
+}
+
+async function fetchFinishedGamesForSport(sport, ymds, budget = null) {
+  if (sport === "TENNIS") return fetchFinishedTennisMatches(ymds, budget);
   const urlFn = ESPN_ENDPOINTS[sport];
   if (!urlFn) return {};
+  const list = ymds.slice(0, 3);
+  const grant = budget ? budget.take(list.length) : list.length;
+  if (grant <= 0) return {};
   const fin = {};
   const resps = await Promise.allSettled(
-    ymds.map((ymd) => fetch(urlFn(ymd), { headers: { "User-Agent": "MentalModels/3.6" } }))
+    list.slice(0, grant).map((ymd) => fetch(urlFn(ymd), { headers: { "User-Agent": "MentalModels/4.0" } }))
   );
   for (const r of resps) {
     if (r.status !== "fulfilled" || !r.value.ok) continue;
@@ -251,7 +395,7 @@ async function fetchFinishedGamesForSport(sport, ymds) {
  */
 async function maybeAdvanceGenerationForSport(db, sport) {
   const sp = String(sport).toUpperCase();
-  const minBatch = sp === "MCBB" ? 25 : (sp === "CFB" ? 12 : 15);
+  const minBatch = sp === "MCBB" ? 25 : (sp === "TENNIS" ? 20 : ((sp === "CFB" || sp === "NFL") ? 12 : 15));
   const cur = await getActiveGeneration(db, sp);
   const rows = (await db.prepare(
     `SELECT * FROM training_games
@@ -288,7 +432,9 @@ async function maybeAdvanceGenerationForSport(db, sport) {
   const defaults = getDefaultWeights(sp);
   const lrs = sp === "NHL"
     ? { w_net_rating: 0.040, w_home_court: 0.020, w_recent_form: 0.025, w_rest_fatigue: 0.020, w_injury_shock: 0.040 }
-    : { w_net_rating: 0.045, w_home_court: 0.120, w_recent_form: 0.030, w_rest_fatigue: 0.080, w_injury_shock: 0.055 };
+    : (sp === "TENNIS"
+      ? { w_net_rating: 0.035, w_home_court: 0.025, w_recent_form: 1.500 }
+      : { w_net_rating: 0.045, w_home_court: 0.120, w_recent_form: 0.030, w_rest_fatigue: 0.080, w_injury_shock: 0.055 });
   const l2 = 0.08;
   const bounds = sp === "MCBB"
     ? { w_net_rating: [0.65, 1.15], w_home_court: [2.00, 4.80], w_recent_form: [0.05, 0.55], w_rest_fatigue: [0.50, 2.20] }
@@ -296,7 +442,11 @@ async function maybeAdvanceGenerationForSport(db, sport) {
       ? { w_net_rating: [0.65, 1.15], w_home_court: [0.08, 0.42], w_recent_form: [0.05, 0.55], w_rest_fatigue: [0.04, 0.30], w_injury_shock: [0.65, 1.40] }
       : (sp === "CFB"
         ? { w_net_rating: [0.70, 1.20], w_home_court: [1.20, 3.80], w_recent_form: [0.05, 0.55] }
-        : { w_net_rating: [0.50, 1.00], w_home_court: [1.20, 3.20], w_recent_form: [0.10, 0.65], w_rest_fatigue: [0.80, 2.40], w_injury_shock: [0.65, 1.40] }));
+        : (sp === "NFL"
+          ? { w_net_rating: [0.70, 1.20], w_home_court: [0.80, 3.20], w_recent_form: [0.05, 0.55], w_rest_fatigue: [0.30, 1.80], w_injury_shock: [0.65, 1.40] }
+          : (sp === "TENNIS"
+            ? { w_net_rating: [0.75, 1.25], w_home_court: [0.15, 0.65], w_recent_form: [5.0, 50.0] }
+            : { w_net_rating: [0.50, 1.00], w_home_court: [1.20, 3.20], w_recent_form: [0.10, 0.65], w_rest_fatigue: [0.80, 2.40], w_injury_shock: [0.65, 1.40] }))));
   const labels = {
     w_net_rating: "SOS Net Rating", w_home_court: "Home Court Advantage",
     w_recent_form: "Recent 10-Game Form", w_rest_fatigue: "Rest / Fatigue Edge", w_injury_shock: "Injury Shock Weight"
@@ -416,7 +566,7 @@ export async function updateCategoryCalibrations(db) {
   return { updatedCategories: groups.size };
 }
 
-async function gradeSport(db, sport, todayYmd) {
+async function gradeSport(db, sport, todayYmd, budget = null) {
   const [pendingRes, ungradedTrainRes] = await Promise.all([
     db.prepare("SELECT * FROM public_record WHERE result = 'Pending' AND sport = ? ORDER BY start_ms ASC LIMIT 80").bind(sport).all(),
     db.prepare("SELECT * FROM training_games WHERE graded_at IS NULL AND sport = ? ORDER BY start_ms ASC LIMIT 120").bind(sport).all()
@@ -435,7 +585,7 @@ async function gradeSport(db, sport, todayYmd) {
     if (!ymdSet.size) ymdSet.add(todayYmd);
     // Include adjacent day only if within 3-date cap (handles late-night UTC date rollover cleanly)
     if (ymdSet.size < 3) ymdSet.add(prevYmd(todayYmd));
-    const fin = await fetchFinishedGamesForSport(sport, Array.from(ymdSet).slice(0, 3));
+    const fin = await fetchFinishedGamesForSport(sport, Array.from(ymdSet).slice(0, 3), budget);
     const now = Date.now();
     const stmts = [];
     const boxCache = new Map();
@@ -445,17 +595,26 @@ async function gradeSport(db, sport, todayYmd) {
       if (!fg) continue;
       let g = null;
       if (p.market_cat === "GAME_LINE") {
-        g = gradeGameLine(p, fg);
+        if (sport === "TENNIS" && fg.isWalkover) {
+          g = { result: "Void", score: fg.scoreStr };
+        } else {
+          g = gradeGameLine(p, fg);
+        }
       } else if (p.market_cat === "PROP" && sport === "NBA" && fg.espnId) {
-        if (!boxCache.has(fg.espnId) && boxCache.size < 6) {
+        if (!boxCache.has(fg.espnId) && boxCache.size < 5 && (!budget || budget.take(1) >= 1)) {
           boxCache.set(fg.espnId, await fetchEventBoxscorePlayers(fg.espnId));
         }
         g = gradePlayerProp(p, boxCache.get(fg.espnId));
       } else if (p.market_cat === "PROP" && sport === "NHL" && fg.espnId) {
-        if (!boxCache.has(fg.espnId) && boxCache.size < 6) {
+        if (!boxCache.has(fg.espnId) && boxCache.size < 5 && (!budget || budget.take(1) >= 1)) {
           boxCache.set(fg.espnId, await fetchNhlBoxscorePlayers(fg.espnId));
         }
         g = gradeNhlPlayerProp(p, boxCache.get(fg.espnId));
+      } else if (p.market_cat === "PROP" && sport === "NFL" && fg.espnId) {
+        if (!boxCache.has(fg.espnId) && boxCache.size < 5 && (!budget || budget.take(1) >= 1)) {
+          boxCache.set(fg.espnId, await fetchNflBoxscorePlayers(fg.espnId));
+        }
+        g = gradeNflPlayerProp(p, boxCache.get(fg.espnId));
       }
       if (!g) continue;
       stmts.push(db.prepare(
@@ -467,6 +626,10 @@ async function gradeSport(db, sport, todayYmd) {
     for (const tg of ungradedTrain) {
       const fg = (tg.espn_id && fin[`id:${tg.espn_id}`]) || fin[`m:${norm(tg.matchup)}`];
       if (!fg) continue;
+      if (sport === "TENNIS" && (fg.isWalkover || fg.isRetired)) {
+        stmts.push(db.prepare("UPDATE training_games SET home_won = NULL, actual_home_margin = NULL, graded_at = ? WHERE train_key = ?").bind(now, tg.train_key));
+        continue;
+      }
       const homeWon = fg.homeScore > fg.awayScore ? 1 : 0;
       const margin = fg.homeScore - fg.awayScore;
       stmts.push(db.prepare(
@@ -485,10 +648,13 @@ async function gradeSport(db, sport, todayYmd) {
 }
 
 export async function runGradingAndLearning(db, todayYmd) {
-  const nba = await gradeSport(db, "NBA", todayYmd);
-  const mcbb = await gradeSport(db, "MCBB", todayYmd);
-  const nhl = await gradeSport(db, "NHL", todayYmd);
-  const cfb = await gradeSport(db, "CFB", todayYmd);
+  const gradeBudget = new SubrequestBudget(42);
+  const nba = await gradeSport(db, "NBA", todayYmd, gradeBudget);
+  const mcbb = await gradeSport(db, "MCBB", todayYmd, gradeBudget);
+  const nhl = await gradeSport(db, "NHL", todayYmd, gradeBudget);
+  const cfb = await gradeSport(db, "CFB", todayYmd, gradeBudget);
+  const nfl = await gradeSport(db, "NFL", todayYmd, gradeBudget);
+  const tennis = await gradeSport(db, "TENNIS", todayYmd, gradeBudget);
   const catCal = await updateCategoryCalibrations(db);
-  return { nba, mcbb, nhl, cfb, catCal };
+  return { nba, mcbb, nhl, cfb, nfl, tennis, catCal, subreqsUsed: gradeBudget.used };
 }

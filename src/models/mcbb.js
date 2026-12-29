@@ -9,7 +9,7 @@
 
 import {
   DEFAULT_THETA, buildProjectedScore, classifySignalFull, formatCstTime,
-  isPreGame, norm, probOverNormal, probSpreadCover, r2, r3, r4, sgn,
+  invNormCdf, isPreGame, norm, probOverNormal, probSpreadCover, r2, r3, r4, sgn,
   shrinkTowardMarket, tokMatch
 } from "../math.js";
 import { fetchPolymarketMcbb, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
@@ -397,6 +397,14 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
         const rawP = pickOver ? rawOver : r4(1 - rawOver);
         const ask = pickOver ? askOver : askUnder;
 
+        // Sync projScore badge with calibrated Total so score badge NEVER contradicts Over/Under win%!
+        const calTotSynced = r2(tot.totalLine + invNormCdf(calOver) * (sigmaTotal));
+        const syncedScore = buildProjectedScore("MCBB", {
+          awayAbbr, homeAbbr, awayTeam, homeTeam,
+          projTotal, calTotal: calTotSynced, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
+        });
+        Object.assign(projScore, syncedScore);
+
         signals.push({
           sigKey: `${gameKey}|TOTAL|${tot.totalLine}`, gameKey, dateIso, sport: "MCBB", espnId,
           marketCat: "GAME_LINE", marketType: "Total", matchup: matchupStr,
@@ -427,7 +435,7 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
       venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
       meta: {
-        projHomeMargin, projTotal, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
+        projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
         awayNet: aNet, homeNet: hNet, awayB2b: b2bTeamIds.has(awayId), homeB2b: b2bTeamIds.has(homeId),
         neutralSite: isNeutral, shockCount: 0
       }
