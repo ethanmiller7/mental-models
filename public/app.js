@@ -1071,11 +1071,12 @@ function renderLab() {
     ${fmtBrainRow("NBA", qbs.NBA || r.quantBrain)}
     ${fmtBrainRow("MCBB", qbs.MCBB)}
     ${fmtBrainRow("NHL", qbs.NHL)}
+    ${fmtBrainRow("CFB", qbs.CFB)}
   `;
 
   // 3) Model Generations (Per-Sport Switcher: NBA / MCBB)
   const activeSportIds = reg.filter((x) => x.active).map((x) => x.id);
-  const genSports = activeSportIds.length ? activeSportIds : ["NBA", "MCBB", "NHL"];
+  const genSports = activeSportIds.length ? activeSportIds : ["NBA", "MCBB", "NHL", "CFB"];
   if (!genSports.includes(state.labGenSport)) state.labGenSport = genSports[0];
 
   $("#labGenSportCtrl").innerHTML = genSports.map((sp) =>
@@ -1217,7 +1218,7 @@ function bindEvents() {
     if (b2) { b2.disabled = true; b2.textContent = "..."; }
     try {
       const activeIds = (state.board?.sports || []).filter((x) => x.active).map((x) => x.id);
-      const targets = activeIds.length ? activeIds : ["NBA", "MCBB", "NHL"];
+      const targets = activeIds.length ? activeIds : ["NBA", "MCBB", "NHL", "CFB"];
       let okAll = true;
       for (const sp of targets) {
         const resp = await fetch(`/api/refresh?sport=${encodeURIComponent(sp)}&grade=0`, { method: "POST" });

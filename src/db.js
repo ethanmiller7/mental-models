@@ -116,7 +116,8 @@ export async function ensureSchema(db) {
   const activeSeeds = [
     ["NBA", DEFAULT_NBA_WEIGHTS, "NBA Gen 1 calibrated priors active. Full-slate Ridge retraining runs every 15 settled games."],
     ["MCBB", DEFAULT_MCBB_WEIGHTS, "MCBB Gen 1 D1 SOS priors active. Full-slate Ridge retraining runs every 25 settled games."],
-    ["NHL", DEFAULT_NHL_WEIGHTS, "NHL Gen 1 Poisson SOS & Goalie priors active. Full-slate retraining runs every 15 settled games."]
+    ["NHL", DEFAULT_NHL_WEIGHTS, "NHL Gen 1 Poisson SOS & Goalie priors active. Full-slate retraining runs every 15 settled games."],
+    ["CFB", { w_net_rating: 0.95, w_home_court: 2.30, w_recent_form: 0.25, w_rest_fatigue: 0.0, w_injury_shock: 0.0, w_total_pace: 1.0, sigma_margin: 13.8, sigma_total: 14.2 }, "CFB Gen 1 FBS SOS bowl/CFP priors active."]
   ];
   for (const [sp, wObj, msg] of activeSeeds) {
     const exists = await db.prepare("SELECT gen_num FROM model_generations WHERE sport = ? AND gen_num = 1").bind(sp).first();

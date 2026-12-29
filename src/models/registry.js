@@ -55,7 +55,7 @@ export const SPORT_REGISTRY = [
   {
     id: "CFB",
     name: "CFB",
-    active: false,
+    active: true,
     markets: ["ML", "Spread", "Total"],
     subcats: {
       lines: ["ML", "Spread", "Total"],

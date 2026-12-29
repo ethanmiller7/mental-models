@@ -16,9 +16,10 @@ import { DEFAULT_THETA, SubrequestBudget, getCstParts, prevYmd } from "./math.js
 import { runMcbbModel } from "./models/mcbb.js";
 import { runNbaModel } from "./models/nba.js";
 import { runNhlModel } from "./models/nhl.js";
+import { runCfbModel } from "./models/cfb.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.7.1";
+const VERSION = "3.8.0";
 const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
@@ -70,7 +71,7 @@ async function runSportScan(env, sportId = "NBA") {
   const [gen, catCalMap, brainAsset] = await Promise.all([
     getActiveGeneration(db, sp),
     getCategoryCalibrationMap(db, sp),
-    loadBundledBrain(env, sp === "MCBB" ? "mcbb_brain.json" : (sp === "NHL" ? "nhl_brain.json" : "nba_brain.json"))
+    loadBundledBrain(env, sp === "MCBB" ? "mcbb_brain.json" : (sp === "NHL" ? "nhl_brain.json" : (sp === "CFB" ? "cfb_brain.json" : "nba_brain.json")))
   ]);
 
   let res;
@@ -78,6 +79,8 @@ async function runSportScan(env, sportId = "NBA") {
     res = await runMcbbModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget, brainAsset, catCalMap);
   } else if (sp === "NHL") {
     res = await runNhlModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget, brainAsset, catCalMap);
+  } else if (sp === "CFB") {
+    res = await runCfbModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget, brainAsset, catCalMap);
   } else {
     res = await runNbaModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget, brainAsset, catCalMap);
   }
@@ -148,17 +151,19 @@ export default {
         if (path === "/api/record" && request.method === "GET") {
           const thetaParam = Number(url.searchParams.get("theta"));
           const theta = (isFinite(thetaParam) && thetaParam >= 0 && thetaParam <= 0.25) ? thetaParam : DEFAULT_THETA;
-          const [payload, nbaBrain, mcbbBrain, nhlBrain] = await Promise.all([
+          const [payload, nbaBrain, mcbbBrain, nhlBrain, cfbBrain] = await Promise.all([
             getRecordAndLabPayload(env.DB, theta),
             loadBundledBrain(env, "nba_brain.json"),
             loadBundledBrain(env, "mcbb_brain.json"),
-            loadBundledBrain(env, "nhl_brain.json")
+            loadBundledBrain(env, "nhl_brain.json"),
+            loadBundledBrain(env, "cfb_brain.json")
           ]);
           payload.quantBrain = summarizeBrain(nbaBrain, "NBA");
           payload.quantBrains = {
             NBA: summarizeBrain(nbaBrain, "NBA"),
             MCBB: summarizeBrain(mcbbBrain, "MCBB"),
-            NHL: summarizeBrain(nhlBrain, "NHL")
+            NHL: summarizeBrain(nhlBrain, "NHL"),
+            CFB: summarizeBrain(cfbBrain, "CFB")
           };
           return jsonResp(payload);
         }
@@ -178,15 +183,17 @@ export default {
         }
 
         if (path === "/api/health" && request.method === "GET") {
-          const [meta, genNba, genMcbb, genNhl, quota, nbaBrain, mcbbBrain, nhlBrain] = await Promise.all([
+          const [meta, genNba, genMcbb, genNhl, genCfb, quota, nbaBrain, mcbbBrain, nhlBrain, cfbBrain] = await Promise.all([
             kvGetJson(env.DB, "LAST_SCAN_META", null),
             getActiveGeneration(env.DB, "NBA"),
             getActiveGeneration(env.DB, "MCBB"),
             getActiveGeneration(env.DB, "NHL"),
+            getActiveGeneration(env.DB, "CFB"),
             kvGetJson(env.DB, "D1_QUOTA_DAY", null),
             loadBundledBrain(env, "nba_brain.json"),
             loadBundledBrain(env, "mcbb_brain.json"),
-            loadBundledBrain(env, "nhl_brain.json")
+            loadBundledBrain(env, "nhl_brain.json"),
+            loadBundledBrain(env, "cfb_brain.json")
           ]);
           return jsonResp({
             ok: true,
@@ -194,12 +201,13 @@ export default {
             cstDate: cst.dateIso,
             cstTime: cst.timeStr,
             activeGeneration: genNba.genNum,
-            generationsBySport: { NBA: genNba.genNum, MCBB: genMcbb.genNum, NHL: genNhl.genNum },
+            generationsBySport: { NBA: genNba.genNum, MCBB: genMcbb.genNum, NHL: genNhl.genNum, CFB: genCfb.genNum },
             activeSports: ACTIVE_SPORTS,
             quantBrains: {
               NBA: summarizeBrain(nbaBrain, "NBA"),
               MCBB: summarizeBrain(mcbbBrain, "MCBB"),
-              NHL: summarizeBrain(nhlBrain, "NHL")
+              NHL: summarizeBrain(nhlBrain, "NHL"),
+              CFB: summarizeBrain(cfbBrain, "CFB")
             },
             quota,
             lastScan: meta

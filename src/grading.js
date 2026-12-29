@@ -14,7 +14,8 @@ import { norm, playerMatch, prevYmd, r3, r4, tokMatch } from "./math.js";
 const ESPN_ENDPOINTS = {
   NBA:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${ymd}`,
   MCBB: (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates=${ymd}&groups=50&limit=350`,
-  NHL:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard?dates=${ymd}`
+  NHL:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard?dates=${ymd}`,
+  CFB:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/football/college-football/scoreboard?dates=${ymd}&groups=80&limit=200`
 };
 const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
 const ESPN_NHL = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl";
@@ -485,6 +486,7 @@ export async function runGradingAndLearning(db, todayYmd) {
   const nba = await gradeSport(db, "NBA", todayYmd);
   const mcbb = await gradeSport(db, "MCBB", todayYmd);
   const nhl = await gradeSport(db, "NHL", todayYmd);
+  const cfb = await gradeSport(db, "CFB", todayYmd);
   const catCal = await updateCategoryCalibrations(db);
-  return { nba, mcbb, nhl, catCal };
+  return { nba, mcbb, nhl, cfb, catCal };
 }
