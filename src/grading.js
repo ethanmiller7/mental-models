@@ -17,26 +17,32 @@ const ESPN_ENDPOINTS = {
 };
 const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
 
-function gradeGameLine(pickLabel, fg) {
-  const s = String(pickLabel || "").trim();
+function gradeGameLine(p, fg) {
+  const s = String(p.pick_label || "").trim();
+  const storedSide = String(p.side || "").toLowerCase();
+
   const tm = s.match(/^(Over|Under)\s+(\d+(?:\.\d+)?)$/i);
   if (tm) {
     const tot = fg.awayScore + fg.homeScore;
-    const ln = Number(tm[2]);
+    const ln = (p.line_val != null && isFinite(Number(p.line_val))) ? Number(p.line_val) : Number(tm[2]);
     if (Math.abs(tot - ln) < 0.001) return { result: "Void", score: `Total ${tot} (${fg.scoreStr})` };
-    const win = tm[1].toLowerCase() === "over" ? (tot > ln) : (tot < ln);
+    const isOver = storedSide === "over" ? true : (storedSide === "under" ? false : tm[1].toLowerCase() === "over");
+    const win = isOver ? (tot > ln) : (tot < ln);
     return { result: win ? "Win" : "Loss", score: `Total ${tot} (${fg.scoreStr})` };
   }
+
   const sm = s.match(/^(.+?)\s+([+-]\d+(?:\.\d+)?)$/);
   if (sm) {
-    const teamN = norm(sm[1]), ln = Number(sm[2]);
-    const isHome = tokMatch(teamN, norm(fg.homeTeam));
+    const ln = (p.line_val != null && isFinite(Number(p.line_val)) && Number(p.line_val) !== 0) ? Number(p.line_val) : Number(sm[2]);
+    // Trust stored `p.side` ("home" / "away") directly to eliminate college name ambiguity!
+    const isHome = storedSide === "home" ? true : (storedSide === "away" ? false : tokMatch(norm(sm[1]), norm(fg.homeTeam)));
     const margin = (isHome ? (fg.homeScore - fg.awayScore) : (fg.awayScore - fg.homeScore)) + ln;
     if (Math.abs(margin) < 0.001) return { result: "Void", score: `Push (${fg.scoreStr})` };
     return { result: margin > 0 ? "Win" : "Loss", score: fg.scoreStr };
   }
+
   const mlTeam = norm(s.replace(/\s+ML$/i, ""));
-  const isHome = tokMatch(mlTeam, norm(fg.homeTeam));
+  const isHome = storedSide === "home" ? true : (storedSide === "away" ? false : tokMatch(mlTeam, norm(fg.homeTeam)));
   const homeWon = fg.homeScore > fg.awayScore;
   const win = isHome ? homeWon : !homeWon;
   return { result: win ? "Win" : "Loss", score: fg.scoreStr };
@@ -325,12 +331,15 @@ async function gradeSport(db, sport, todayYmd) {
   let gradedPicks = 0, gradedTrain = 0;
 
   if (pending.length || ungradedTrain.length) {
-    const ymdSet = new Set([todayYmd, prevYmd(todayYmd), prevYmd(prevYmd(todayYmd))]);
+    const ymdSet = new Set();
     for (const r of [...pending, ...ungradedTrain]) {
       const y = String(r.date_iso || "").replace(/-/g, "");
       if (/^\d{8}$/.test(y)) ymdSet.add(y);
     }
-    const fin = await fetchFinishedGamesForSport(sport, Array.from(ymdSet).slice(0, 4));
+    if (!ymdSet.size) ymdSet.add(todayYmd);
+    // Include adjacent day only if within 3-date cap (handles late-night UTC date rollover cleanly)
+    if (ymdSet.size < 3) ymdSet.add(prevYmd(todayYmd));
+    const fin = await fetchFinishedGamesForSport(sport, Array.from(ymdSet).slice(0, 3));
     const now = Date.now();
     const stmts = [];
     const boxCache = new Map();
@@ -340,7 +349,7 @@ async function gradeSport(db, sport, todayYmd) {
       if (!fg) continue;
       let g = null;
       if (p.market_cat === "GAME_LINE") {
-        g = gradeGameLine(p.pick_label, fg);
+        g = gradeGameLine(p, fg);
       } else if (p.market_cat === "PROP" && sport === "NBA" && fg.espnId) {
         if (!boxCache.has(fg.espnId) && boxCache.size < 10) {
           boxCache.set(fg.espnId, await fetchEventBoxscorePlayers(fg.espnId));

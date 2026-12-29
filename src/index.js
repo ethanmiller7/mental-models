@@ -17,7 +17,7 @@ import { runMcbbModel } from "./models/mcbb.js";
 import { runNbaModel } from "./models/nba.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.6.2";
+const VERSION = "3.6.4";
 const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
@@ -97,7 +97,7 @@ async function runSportScan(env, sportId = "NBA") {
     }
   });
 
-  const lockStats = await lockSignalsAndTrackClose(db, cst.dateIso, res.signals, res.shocks, gen.genNum, Date.now());
+  const lockStats = await lockSignalsAndTrackClose(db, sp, cst.dateIso, res.signals, res.shocks, gen.genNum, Date.now());
   const durationMs = Date.now() - t0;
   const quota = await trackDailyQuota(db, cst.dateIso, {
     writesAdded: (saveStats.writesUsed || 0) + (lockStats.writesUsed || 0),
@@ -159,10 +159,15 @@ export default {
         }
 
         if (path === "/api/refresh" && request.method === "POST") {
+          if (url.searchParams.get("gradeOnly") === "1") {
+            const grade = await runGradingAndLearning(env.DB, cst.ymd);
+            return jsonResp({ ok: true, grade });
+          }
           const reqSport = String(url.searchParams.get("sport") || "NBA").toUpperCase();
           const sp = ACTIVE_SPORTS.includes(reqSport) ? reqSport : "NBA";
           const scan = await runSportScan(env, sp);
-          const runGrade = url.searchParams.get("grade") !== "0";
+          // Default to NOT running grading inside a heavy sport scan unless explicitly requested (`grade=1`)
+          const runGrade = url.searchParams.get("grade") === "1";
           const grade = runGrade ? await runGradingAndLearning(env.DB, cst.ymd) : null;
           return jsonResp({ ok: true, scan, grade });
         }
@@ -236,12 +241,11 @@ export default {
         return;
       }
 
-      // 3) Idle cadence: :00/:15/:30/:45 -> NBA, :05/:20/:35/:50 -> MCBB (15m cadence per sport, zero overlap!)
-      const mod15 = cst.min % 15;
-      if (mod15 === 0) {
-        await runSportScan(env, "NBA");
-      } else if (mod15 === 5) {
-        await runSportScan(env, "MCBB");
+      // 3) Dynamic Round-Robin Idle Cadence: 1 sport per 5-minute slot (scales cleanly to all 6 sports!)
+      const cycleSlots = Math.max(3, ACTIVE_SPORTS.length);
+      const slotIdx = Math.floor(cst.min / 5) % cycleSlots;
+      if (slotIdx < ACTIVE_SPORTS.length) {
+        await runSportScan(env, ACTIVE_SPORTS[slotIdx]);
       }
     })());
   }

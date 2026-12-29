@@ -331,12 +331,22 @@ function expandSchoolAliases(teamName, teamLoc = "", teamAbbr = "") {
  * Scores how cleanly a single Polymarket team label/side matches an ESPN team (0 = no match, 100 = exact).
  * Strictly blocks qualifier collisions like "Michigan" vs "Michigan State" or "Georgia" vs "Georgia Tech"!
  */
+const PRO_ABBR_NORM = {
+  no: "nop", nop: "nop", gs: "gsw", gsw: "gsw", ny: "nyk", nyk: "nyk",
+  sa: "sas", sas: "sas", utah: "uta", uta: "uta", wsh: "was", was: "was",
+  pho: "phx", phx: "phx", brk: "bkn", bkn: "bkn", la: "la"
+};
+function canonProAb(a) {
+  const s = norm(a);
+  return PRO_ABBR_NORM[s] || s;
+}
+
 function scoreSingleTeamMatch(pmLabel, pmAbbr, teamName, teamLoc = "", teamAbbr = "") {
   const cand = norm(pmLabel).replace(/\s*[+-]\d+(?:\.\d+)?$/, "").trim();
-  const candAb = norm(pmAbbr);
+  const candAb = canonProAb(pmAbbr);
   const espnFull = norm(teamName);
   const espnLoc = norm(teamLoc);
-  const espnAb = norm(teamAbbr);
+  const espnAb = canonProAb(teamAbbr);
   if (!cand && !candAb) return 0;
 
   // 1) Exact full name match
@@ -348,7 +358,7 @@ function scoreSingleTeamMatch(pmLabel, pmAbbr, teamName, teamLoc = "", teamAbbr 
     if (cand === al) return 90;
   }
 
-  // 3) Check qualifier conflict! If one string contains "state"/"tech"/"ohio"/"mount" and the other doesn't -> REJECT!
+  // 3) Check college qualifier conflict! If one string contains "state"/"tech"/"ohio"/"mount" and the other doesn't -> REJECT!
   if (cand && espnLoc) {
     const cToks = new Set(cand.split(" "));
     const eToks = new Set(espnFull.split(" "));
@@ -358,15 +368,30 @@ function scoreSingleTeamMatch(pmLabel, pmAbbr, teamName, teamLoc = "", teamAbbr 
     }
   }
 
-  // 4) All tokens of cand appear in espnFull (e.g., "Pelicans" inside "New Orleans Pelicans", "Tar Heels" inside "North Carolina Tar Heels")
+  // 4) Handle Polymarket "<ABBR> <Mascot>" format (e.g., "ORL Magic", "NO Pelicans", "LAL Lakers", "PHI 76ers", "POR Trail Blazers")
+  if (cand && espnFull) {
+    const cParts = cand.split(" ").filter(Boolean);
+    const eParts = espnFull.split(" ").filter(Boolean);
+    const cLast = cParts[cParts.length - 1] || "";
+    const eLast = eParts[eParts.length - 1] || "";
+    const cFirstAb = cParts.length >= 2 ? canonProAb(cParts[0]) : "";
+    if (cFirstAb && espnAb && cFirstAb === espnAb && cLast && cLast === eLast) return 92;
+    // Also match when dropping leading 2-3 char abbr leaves exact mascot inside espnFull (e.g., "por blazers" / "no pelicans")
+    if (cParts.length >= 2 && cParts[0].length <= 3 && !espnLoc) {
+      const rest = cParts.slice(1).join(" ");
+      if (rest.length >= 4 && tokMatch(rest, espnFull)) return 85;
+    }
+  }
+
+  // 5) All tokens of cand appear in espnFull (e.g., "Pelicans" inside "New Orleans Pelicans", "Tar Heels" inside "North Carolina Tar Heels")
   if (cand && cand.length >= 4 && tokMatch(cand, espnFull)) return 75;
   for (const al of aliases) {
     if (al.length >= 4 && cand && tokMatch(cand, al)) return 70;
   }
 
-  // 5) Exact abbreviation match (only >= 3 chars or exact match to espnAb)
+  // 6) Exact abbreviation match
   if (candAb && espnAb && candAb === espnAb) return 65;
-  if (cand && espnAb && cand === espnAb) return 60;
+  if (cand && espnAb && canonProAb(cand) === espnAb) return 60;
 
   return 0;
 }
@@ -419,13 +444,22 @@ export function matchEventMarketToGame(pm, awayTeam, homeTeam, awayAbbr, homeAbb
  *   null  -> Ambiguous / unmatched (CALLER MUST REJECT MARKET — NEVER SILENTLY FLIP!)
  */
 export function resolveSideIsHome(pm, homeTeam, awayTeam, { homeLoc = "", awayLoc = "", homeAbbr = "", awayAbbr = "", side0Override = "", side1Override = "" } = {}) {
-  const s0 = side0Override || pm.o0TeamN || pm.o0N || "";
-  const s1 = side1Override || pm.o1TeamN || pm.o1N || "";
+  const c0List = [pm.o0TeamN, pm.o0N, side0Override].filter(Boolean);
+  const c1List = [pm.o1TeamN, pm.o1N, side1Override].filter(Boolean);
   const ab0 = pm.o0Abbr || "";
   const ab1 = pm.o1Abbr || "";
 
-  const score0Home = scoreSingleTeamMatch(s0, ab0, homeTeam, homeLoc, homeAbbr) + scoreSingleTeamMatch(s1, ab1, awayTeam, awayLoc, awayAbbr);
-  const score0Away = scoreSingleTeamMatch(s0, ab0, awayTeam, awayLoc, awayAbbr) + scoreSingleTeamMatch(s1, ab1, homeTeam, homeLoc, homeAbbr);
+  const bestScore = (labels, ab, team, loc, tAb) => {
+    let best = scoreSingleTeamMatch("", ab, team, loc, tAb);
+    for (const lbl of labels) {
+      const sc = scoreSingleTeamMatch(lbl, ab, team, loc, tAb);
+      if (sc > best) best = sc;
+    }
+    return best;
+  };
+
+  const score0Home = bestScore(c0List, ab0, homeTeam, homeLoc, homeAbbr) + bestScore(c1List, ab1, awayTeam, awayLoc, awayAbbr);
+  const score0Away = bestScore(c0List, ab0, awayTeam, awayLoc, awayAbbr) + bestScore(c1List, ab1, homeTeam, homeLoc, homeAbbr);
 
   // Add slight tie-breaker bonus if Polymarket's official team.ordering metadata agrees
   const bonus0Home = (pm.o0Ordering === "home" && pm.o1Ordering === "away") ? 15 : 0;
@@ -481,9 +515,23 @@ export async function fetchPolymarketLeague(leagueSlug, sportId, budget, todayGa
           }
 
           if (evSlug && !todayEventSlugs.has(evSlug)) {
+            const tArr = Array.isArray(ev.teams) ? ev.teams : [];
+            const evProbe = {
+              evTitle,
+              evTitleNorm: norm(evTitle),
+              o0N: norm(tArr[0]?.safeName || tArr[0]?.name || ""),
+              o1N: norm(tArr[1]?.safeName || tArr[1]?.name || ""),
+              o0TeamN: norm(tArr[0]?.name || tArr[0]?.alias || ""),
+              o1TeamN: norm(tArr[1]?.name || tArr[1]?.alias || ""),
+              o0Abbr: String(tArr[0]?.displayAbbreviation || tArr[0]?.abbreviation || "").toLowerCase(),
+              o1Abbr: String(tArr[1]?.displayAbbreviation || tArr[1]?.abbreviation || "").toLowerCase(),
+              slug: evSlug,
+              evSlug,
+              startMs: evStartMs
+            };
             const matchesToday = todayGames.length
               ? todayGames.some((g) => matchEventMarketToGame(
-                  { evTitleNorm: norm(evTitle), o0N: "", o1N: "", slug: evSlug, evSlug, startMs: evStartMs },
+                  evProbe,
                   g.awayTeam, g.homeTeam, g.awayAbbr, g.homeAbbr, g.startMs, g.awayLoc || "", g.homeLoc || ""
                 ))
               : (evStartMs && evStartMs >= nowMs - 4 * 3600000 && evStartMs <= nowMs + 28 * 3600000);

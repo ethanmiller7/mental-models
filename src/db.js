@@ -264,9 +264,9 @@ export async function saveSportSlateSnapshot(db, sport, dateIso, { matchups, sig
   return { writesUsed: stmts.length };
 }
 
-export async function lockSignalsAndTrackClose(db, dateIso, signals, shocks, genNum, nowMs) {
+export async function lockSignalsAndTrackClose(db, sport, dateIso, signals, shocks, genNum, nowMs) {
   return runUniversalLockEngine(db, {
-    dateIso, signals, shocks, genNum, nowMs, kvGetJson, kvSetJson
+    sport, dateIso, signals, shocks, genNum, nowMs, kvGetJson, kvSetJson
   });
 }
 
@@ -284,14 +284,16 @@ export async function getTodayScheduleForCadence(db, dateIso) {
 
 export async function getBoardPayload(db, dateIso) {
   const activeSports = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
-  const [lockedRes, watchRaw, meta, genNba, quota, ...snaps] = await Promise.all([
+  const [lockedRes, meta, genNba, quota, ...rest] = await Promise.all([
     db.prepare("SELECT rec_key, lock_reason FROM public_record WHERE date_iso = ?").bind(dateIso).all(),
-    kvGetJson(db, "SIGNAL_WATCH", null),
     kvGetJson(db, "LAST_SCAN_META", null),
     getActiveGeneration(db, "NBA"),
     kvGetJson(db, "D1_QUOTA_DAY", null),
-    ...activeSports.map((sp) => kvGetJson(db, `SLATE_${sp}`, null))
+    ...activeSports.map((sp) => kvGetJson(db, `SLATE_${sp}`, null)),
+    ...activeSports.map((sp) => kvGetJson(db, `SIGNAL_WATCH_${sp}`, null))
   ]);
+  const snaps = rest.slice(0, activeSports.length);
+  const watchList = rest.slice(activeSports.length);
 
   const nowMs = Date.now();
   const matchups = [];
@@ -318,7 +320,10 @@ export async function getBoardPayload(db, dateIso) {
   const shocks = rawShocks.filter((sh) => preGameKeys.has(sh.gameKey));
 
   const lockedMap = new Map((lockedRes.results || []).map((r) => [r.rec_key, r.lock_reason || "LINEUP_WINDOW"]));
-  const watchItems = (watchRaw && watchRaw.dateIso === dateIso && watchRaw.items) ? watchRaw.items : {};
+  const watchItems = {};
+  for (const w of watchList) {
+    if (w && w.dateIso === dateIso && w.items) Object.assign(watchItems, w.items);
+  }
 
   const shocksByGame = new Map();
   for (const sh of shocks) {

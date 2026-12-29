@@ -1217,12 +1217,13 @@ function bindEvents() {
       const activeIds = (state.board?.sports || []).filter((x) => x.active).map((x) => x.id);
       const targets = activeIds.length ? activeIds : ["NBA", "MCBB"];
       let okAll = true;
-      for (let i = 0; i < targets.length; i++) {
-        const sp = targets[i];
-        const isLast = i === targets.length - 1;
-        const resp = await fetch(`/api/refresh?sport=${encodeURIComponent(sp)}&grade=${isLast ? "1" : "0"}`, { method: "POST" });
+      for (const sp of targets) {
+        const resp = await fetch(`/api/refresh?sport=${encodeURIComponent(sp)}&grade=0`, { method: "POST" });
         if (!resp.ok) okAll = false;
       }
+      // Run grading & category self-learning in its own clean Worker invocation (prevents >50 subrequest overflow!)
+      const gResp = await fetch("/api/refresh?gradeOnly=1", { method: "POST" });
+      if (!gResp.ok) okAll = false;
       await loadAllData();
       toast(okAll ? `Synced ${targets.join(" + ")} & grades` : "Partial sync completed", okAll ? "ok" : "err");
     } finally {

@@ -69,14 +69,16 @@ export function isHotWindowActive(matchups, shocks, nowMs = Date.now()) {
   const preGameKeys = new Set();
   for (const m of (matchups || [])) {
     if (m.status && m.status !== "pre") continue;
-    const gKey = m.game_key || m.gameKey || "";
-    if (gKey) preGameKeys.add(gKey);
     const startMs = Number(m.start_ms ?? m.startMs ?? 0);
     if (!startMs) continue;
     const mins = (startMs - nowMs) / 60000;
+    // Ignore games that already tipped off (>2m past start) so stale shocks never lock hot-window ON
+    if (mins <= -2) continue;
+    const gKey = m.game_key || m.gameKey || "";
+    if (gKey) preGameKeys.add(gKey);
     const pol = getLockPolicy(m.sport);
     const hotLead = Math.max(pol.windowOpenMin + 15, 40);
-    if (mins > -5 && mins <= hotLead) return true;
+    if (mins <= hotLead) return true;
   }
   for (const sh of (shocks || [])) {
     const gKey = sh.game_key || sh.gameKey || "";
@@ -206,8 +208,10 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
   };
 }
 
-export async function runUniversalLockEngine(db, { dateIso, signals, shocks, genNum, nowMs, kvGetJson, kvSetJson }) {
-  const prevWatchRaw = await kvGetJson(db, "SIGNAL_WATCH", { dateIso, items: {} });
+export async function runUniversalLockEngine(db, { sport = "NBA", dateIso, signals, shocks, genNum, nowMs, kvGetJson, kvSetJson }) {
+  const sp = String(sport || signals?.[0]?.sport || "NBA").toUpperCase();
+  const watchKey = `SIGNAL_WATCH_${sp}`;
+  const prevWatchRaw = await kvGetJson(db, watchKey, { dateIso, items: {} });
   const prevItems = (prevWatchRaw && prevWatchRaw.dateIso === dateIso && prevWatchRaw.items) ? prevWatchRaw.items : {};
 
   const existingRows = (await db.prepare(
@@ -299,6 +303,6 @@ export async function runUniversalLockEngine(db, { dateIso, signals, shocks, gen
     await db.batch(stmts.slice(i, i + 50));
   }
 
-  await kvSetJson(db, "SIGNAL_WATCH", { dateIso, updatedAt: nowMs, items: nextItems });
+  await kvSetJson(db, watchKey, { sport: sp, dateIso, updatedAt: nowMs, items: nextItems });
   return { newlyLocked, clvUpdated, watchingCount: Object.keys(nextItems).length, writesUsed: stmts.length + 1 };
 }
