@@ -1,0 +1,37 @@
+name: NBA Quant Brain ($0 Autopilot)
+
+on:
+  schedule:
+    - cron: "30 13 * * *"
+    - cron: "30 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-nba-brain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Run NBA SOS & Rolling Player Brain
+        run: python engine/nba_brain.py
+
+      - name: Commit updated brain snapshot
+        run: |
+          git config user.name "mental-models-bot"
+          git config user.email "mental-models-bot@users.noreply.github.com"
+          git add public/data/nba_brain.json
+          if git diff --cached --quiet; then
+            echo "No brain changes to commit."
+          else
+            git commit -m "chore(brain): refresh NBA SOS ratings & rolling player profiles"
+            git push
+          fi
