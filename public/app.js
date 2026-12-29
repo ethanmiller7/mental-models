@@ -152,6 +152,16 @@ function getPreGameSlate() {
   return { matchups, signals, shocks };
 }
 
+function getProjScoreDisplay(obj) {
+  if (!obj) return "";
+  if (obj.projScore && obj.projScore.display) return obj.projScore.display;
+  if (obj.meta?.projScore?.display) return obj.meta.projScore.display;
+  if (obj.meta?.projAwayScore != null && obj.meta?.projHomeScore != null) {
+    return `Proj ${obj.awayAbbr || "AWY"} ${obj.meta.projAwayScore} – ${obj.homeAbbr || "HME"} ${obj.meta.projHomeScore}`;
+  }
+  return "";
+}
+
 function sportColor(sportId) {
   const sp = (state.board?.sports || []).find((x) => x.id === sportId);
   return sp?.color || "#F97316";
@@ -366,7 +376,10 @@ function renderBoard() {
       </div>
 
       <div class="pick-row">
-        <div class="pick-title">${esc(s.pickLabel)}</div>
+        <div>
+          <div class="pick-title">${esc(s.pickLabel)}</div>
+          ${s.marketCat === "GAME_LINE" && getProjScoreDisplay(s) ? `<span class="card-proj-pill" style="display:inline-block;margin-top:5px;">${esc(getProjScoreDisplay(s))}</span>` : ""}
+        </div>
         <span class="tier-pill ${pillCls}">${esc(pillText)}</span>
       </div>
 
@@ -483,7 +496,7 @@ function renderMatchups() {
         </div>
 
         <div class="gs-right">
-          ${g.meta?.projAwayScore && g.meta?.projHomeScore ? `<span class="proj-score-pill">Proj ${esc(g.awayAbbr)} ${g.meta.projAwayScore} – ${esc(g.homeAbbr)} ${g.meta.projHomeScore}</span>` : ""}
+          ${getProjScoreDisplay(g) ? `<span class="proj-score-pill">${esc(getProjScoreDisplay(g))}</span>` : ""}
           <span class="time-chip">${esc(statusLabel)}</span>
           ${statusBadge}
           <span class="mono muted" style="font-size:12px;">${open ? "Hide ▴" : "Markets ▾"}</span>
@@ -559,6 +572,12 @@ function renderVisuals() {
   const maxBuy = calcMaxBuy(adjProb, state.theta);
 
   $("#visTitle").textContent = `${sig.pickLabel} · ${sig.matchup}`;
+  const psEl = $("#visProjScorePill");
+  const psText = getProjScoreDisplay(sig);
+  if (psEl) {
+    psEl.textContent = psText;
+    psEl.classList.toggle("hidden", !psText);
+  }
   const tp = $("#visTierPill");
   tp.textContent = vCls.playable ? `${vCls.catLabel} · ${vCls.tier}` : vCls.catLabel;
   tp.className = `tier-pill ${vCls.playable ? vCls.cls : "tp-pass"}`;
@@ -610,6 +629,35 @@ function renderVisuals() {
 }
 
 function renderSimChart(sig, mu, prob) {
+  // Clean 2-bar Probability Split SVG for binary Yes/No props (Double-Double / Triple-Double)
+  if (sig.distType === "normal_prop") {
+    const pHit = Math.max(0.02, Math.min(0.98, Number(prob || 0.5)));
+    const pMiss = 1 - pHit;
+    const W = 540, H = 190, barY1 = 42, barY2 = 104, barH = 38, padL = 92, maxW = 390;
+    const wHit = Math.max(14, pHit * maxW);
+    const wMiss = Math.max(14, pMiss * maxW);
+    const askPx = (sig.pmAsk != null && isFinite(Number(sig.pmAsk))) ? Number(sig.pmAsk) : null;
+    const askX = askPx != null ? (padL + Math.max(0.02, Math.min(0.98, askPx)) * maxW) : null;
+
+    $("#visSimHeadline").textContent = `${fmtPct(pHit, 1)} Chance to Cash (${sig.pickLabel})`;
+    $("#visRangeText").textContent = `Binary Outcome · Hit ${fmtPct(pHit, 1)} vs Miss ${fmtPct(pMiss, 1)}`;
+    $("#visSimChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+      <text x="${padL - 10}" y="${barY1 + 24}" text-anchor="end" fill="#F4F7FB" font-size="12" font-family="IBM Plex Mono">HIT</text>
+      <rect x="${padL}" y="${barY1}" width="${wHit.toFixed(1)}" height="${barH}" rx="6" fill="#34D399" opacity="0.9"/>
+      <text x="${(padL + wHit + 8).toFixed(1)}" y="${barY1 + 24}" fill="#34D399" font-size="12" font-weight="700" font-family="IBM Plex Mono">${fmtPct(pHit, 1)}</text>
+
+      <text x="${padL - 10}" y="${barY2 + 24}" text-anchor="end" fill="#94A3B8" font-size="12" font-family="IBM Plex Mono">MISS</text>
+      <rect x="${padL}" y="${barY2}" width="${wMiss.toFixed(1)}" height="${barH}" rx="6" fill="#253145" opacity="0.85"/>
+      <text x="${(padL + wMiss + 8).toFixed(1)}" y="${barY2 + 24}" fill="#94A3B8" font-size="12" font-family="IBM Plex Mono">${fmtPct(pMiss, 1)}</text>
+
+      ${askX != null ? `<line x1="${askX.toFixed(1)}" y1="22" x2="${askX.toFixed(1)}" y2="156" stroke="#FACC15" stroke-width="2" stroke-dasharray="4 3"/>
+      <text x="${askX.toFixed(1)}" y="15" text-anchor="middle" fill="#FACC15" font-size="11" font-family="IBM Plex Mono">PM Ask ${fmtPct(askPx, 1)}</text>` : ""}
+    </svg>`;
+    $("#visMathFormula").classList.toggle("hidden", !state.showMath);
+    $("#visMathFormula").textContent = `Distribution: Binary Compound Event (${sig.statType}) · P(Hit) = ${fmtPct(pHit, 2)} · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`;
+    return;
+  }
+
   const sigma = Math.max(1.5, Number(sig.projSigma || 11.8));
   const center = isFinite(Number(mu)) ? Number(mu) : 0;
   const line = isFinite(Number(sig.lineVal)) ? Number(sig.lineVal) : 0;

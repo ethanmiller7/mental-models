@@ -1,5 +1,6 @@
 /**
- * src/math.js - Mental Models V3.3 Core Math, Probability Curves, Fee Engine & 6-Category Classifier
+ * src/math.js - Mental Models V3.5 Core Math, Universal Projected Scores,
+ * Calibrated Market Anchor & Collision-Free Name Matching
  */
 
 export const FEE_TIERS = {
@@ -14,6 +15,7 @@ export const UNDERDOG_MIN_PROB = 0.22;
 export const UNDERDOG_MIN_EDGE = 0.025;
 export const FAVORITE_MIN_EDGE = 0.015;
 
+export const r1 = (n) => Math.round(Number(n) * 10) / 10;
 export const r2 = (n) => Math.round(Number(n) * 100) / 100;
 export const r3 = (n) => Math.round(Number(n) * 1000) / 1000;
 export const r4 = (n) => Math.round(Number(n) * 10000) / 10000;
@@ -80,104 +82,76 @@ export function classifySignalFull(modelProb, askPrice, theta = DEFAULT_THETA) {
 
   if (!hasAsk) {
     return {
-      netEdge: -9,
-      expRoi: null,
-      tier: "PASS",
-      rank: 5,
-      playable: false,
+      netEdge: -9, expRoi: null, tier: "PASS", rank: 5, playable: false,
       category: mp >= 0.55 ? "LIKELY_WINNER_NO_ASK" : "NO_ASK",
       categoryLabel: mp >= 0.55 ? "MODEL FAVORITE · NO ASK" : "AWAITING MARKET"
     };
   }
 
-  // 1) Playable Favorite (Model >= 50%, Net Edge >= +1.5%)
   if (mp >= 0.50 && netEdge >= FAVORITE_MIN_EDGE) {
     const t = classifyEdgeTier(netEdge, FAVORITE_MIN_EDGE);
-    return {
-      netEdge, expRoi, tier: t.tier, rank: t.rank, playable: true,
-      category: "FAVORITE_EDGE",
-      categoryLabel: "FAVORITE EDGE"
-    };
+    return { netEdge, expRoi, tier: t.tier, rank: t.rank, playable: true, category: "FAVORITE_EDGE", categoryLabel: "FAVORITE EDGE" };
   }
 
-  // 2) Playable Underdog Value (Model 22% - 49.9%, Net Edge >= +2.5%)
   if (mp >= UNDERDOG_MIN_PROB && mp < 0.50 && netEdge >= UNDERDOG_MIN_EDGE) {
     const t = classifyEdgeTier(netEdge, UNDERDOG_MIN_EDGE);
-    return {
-      netEdge, expRoi, tier: t.tier, rank: t.rank, playable: true,
-      category: "UNDERDOG_VALUE",
-      categoryLabel: "UNDERDOG VALUE"
-    };
+    return { netEdge, expRoi, tier: t.tier, rank: t.rank, playable: true, category: "UNDERDOG_VALUE", categoryLabel: "UNDERDOG VALUE" };
   }
 
-  // 3) Volatile Longshot (Model < 22%, positive edge — never locks into Public Record)
   if (mp < UNDERDOG_MIN_PROB && netEdge >= FAVORITE_MIN_EDGE) {
-    return {
-      netEdge, expRoi, tier: "PASS", rank: 5, playable: false,
-      category: "LONGSHOT_WATCH",
-      categoryLabel: "LONGSHOT · WATCH"
-    };
+    return { netEdge, expRoi, tier: "PASS", rank: 5, playable: false, category: "LONGSHOT_WATCH", categoryLabel: "LONGSHOT · WATCH" };
   }
 
-  // 4) High-Probability Favorite that is Overpriced after Polymarket fees
   if (mp >= 0.55) {
-    return {
-      netEdge, expRoi, tier: "PASS", rank: 5, playable: false,
-      category: "LIKELY_WINNER_OVERPRICED",
-      categoryLabel: "LIKELY WINNER · OVERPRICED"
-    };
+    return { netEdge, expRoi, tier: "PASS", rank: 5, playable: false, category: "LIKELY_WINNER_OVERPRICED", categoryLabel: "LIKELY WINNER · OVERPRICED" };
   }
 
-  // 5) Coin Flip (45% - 54.9%, no edge)
   if (mp >= 0.45) {
-    return {
-      netEdge, expRoi, tier: "PASS", rank: 5, playable: false,
-      category: "COIN_FLIP_PASS",
-      categoryLabel: "COIN FLIP · PASS"
-    };
+    return { netEdge, expRoi, tier: "PASS", rank: 5, playable: false, category: "COIN_FLIP_PASS", categoryLabel: "COIN FLIP · PASS" };
   }
 
-  // 6) No-Edge Underdog
-  return {
-    netEdge, expRoi, tier: "PASS", rank: 5, playable: false,
-    category: "PASS_NO_EDGE",
-    categoryLabel: "PASS · NO EDGE"
-  };
+  return { netEdge, expRoi, tier: "PASS", rank: 5, playable: false, category: "PASS_NO_EDGE", categoryLabel: "PASS · NO EDGE" };
 }
 
 /**
- * Anti-Fake-Edge Bayesian Market Shrinkage (Log-Odds Pooling):
- * Anchors raw model probability toward liquid Polymarket US fair midpoints so unmodeled news
- * (rest, rotation tweaks, coaching matchups) doesn't show up as fake +20% edges.
- * Shrinkage drops automatically when a confirmed OUT injury shock explains the gap.
+ * Calibrated Bayesian Market Shrinkage (Log-Odds Pooling):
+ * Anchors raw model probabilities toward liquid Polymarket US fair midpoints.
+ * Prop markets receive stronger anchoring (56%-84%) because books price lineups & minute limits directly.
  */
-export function shrinkTowardMarket(rawProb, marketFairProb, { bboSpread = null, hasConfirmedOutShock = false, marketCat = "GAME_LINE" } = {}) {
+export function shrinkTowardMarket(rawProb, marketFairProb, {
+  bboSpread = null,
+  hasConfirmedOutShock = false,
+  marketCat = "GAME_LINE",
+  sampleGames = 15
+} = {}) {
   const rp = clampP(rawProb, 0.03, 0.97);
   const mp = Number(marketFairProb);
   if (!isFinite(mp) || mp <= 0.03 || mp >= 0.97) {
     return { prob: r4(rp), marketWeight: 0, divergence: 0 };
   }
 
-  const isTightBook = bboSpread != null && isFinite(Number(bboSpread)) && Number(bboSpread) <= 0.04;
-  let wMkt = marketCat === "PROP" ? 0.35 : 0.32;
-  if (!isTightBook) wMkt *= 0.60;
-  if (hasConfirmedOutShock) wMkt *= 0.35; // Trust model shock faster than a stale book
-
-  // Extra caution on extreme unexplained divergences (> 14% gap with no confirmed OUT shock)
+  const isTightBook = bboSpread != null && isFinite(Number(bboSpread)) && Number(bboSpread) <= 0.05;
   const rawGap = Math.abs(rp - mp);
-  if (!hasConfirmedOutShock && rawGap > 0.14) {
-    wMkt = Math.min(0.55, wMkt + 0.15);
+
+  let wMkt;
+  if (marketCat === "PROP") {
+    wMkt = isTightBook ? 0.56 : 0.44;
+    if (hasConfirmedOutShock) wMkt -= 0.10;
+    if (sampleGames < 6) wMkt += 0.14;
+    if (rawGap > 0.14) wMkt += 0.14;
+    if (rawGap > 0.24) wMkt += 0.10;
+    wMkt = Math.max(0.38, Math.min(0.84, wMkt));
+  } else {
+    wMkt = isTightBook ? 0.34 : 0.22;
+    if (hasConfirmedOutShock) wMkt *= 0.40;
+    if (!hasConfirmedOutShock && rawGap > 0.12) wMkt = Math.min(0.60, wMkt + 0.16);
   }
 
   const logit = (x) => Math.log(x / (1 - x));
   const invLogit = (z) => 1 / (1 + Math.exp(-z));
   const pooled = clampP(invLogit(((1 - wMkt) * logit(rp)) + (wMkt * logit(mp))), 0.03, 0.97);
 
-  return {
-    prob: r4(pooled),
-    marketWeight: r2(wMkt),
-    divergence: r4(rp - mp)
-  };
+  return { prob: r4(pooled), marketWeight: r2(wMkt), divergence: r4(rp - mp) };
 }
 
 /* ========================= PROBABILITY DISTRIBUTIONS ========================= */
@@ -192,6 +166,20 @@ export function erf(x) {
 
 export function normCdf(x) {
   return 0.5 * (1 + erf(x / Math.SQRT2));
+}
+
+/**
+ * Exact inverse standard normal CDF via monotone bisection (28 iterations -> <1e-7 error).
+ */
+export function invNormCdf(p) {
+  const q = clampP(p, 0.001, 0.999);
+  let lo = -4.0, hi = 4.0;
+  for (let i = 0; i < 28; i++) {
+    const mid = (lo + hi) * 0.5;
+    if (normCdf(mid) < q) lo = mid;
+    else hi = mid;
+  }
+  return (lo + hi) * 0.5;
 }
 
 export function probOverNormal(line, mu, sigma) {
@@ -236,6 +224,104 @@ export function negBinOverProb(line, mu, dispersionR = 8.0) {
   return clampP(1 - cdf);
 }
 
+/* ==================== UNIVERSAL 6-SPORT PROJECTED FINAL SCORE ==================== */
+
+/**
+ * Builds a calibrated, sport-accurate Projected Final Score synced to the post-shrinkage win probability.
+ * Standard across ALL 6 sports (NBA, MCBB, NFL, CFB, NHL, TENNIS):
+ *  - NBA / MCBB / NFL / CFB: whole-number scores, synced to calibrated win%, zero impossible basketball ties.
+ *  - NHL: expected goals to 1 decimal (e.g., "Proj EDM 3.4 – TOR 2.8").
+ *  - TENNIS: projected set score derived from match win probability & best-of format (e.g., "Proj Sinner 2–0").
+ */
+export function buildProjectedScore(sport, {
+  awayAbbr = "AWY",
+  homeAbbr = "HME",
+  awayTeam = "",
+  homeTeam = "",
+  projTotal = null,
+  rawHomeMargin = 0,
+  calHomeWinProb = 0.5,
+  sigmaMargin = 12.2,
+  bestOf = 3
+} = {}) {
+  const sp = String(sport || "NBA").toUpperCase();
+  const pHome = clampP(calHomeWinProb, 0.02, 0.98);
+  const aTag = awayAbbr || String(awayTeam || "AWY").split(" ").pop().slice(0, 6);
+  const hTag = homeAbbr || String(homeTeam || "HME").split(" ").pop().slice(0, 6);
+
+  if (sp === "TENNIS") {
+    const setsToWin = bestOf >= 5 ? 3 : 2;
+    const homeFav = pHome >= 0.5;
+    const favP = homeFav ? pHome : (1 - pHome);
+    const favName = (homeFav ? homeTeam : awayTeam).split(" ").pop() || (homeFav ? hTag : aTag);
+    let oppSets = 0;
+    if (setsToWin === 2) oppSets = favP >= 0.64 ? 0 : 1;
+    else oppSets = favP >= 0.72 ? 0 : (favP >= 0.58 ? 1 : 2);
+    const homeSets = homeFav ? setsToWin : oppSets;
+    const awaySets = homeFav ? oppSets : setsToWin;
+    return {
+      sport: sp,
+      away: awaySets,
+      home: homeSets,
+      margin: r2(homeSets - awaySets),
+      total: homeSets + awaySets,
+      display: `Proj ${favName} ${setsToWin}–${oppSets}`
+    };
+  }
+
+  // Derive calibrated home margin directly from post-shrinkage win probability so score NEVER contradicts ML!
+  const calMargin = isFinite(Number(sigmaMargin)) && Number(sigmaMargin) > 0
+    ? r2(invNormCdf(pHome) * Number(sigmaMargin))
+    : r2(rawHomeMargin);
+
+  if (sp === "NHL") {
+    const tot = isFinite(Number(projTotal)) && Number(projTotal) > 2 ? Number(projTotal) : 6.0;
+    let hGoals = r1(Math.max(1.0, (tot + calMargin) / 2));
+    let aGoals = r1(Math.max(1.0, (tot - calMargin) / 2));
+    if (Math.abs(hGoals - aGoals) < 0.05) {
+      if (pHome >= 0.5) hGoals = r1(hGoals + 0.1);
+      else aGoals = r1(aGoals + 0.1);
+    }
+    return {
+      sport: sp,
+      away: aGoals,
+      home: hGoals,
+      margin: r1(hGoals - aGoals),
+      total: r1(hGoals + aGoals),
+      display: `Proj ${aTag} ${aGoals.toFixed(1)} – ${hTag} ${hGoals.toFixed(1)}`
+    };
+  }
+
+  // NBA, MCBB, NFL, CFB — Whole-number calibrated scores with zero impossible ties
+  const defaultTot = (sp === "NFL" || sp === "CFB") ? 45.0 : (sp === "MCBB" ? 144.0 : 224.0);
+  const tot = isFinite(Number(projTotal)) && Number(projTotal) > 10 ? Number(projTotal) : defaultTot;
+
+  let homePts = Math.round((tot + calMargin) / 2);
+  let awayPts = Math.round((tot - calMargin) / 2);
+
+  // Enforce strict direction match with calibrated win probability (prevents 112-112 ties or flipped winners!)
+  if (pHome >= 0.5) {
+    if (homePts <= awayPts) homePts = awayPts + 1;
+  } else {
+    if (awayPts <= homePts) awayPts = homePts + 1;
+  }
+
+  // Football sanity: 1-point team score is virtually impossible in NFL/CFB
+  if (sp === "NFL" || sp === "CFB") {
+    if (homePts === 1) homePts = 3;
+    if (awayPts === 1) awayPts = 3;
+  }
+
+  return {
+    sport: sp,
+    away: awayPts,
+    home: homePts,
+    margin: homePts - awayPts,
+    total: homePts + awayPts,
+    display: `Proj ${aTag} ${awayPts} – ${hTag} ${homePts}`
+  };
+}
+
 /* ========================= TIMEZONE & MATCHING HELPERS ========================= */
 
 export function getCstParts(dateObj = new Date()) {
@@ -256,12 +342,6 @@ export function getCstParts(dateObj = new Date()) {
   return { dateIso, ymd, hour, min, timeStr, weekday: parts.weekday };
 }
 
-
-/**
- * Strict Pre-Game Guard:
- * Returns true ONLY when status is "pre" AND tip-off timestamp has NOT been reached.
- * Guarantees live ("in") and settled ("post") games NEVER leak onto Board, Matchups, Visuals, or Shocks.
- */
 export function isPreGame(startMs, status = "pre", nowMs = Date.now()) {
   const st = String(status || "pre").toLowerCase();
   if (st !== "pre") return false;
@@ -296,27 +376,62 @@ export function isPolymarketMaintenance(dateObj = new Date()) {
   return parts.weekday === "Thu" && hr >= 6 && hr < 8;
 }
 
+/**
+ * Normalizes team and player names, stripping accents & suffixes and collapsing
+ * spaced initials ("C.J. McCollum" -> "cj mccollum", "A.J. Green" -> "aj green").
+ */
 export function norm(s) {
-  return String(s || "")
+  const raw = String(s || "")
     .normalize("NFD")
     .replace(/[\u0300-\u036f]/g, "")
     .toLowerCase()
     .replace(/&/g, " and ")
-    .replace(/\b(jr|sr|ii|iii|iv)\b/g, " ")
+    .replace(/\b(jr|sr|ii|iii|iv)\b\.?/g, " ")
     .replace(/[^a-z0-9\s]/g, " ")
     .replace(/\s+/g, " ")
     .trim();
+  // Collapse leading/paired single-letter initials: "c j mccollum" -> "cj mccollum"
+  return raw.replace(/\b([a-z])\s+([a-z])\b/g, "$1$2");
 }
 
+/**
+ * Token matcher for team names & blobs (keeps 2-letter tokens like "aj", "la", "no" to prevent collisions).
+ */
 export function tokMatch(a, b) {
   const na = norm(a), nb = norm(b);
   if (!na || !nb) return false;
-  if (na === nb || na.includes(nb) || nb.includes(na)) return true;
-  const ta = na.split(" ").filter((x) => x.length >= 3);
-  const tb = new Set(nb.split(" ").filter((x) => x.length >= 3));
-  let hits = 0;
-  for (const t of ta) if (tb.has(t)) hits++;
-  return hits >= 1 && (hits >= Math.min(ta.length, tb.size));
+  if (na === nb) return true;
+  const ta = na.split(" ").filter((x) => x.length >= 2);
+  const tb = nb.split(" ").filter((x) => x.length >= 2);
+  if (!ta.length || !tb.length) return false;
+  const setA = new Set(ta);
+  const setB = new Set(tb);
+  // Every token in the shorter string must appear in the longer string
+  const [small, big] = ta.length <= tb.length ? [ta, setB] : [tb, setA];
+  return small.every((t) => big.has(t));
+}
+
+/**
+ * Strict collision-free player name matcher:
+ * Prevents "AJ Green" from matching "Draymond Green", "Ty Jerome" from matching "Jerome Robinson",
+ * and "Jalen Williams" from matching "Jaylin Williams".
+ */
+export function playerMatch(a, b) {
+  const na = norm(a), nb = norm(b);
+  if (!na || !nb) return false;
+  if (na === nb) return true;
+  const ta = na.split(" ").filter(Boolean);
+  const tb = nb.split(" ").filter(Boolean);
+  if (ta.length < 2 || tb.length < 2) return na === nb;
+  // Last names must match strictly
+  if (ta[ta.length - 1] !== tb[tb.length - 1]) return false;
+  // First names must either match exactly, share a clear nickname prefix (>=3 chars), or match initial ("d" vs "donovan")
+  const fA = ta[0], fB = tb[0];
+  if (fA === fB) return true;
+  if (fA.length === 1 && fB.startsWith(fA)) return true;
+  if (fB.length === 1 && fA.startsWith(fB)) return true;
+  if (fA.length >= 3 && fB.length >= 3 && (fA.startsWith(fB) || fB.startsWith(fA))) return true;
+  return false;
 }
 
 export function sgn(v) {

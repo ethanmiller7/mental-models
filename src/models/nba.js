@@ -12,8 +12,8 @@
 
 import { kvGetJson, kvSetJson } from "../db.js";
 import {
-  DEFAULT_THETA, clampP, classifySignalFull, formatCstTime, isPreGame,
-  negBinOverProb, norm, poissonOverProb, probOverNormal, probSpreadCover,
+  DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, formatCstTime, isPreGame,
+  negBinOverProb, norm, playerMatch, poissonOverProb, probOverNormal, probSpreadCover,
   r2, r3, r4, sgn, shrinkTowardMarket, tokMatch
 } from "../math.js";
 import { fetchPolymarketNba, matchEventMarketToGame } from "../polymarket.js";
@@ -45,7 +45,7 @@ function espnLogo(team) {
 async function fetchJsonSafe(url, budget) {
   if (budget && budget.take(1) < 1) return null;
   try {
-    const r = await fetch(url, { headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.3" } });
+    const r = await fetch(url, { headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.5" } });
     if (!r.ok) return null;
     return await r.json();
   } catch {
@@ -219,7 +219,7 @@ async function getNbaPlayerPool(db, budget) {
   ];
   const grant = budget.take(urls.length, 24);
   const resps = await Promise.allSettled(
-    urls.slice(0, grant).map((u) => fetch(u, { headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.3" } }))
+    urls.slice(0, grant).map((u) => fetch(u, { headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.5" } }))
   );
 
   for (let i = 0; i < resps.length; i++) {
@@ -268,7 +268,7 @@ function lookupPlayerStats(name, playerPool, teamLeaders) {
   if (playerPool && playerPool[n]) return playerPool[n];
   let pts = 0, reb = 0, ast = 0, found = false;
   for (const ld of (teamLeaders || [])) {
-    if (tokMatch(ld.name, n)) {
+    if (playerMatch(ld.name, n)) {
       found = true;
       if (ld.cat === "points") pts = Math.max(pts, ld.val);
       if (ld.cat === "rebounds") reb = Math.max(reb, ld.val);
@@ -452,13 +452,13 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     const evalSideInjuries = (list, sideTeam, sideAbbr, sideLogo, oppLogo, sideLeaders, isHome) => {
       let totalLoss = 0;
       const poolTeammates = Object.values(playerPool || {})
-        .filter((p) => p.team === sideAbbr && !list.some((inj) => inj.status === "OUT" && tokMatch(p.name, inj.playerName)))
+        .filter((p) => p.team === sideAbbr && !list.some((inj) => inj.status === "OUT" && playerMatch(p.name, inj.playerName)))
         .sort((a, b) => b.pts - a.pts)
         .slice(0, 2);
 
       const activeTopTeammates = poolTeammates.length
         ? poolTeammates.map((p) => ({ name: p.name, pos: p.pos, cat: "points" }))
-        : sideLeaders.filter((ld) => !list.some((inj) => inj.status === "OUT" && tokMatch(ld.name, inj.playerName))).slice(0, 2);
+        : sideLeaders.filter((ld) => !list.some((inj) => inj.status === "OUT" && playerMatch(ld.name, inj.playerName))).slice(0, 2);
 
       for (const inj of list) {
         const imp = estimateInjuryImpact(inj, playerPool, sideLeaders, Number(brain?.teamRecentGp?.[sideAbbr] || 0));
@@ -516,11 +516,12 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       ? Number(brain.empSigmaMargin)
       : Number(weights.sigma_margin || 12.2);
 
-    const rawHomePts = ((hSt.ppg + aSt.oppg) / 2) + (projHomeMargin / 2) - (homeInjLoss * 0.45);
-    const rawAwayPts = ((aSt.ppg + hSt.oppg) / 2) - (projHomeMargin / 2) - (awayInjLoss * 0.45);
-    const projTotal = r2(Math.max(192, Math.min(258, (rawHomePts + rawAwayPts) * (weights.w_total_pace ?? 1.0))));
-    const projHomeScore = Math.round((projTotal + projHomeMargin) / 2);
-    const projAwayScore = Math.round((projTotal - projHomeMargin) / 2);
+    const lgPpg = (hasBrain && isFinite(Number(brain.leaguePpg))) ? Number(brain.leaguePpg) : 113.5;
+    const totDevScale = hasBrain ? 1.0 : 0.72;
+    const expHomeOff = lgPpg + ((hSt.ppg - lgPpg) + (aSt.oppg - lgPpg)) * totDevScale;
+    const expAwayOff = lgPpg + ((aSt.ppg - lgPpg) + (hSt.oppg - lgPpg)) * totDevScale;
+    const rawTotal = (expHomeOff + expAwayOff) - ((homeInjLoss + awayInjLoss) * 0.45);
+    const projTotal = r2(Math.max(192, Math.min(258, rawTotal * (weights.w_total_pace ?? 1.0))));
     const sigmaTotal = hasBrain && isFinite(Number(brain.empSigmaTotal))
       ? Number(brain.empSigmaTotal)
       : Number(weights.sigma_total || 14.8);
@@ -585,6 +586,14 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     const calHomeWin = shrinkH.prob;
     const calAwayWin = r4(1 - calHomeWin);
 
+    // Universal 6-Sport Calibrated Projected Final Score (synced to calHomeWin, zero impossible ties!)
+    const projScore = buildProjectedScore("NBA", {
+      awayAbbr, homeAbbr, awayTeam, homeTeam,
+      projTotal, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
+    });
+    const projAwayScore = projScore.away;
+    const projHomeScore = projScore.home;
+
     // Record EVERY pre-tip NBA game into unbiased training_games ledger (even PASS games!)
     if (!isStarted) {
       trainingGames.push({
@@ -623,22 +632,24 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       pmAsk: isFinite(mlAsk) ? mlAsk : null, pmBid: mlBid, pmSpread: mlSpread,
       baseEdge: mlCls.netEdge, expRoi: mlCls.expRoi, tier: mlCls.tier,
       signalCategory: mlCls.category, categoryLabel: mlCls.categoryLabel,
+      projScore,
       distType: "normal_margin", projMu: pickHomeMl ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
       factors: buildGameFactors(pickHomeMl, { ...shrinkH, rawProb: mlRawP, prob: mlModelP }),
       whatIf: buildGameWhatIf(pickHomeMl), shockTag, featureVec, startMs, timeStr, isStarted
     });
 
-    // --- B. SPREAD (Main / Near-Main Lines Only + Market Shrinkage) ---
+    // --- B. SPREAD (Strict Single Official Main Line Only — Zero Alt-Line Cherry-Picking) ---
     if (pmSpreads.length) {
-      const mainSpreads = pmSpreads.filter((sp) => {
-        if (!isFinite(sp.ask0) || !isFinite(sp.ask1)) return false;
-        const nearMain = sp.evMainSpread != null && Math.abs(Math.abs(sp.line0) - sp.evMainSpread) <= 3.5;
-        const balancedPx = sp.ask0 >= 0.22 && sp.ask0 <= 0.78 && sp.ask1 >= 0.22 && sp.ask1 <= 0.78;
-        return nearMain || balancedPx;
+      const validSp = pmSpreads.filter((sp) => isFinite(sp.ask0) && isFinite(sp.ask1) && sp.ask0 >= 0.25 && sp.ask0 <= 0.75);
+      validSp.sort((a, b) => {
+        const mA = a.evMainSpread != null ? Math.abs(Math.abs(a.line0) - a.evMainSpread) : 99;
+        const mB = b.evMainSpread != null ? Math.abs(Math.abs(b.line0) - b.evMainSpread) : 99;
+        if (Math.abs(mA - mB) > 0.25) return mA - mB;
+        return Math.abs(a.ask0 - 0.5) - Math.abs(b.ask0 - 0.5);
       });
-      const spPool = mainSpreads.length ? mainSpreads : pmSpreads.filter((sp) => isFinite(sp.ask0) && sp.ask0 >= 0.16 && sp.ask0 <= 0.84);
+      const sp = validSp[0] || null;
       let bestSp = null;
-      for (const sp of spPool) {
+      if (sp) {
         const t0Home = tokMatch(sp.team0, norm(homeTeam)) || (homeAbbr && canonAbbr(sp.team0) === homeAbbr);
         const homeLine = t0Home ? sp.line0 : sp.line1;
         const awayLine = -homeLine;
@@ -659,18 +670,13 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         else if (cH.playable && cA.playable) pickH = cH.netEdge >= cA.netEdge;
 
         const cls = pickH ? cH : cA;
-        const cand = {
+        bestSp = {
           sp, pickH, line: pickH ? homeLine : awayLine,
           rawP: pickH ? rawCovH : r4(1 - rawCovH),
           modelP: pickH ? calCovH : calCovA,
           ask: pickH ? askHome : askAway,
-          cls, shInfo: shH,
-          isExactMain: sp.evMainSpread != null && Math.abs(Math.abs(homeLine) - sp.evMainSpread) <= 0.6
+          cls, shInfo: shH
         };
-        if (!bestSp || (cand.cls.playable && (!bestSp.cls.playable || cand.cls.netEdge > bestSp.cls.netEdge))
-            || (!bestSp.cls.playable && !cand.cls.playable && ((cand.isExactMain && !bestSp.isExactMain) || cand.cls.netEdge > bestSp.cls.netEdge))) {
-          bestSp = cand;
-        }
       }
       if (bestSp) {
         signals.push({
@@ -683,6 +689,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           pmAsk: isFinite(bestSp.ask) ? bestSp.ask : null, pmBid: bestSp.sp.bid0, pmSpread: bestSp.sp.bboSpread,
           baseEdge: bestSp.cls.netEdge, expRoi: bestSp.cls.expRoi, tier: bestSp.cls.tier,
           signalCategory: bestSp.cls.category, categoryLabel: bestSp.cls.categoryLabel,
+          projScore,
           distType: "normal_margin", projMu: bestSp.pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
           factors: buildGameFactors(bestSp.pickH, { ...bestSp.shInfo, rawProb: bestSp.rawP, prob: bestSp.modelP }),
           whatIf: buildGameWhatIf(bestSp.pickH), shockTag, featureVec, startMs, timeStr, isStarted
@@ -690,17 +697,18 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       }
     }
 
-    // --- C. TOTAL (Main / Near-Main Lines Only + Market Shrinkage) ---
+    // --- C. TOTAL (Strict Single Official Main Line Only — Zero Alt-Total Cherry-Picking) ---
     if (pmTotals.length) {
-      const mainTotals = pmTotals.filter((tot) => {
-        if (!isFinite(tot.ask0) || !isFinite(tot.ask1)) return false;
-        const nearMain = tot.evMainTotal != null && Math.abs(tot.totalLine - tot.evMainTotal) <= 4.0;
-        const balancedPx = tot.ask0 >= 0.22 && tot.ask0 <= 0.78 && tot.ask1 >= 0.22 && tot.ask1 <= 0.78;
-        return nearMain || balancedPx;
+      const validTot = pmTotals.filter((tot) => isFinite(tot.ask0) && isFinite(tot.ask1) && tot.ask0 >= 0.25 && tot.ask0 <= 0.75);
+      validTot.sort((a, b) => {
+        const mA = a.evMainTotal != null ? Math.abs(a.totalLine - a.evMainTotal) : 99;
+        const mB = b.evMainTotal != null ? Math.abs(b.totalLine - b.evMainTotal) : 99;
+        if (Math.abs(mA - mB) > 0.25) return mA - mB;
+        return Math.abs(a.ask0 - 0.5) - Math.abs(b.ask0 - 0.5);
       });
-      const totPool = mainTotals.length ? mainTotals : pmTotals.filter((tot) => isFinite(tot.ask0) && tot.ask0 >= 0.16 && tot.ask0 <= 0.84);
+      const tot = validTot[0] || null;
       let bestTot = null;
-      for (const tot of totPool) {
+      if (tot) {
         const askOver = tot.is0Over ? tot.ask0 : tot.ask1;
         const askUnder = tot.is0Over ? tot.ask1 : tot.ask0;
         const rawOver = probOverNormal(tot.totalLine, projTotal, sigmaTotal);
@@ -717,18 +725,13 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         else if (cO.playable && cU.playable) pickOver = cO.netEdge >= cU.netEdge;
 
         const cls = pickOver ? cO : cU;
-        const cand = {
+        bestTot = {
           tot, pickOver, line: tot.totalLine,
           rawP: pickOver ? rawOver : r4(1 - rawOver),
           modelP: pickOver ? calOver : calUnder,
           ask: pickOver ? askOver : askUnder,
-          cls, shInfo: shO,
-          isExactMain: tot.evMainTotal != null && Math.abs(tot.totalLine - tot.evMainTotal) <= 0.6
+          cls, shInfo: shO
         };
-        if (!bestTot || (cand.cls.playable && (!bestTot.cls.playable || cand.cls.netEdge > bestTot.cls.netEdge))
-            || (!bestTot.cls.playable && !cand.cls.playable && ((cand.isExactMain && !bestTot.isExactMain) || cand.cls.netEdge > bestTot.cls.netEdge))) {
-          bestTot = cand;
-        }
       }
       if (bestTot) {
         const s = bestTot.pickOver ? 1 : -1;
@@ -742,10 +745,11 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           pmAsk: isFinite(bestTot.ask) ? bestTot.ask : null, pmBid: bestTot.tot.bid0, pmSpread: bestTot.tot.bboSpread,
           baseEdge: bestTot.cls.netEdge, expRoi: bestTot.cls.expRoi, tier: bestTot.cls.tier,
           signalCategory: bestTot.cls.category, categoryLabel: bestTot.cls.categoryLabel,
+          projScore,
           distType: "normal_total", projMu: projTotal, projSigma: sigmaTotal,
           factors: [
             { label: "Combined Team Scoring", impactPts: r2((projTotal - bestTot.line) * s), detail: `Model projects ${projTotal} pts vs ${bestTot.line}` },
-            { label: "Defense Allowed", impactPts: r2(((hSt.oppg + aSt.oppg) / 2 - 113.5) * s), detail: `${homeAbbr} allows ${hSt.oppg} · ${awayAbbr} allows ${aSt.oppg}` },
+            { label: "Defense Allowed", impactPts: r2(((hSt.oppg + aSt.oppg) / 2 - lgPpg) * s), detail: `${homeAbbr} allows ${hSt.oppg} · ${awayAbbr} allows ${aSt.oppg}` },
             { label: "Injury Scoring Drag", impactPts: r2(-((homeInjLoss + awayInjLoss) * 0.45) * s), detail: "Missing starters reduce scoring efficiency" },
             { label: "Market Anchor Guardrail", impactPts: r2((bestTot.modelP - bestTot.rawP) * 32), detail: `Blends ${Math.round(bestTot.shInfo.marketWeight * 100)}% liquid PM-US prior` }
           ],
@@ -767,7 +771,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           oppName: isHomeP ? awayTeam : homeTeam,
           oppDef: isHomeP ? aSt.oppg : hSt.oppg,
           injBoost: isHomeP ? homeInjLoss : awayInjLoss,
-          isOut: (isHomeP ? hInjList : aInjList).some((i) => i.status === "OUT" && tokMatch(p.name, i.playerName))
+          isOut: (isHomeP ? hInjList : aInjList).some((i) => i.status === "OUT" && playerMatch(p.name, i.playerName))
         });
         seenPl.add(norm(p.name));
       }
@@ -785,17 +789,38 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           oppName: isHomeP ? awayTeam : homeTeam,
           oppDef: isHomeP ? aSt.oppg : hSt.oppg,
           injBoost: isHomeP ? homeInjLoss : awayInjLoss,
-          isOut: (isHomeP ? hInjList : aInjList).some((i) => i.status === "OUT" && tokMatch(l.name, i.playerName))
+          isOut: (isHomeP ? hInjList : aInjList).some((i) => i.status === "OUT" && playerMatch(l.name, i.playerName))
         });
       }
     }
 
-    const pmProps = pmMarkets.filter((pm) => pm.kind === "prop" && (!pm.evSlug || !pmMl?.evSlug || pm.evSlug === pmMl.evSlug));
-    const bestPropByPlStat = new Map();
+    const gameEvSlug = pmMl?.evSlug || gamePm[0]?.evSlug || "";
+    const rawGameProps = pmMarkets.filter((pm) => {
+      if (pm.kind !== "prop") return false;
+      if (gameEvSlug && pm.evSlug) return pm.evSlug === gameEvSlug;
+      return matchEventMarketToGame(pm, awayTeam, homeTeam, awayAbbr, homeAbbr, startMs);
+    });
 
-    for (const pm of pmProps) {
-      const pl = teamRoster.find((p) => !p.isOut && tokMatch(p.name, pm.playerNorm));
+    // Select ONLY the single primary line closest to 50/50 per (player, stat) BEFORE edge evaluation
+    const primaryPropByPlStat = new Map();
+    for (const pm of rawGameProps) {
+      const askO = pm.is0Over ? pm.ask0 : pm.ask1;
+      const askU = pm.is0Over ? pm.ask1 : pm.ask0;
+      if (!isFinite(askO) || !isFinite(askU)) continue;
+      if (askO < 0.25 || askO > 0.75) continue;
+      const k = `${pm.playerNorm}|${pm.stat}`;
+      const dist50 = Math.abs(askO - 0.5);
+      const prev = primaryPropByPlStat.get(k);
+      if (!prev || dist50 < prev.dist50) primaryPropByPlStat.set(k, { pm, dist50 });
+    }
+
+    const bestPropByPlStat = new Map();
+    for (const { pm } of primaryPropByPlStat.values()) {
+      const pl = teamRoster.find((p) => !p.isOut && playerMatch(p.name, pm.playerNorm));
       if (!pl) continue;
+      // Check full-window sample size (`gpTotal`, fallback `gpRecent`) so returning stars aren't wrongly dropped
+      const sampleN = pl.gpTotal ?? pl.gpRecent ?? null;
+      if (sampleN != null && sampleN < 3) continue;
       if ((pm.stat === "PRA" || pm.stat === "DD" || pm.stat === "TD") && (!pl.fullStats || pl.pts <= 0 || pl.reb <= 0 || pl.ast <= 0)) continue;
 
       let baseVal = 0;
@@ -809,13 +834,11 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
       const askOver = pm.is0Over ? pm.ask0 : pm.ask1;
       const askUnder = pm.is0Over ? pm.ask1 : pm.ask0;
-      if (!isFinite(askOver) || !isFinite(askUnder)) continue;
-      if (askOver < 0.18 || askOver > 0.82) continue;
 
-      const oppFactor = clampP(pl.oppDef / 113.5, 0.90, 1.12);
-      const usageBoost = pl.injBoost >= 1.2
-        ? (pm.stat === "PTS" ? pl.injBoost * 0.75 : (pm.stat === "PRA" ? pl.injBoost * 1.1 : (pm.stat === "3PM" ? pl.injBoost * 0.14 : pl.injBoost * 0.30)))
-        : 0;
+      // Damped opponent defense factor (50%) + Proportional teammate usage boost (capped at +7% of player's baseline)
+      const oppFactor = clampP(1 + ((pl.oppDef / lgPpg) - 1) * 0.50, 0.94, 1.06);
+      const boostPct = pl.injBoost >= 1.5 ? Math.min(0.07, pl.injBoost * 0.022) : 0;
+      const usageBoost = r2(baseVal * boostPct);
 
       let rawOver = 0.5, mu = r2((baseVal * oppFactor) + usageBoost), sigma = 1.5, distType = "negbin";
       if (pm.stat === "DD") {
@@ -846,7 +869,12 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       }
 
       const fairOver = marketFairMid(askOver, askUnder);
-      const shP = shrinkTowardMarket(rawOver, fairOver, { bboSpread: pm.bboSpread, hasConfirmedOutShock: usageBoost > 0, marketCat: "PROP" });
+      const shP = shrinkTowardMarket(rawOver, fairOver, {
+        bboSpread: pm.bboSpread,
+        hasConfirmedOutShock: pl.injBoost >= 1.8 && hasOutShock,
+        marketCat: "PROP",
+        sampleGames: sampleN ?? 10
+      });
       const calOver = shP.prob;
       const calUnder = r4(1 - calOver);
 
@@ -916,7 +944,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
       meta: {
-        projHomeMargin, projTotal, projAwayScore, projHomeScore,
+        projHomeMargin, projTotal, projAwayScore, projHomeScore, projScore,
         awayNet: aSt.netRating, homeNet: hSt.netRating,
         awayPpg: aSt.ppg, homePpg: hSt.ppg,
         awayB2b: b2bTeams.has(awayAbbr), homeB2b: b2bTeams.has(homeAbbr),

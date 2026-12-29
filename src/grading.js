@@ -7,7 +7,7 @@
  */
 
 import { DEFAULT_NBA_WEIGHTS, getActiveGeneration } from "./db.js";
-import { norm, prevYmd, r3, r4, tokMatch } from "./math.js";
+import { norm, playerMatch, prevYmd, r3, r4, tokMatch } from "./math.js";
 
 const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
 
@@ -40,7 +40,7 @@ async function fetchEventBoxscorePlayers(espnId) {
   if (!espnId) return null;
   try {
     const r = await fetch(`${ESPN_NBA}/summary?event=${encodeURIComponent(espnId)}`, {
-      headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.3" }
+      headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.5" }
     });
     if (!r.ok) return null;
     const j = await r.json();
@@ -53,6 +53,7 @@ async function fetchEventBoxscorePlayers(espnId) {
         const labels = (grp.labels || grp.names || []).map((x) => String(x).toUpperCase());
         const idxMin = labels.indexOf("MIN"), idxPts = labels.indexOf("PTS");
         const idxReb = labels.indexOf("REB"), idxAst = labels.indexOf("AST");
+        const idxStl = labels.indexOf("STL"), idxBlk = labels.indexOf("BLK");
         const idx3pt = labels.findIndex((l) => l === "3PT" || l === "3PM");
 
         for (const row of (grp.athletes || [])) {
@@ -63,12 +64,14 @@ async function fetchEventBoxscorePlayers(espnId) {
           const pts = idxPts >= 0 ? Number(st[idxPts]) : NaN;
           const reb = idxReb >= 0 ? Number(st[idxReb]) : NaN;
           const ast = idxAst >= 0 ? Number(st[idxAst]) : NaN;
+          const stl = idxStl >= 0 ? Number(st[idxStl]) : 0;
+          const blk = idxBlk >= 0 ? Number(st[idxBlk]) : 0;
           let tpm = NaN;
           if (idx3pt >= 0 && st[idx3pt] != null) {
             const raw3 = String(st[idx3pt]);
             tpm = Number(raw3.includes("-") ? raw3.split("-")[0] : raw3);
           }
-          map[norm(nm)] = { name: nm, dnp: didNotPlay, pts, reb, ast, tpm };
+          map[norm(nm)] = { name: nm, dnp: didNotPlay, pts, reb, ast, stl, blk, tpm };
         }
       }
     }
@@ -84,7 +87,7 @@ function gradePlayerProp(p, boxMap) {
   let row = boxMap[plKey];
   if (!row) {
     for (const [k, v] of Object.entries(boxMap)) {
-      if (tokMatch(k, plKey)) { row = v; break; }
+      if (playerMatch(k, plKey)) { row = v; break; }
     }
   }
   if (!row || row.dnp) return { result: "Void", score: "DNP (Void)" };
@@ -100,7 +103,7 @@ function gradePlayerProp(p, boxMap) {
   else if (stat === "3PM") actual = row.tpm;
   else if (stat === "PRA") actual = row.pts + row.reb + row.ast;
   else if (stat === "DD" || stat === "TD") {
-    const tens = [row.pts, row.reb, row.ast].filter((v) => isFinite(v) && v >= 10).length;
+    const tens = [row.pts, row.reb, row.ast, row.stl, row.blk].filter((v) => isFinite(v) && v >= 10).length;
     actual = (stat === "DD" ? tens >= 2 : tens >= 3) ? 1 : 0;
   }
   if (!isFinite(actual)) return null;
@@ -112,7 +115,7 @@ function gradePlayerProp(p, boxMap) {
 async function fetchFinishedNba(ymds) {
   const fin = {};
   const resps = await Promise.allSettled(
-    ymds.map((ymd) => fetch(`${ESPN_NBA}/scoreboard?dates=${ymd}`, { headers: { "User-Agent": "MentalModels/3.3" } }))
+    ymds.map((ymd) => fetch(`${ESPN_NBA}/scoreboard?dates=${ymd}`, { headers: { "User-Agent": "MentalModels/3.5" } }))
   );
   for (const r of resps) {
     if (r.status !== "fulfilled" || !r.value.ok) continue;
@@ -180,11 +183,17 @@ async function maybeAdvanceGeneration(db) {
     if (isFinite(Number(fv.injDiff)))  grads.w_injury_shock += err * clip(Number(fv.injDiff) / 2.5);
   }
 
-  const lr = 0.045;
+  const lrs = {
+    w_net_rating:   0.045,
+    w_home_court:   0.120,
+    w_recent_form:  0.030,
+    w_rest_fatigue: 0.080,
+    w_injury_shock: 0.055
+  };
   const l2 = 0.08;
   const bounds = {
     w_net_rating:   [0.50, 1.00],
-    w_home_court:   [1.40, 3.20],
+    w_home_court:   [1.20, 3.20],
     w_recent_form:  [0.10, 0.65],
     w_rest_fatigue: [0.80, 2.40],
     w_injury_shock: [0.65, 1.40]
@@ -203,7 +212,7 @@ async function maybeAdvanceGeneration(db) {
   for (const [k, [lo, hi]] of Object.entries(bounds)) {
     const oldV = Number(cur.weights[k] ?? DEFAULT_NBA_WEIGHTS[k]);
     const priorV = Number(DEFAULT_NBA_WEIGHTS[k]);
-    const step = (lr * (grads[k] / n)) - (l2 * (oldV - priorV));
+    const step = ((lrs[k] || 0.045) * (grads[k] / n)) - (l2 * (oldV - priorV));
     const newV = r3(Math.max(lo, Math.min(hi, oldV + step)));
     nextWeights[k] = newV;
     const diff = r3(newV - oldV);

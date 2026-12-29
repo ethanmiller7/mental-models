@@ -13,7 +13,7 @@ import { DEFAULT_THETA, SubrequestBudget, getCstParts, prevYmd } from "./math.js
 import { runNbaModel } from "./models/nba.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.4.0";
+const VERSION = "3.5.0";
 
 function jsonResp(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -44,7 +44,7 @@ function summarizeBrain(brain) {
   }
   return {
     active: true,
-    version: brain.version || "3.4.0",
+    version: brain.version || "3.5.0",
     generatedAt: brain.generatedAt || null,
     dateIso: brain.dateIso || null,
     gamesAnalyzed: Number(brain.gamesAnalyzed || 0),

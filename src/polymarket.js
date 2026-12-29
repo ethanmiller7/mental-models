@@ -74,7 +74,8 @@ function parsePlayerProp(m, evTitle) {
 
   if (m.playerName) player = String(m.playerName).trim();
   if (!player) {
-    const p1 = q.match(/^([A-Z][a-zA-Z.'-]+(?:\s+[A-Z][a-zA-Z.'-]+){1,2})\s*(?::|-|\s+over|\s+under|\s+to\s+record|\s+to\s+score|\s+\d)/);
+    // Handles 2-3 word names (including "Jr.", "III", apostrophes, hyphens) before ":", "-", "Over", "Under", "to", or a number
+    const p1 = q.match(/^([A-Z][a-zA-Z.'-]+(?:\s+[A-Za-z][a-zA-Z.'-]+){1,2}?)\s*(?::|-|\s+(?:over|under|to\s+record|to\s+score|to\s+have|to\s+make)\b|\s+\d)/i);
     if (p1) player = p1[1].trim();
   }
   if (!player) {
@@ -88,13 +89,14 @@ function parsePlayerProp(m, evTitle) {
     if (lm) line = Number(lm[1]);
   }
 
+  // On Polymarket US, EVERY integer NBA player prop (e.g., 2 3PM, 10 PTS, 20 PRA) is a
+  // discrete "N+" milestone contract (Over/Yes hits on >= N, Under/No hits on <= N-1).
+  // Normalizing N -> N - 0.5 ensures Poisson/NegBin compute exact P(X >= N) with zero off-by-1 bias!
   let wholeTarget = null;
   if (isFinite(line) && Number.isInteger(line) && line >= 1 && stat !== "DD" && stat !== "TD") {
-    if (/\b\d+\+/.test(q) || /\bat least\b/i.test(q) || /-\d+plus\b/i.test(String(m.slug || ""))) {
-      wholeTarget = line;
-      line = line - 0.5;
-      isMilestone = true;
-    }
+    wholeTarget = line;
+    line = line - 0.5;
+    isMilestone = true;
   } else if (isFinite(line) && Math.abs((line % 1) - 0.5) < 0.01) {
     wholeTarget = Math.ceil(line);
   }
@@ -296,7 +298,7 @@ export async function fetchPolymarketNba(budget, todayGames = []) {
   if (budget.take(1, 20) >= 1) {
     try {
       const r = await fetch(`${GW_BASE}/v2/leagues/nba/events?limit=150&active=true&closed=false`, {
-        headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.3" }
+        headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.5" }
       });
       if (r.ok) {
         const evs = extractEventsList(await r.json());
@@ -337,7 +339,7 @@ export async function fetchPolymarketNba(budget, todayGames = []) {
     const hResps = await Promise.allSettled(
       slugList.slice(0, hydGrant).map((sl) =>
         fetch(`${GW_BASE}/v1/events/slug/${encodeURIComponent(sl)}`, {
-          headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.3" }
+          headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.5" }
         })
       )
     );
@@ -393,7 +395,7 @@ export async function fetchPolymarketNba(budget, todayGames = []) {
     budget.take(targets.length);
     const bResps = await Promise.allSettled(
       targets.map((t) => fetch(`${GW_BASE}/v1/markets/${encodeURIComponent(t.slug)}/bbo`, {
-        headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.3" }
+        headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.5" }
       }))
     );
     for (let i = 0; i < targets.length; i++) {

@@ -28,7 +28,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
-USER_AGENT = "MentalModels-QuantBrain/3.4"
+USER_AGENT = "MentalModels-QuantBrain/3.5"
 OUT_PATH = Path("public/data/nba_brain.json")
 
 ABBR_ALIAS = {
@@ -54,7 +54,8 @@ def norm_name(s: str) -> str:
     s = s.replace("&", " and ")
     s = re.sub(r"\b(jr|sr|ii|iii|iv)\b", " ", s)
     s = re.sub(r"[^a-z0-9\s]", " ", s)
-    return re.sub(r"\s+", " ", s).strip()
+    s = re.sub(r"\s+", " ", s).strip()
+    return re.sub(r"\b([a-z])\s+([a-z])\b", r"\1\2", s)
 
 
 def fetch_json(url: str, timeout: int = 12, retries: int = 2):
@@ -349,15 +350,16 @@ def parse_minutes(raw) -> float:
         return 0.0
 
 
-def fetch_recent_player_profiles(games: list[dict], max_games: int = 110) -> tuple[dict, dict]:
+def fetch_recent_player_profiles(games: list[dict], max_games: int = 260) -> tuple[dict, dict]:
     """
-    Fetches official ESPN boxscores for the most recent ~110 completed NBA games (~10-14 days)
-    to compute recency-weighted rolling minutes, PTS/REB/AST/3PM averages, per-minute rates,
-    empirical std devs, and recent team game counts (for long-term IR anti-double-counting!).
+    Fetches official ESPN boxscores across the last ~260 completed NBA games (~16-18 games/team)
+    and blends 65% full-window baseline + 35% mild recency form (prevents 2-3 game streaks
+    from creating fake prop edges), while tracking last-10-day team games for long-term IR detection.
     """
     recent_games = games[-max_games:]
+    ir_window_ids = {g["espn_id"] for g in games[-110:]}
     team_recent_games = defaultdict(int)
-    for g in recent_games:
+    for g in games[-110:]:
         team_recent_games[g["home"]] += 1
         team_recent_games[g["away"]] += 1
 
@@ -396,6 +398,7 @@ def fetch_recent_player_profiles(games: list[dict], max_games: int = 110) -> tup
                         continue
                     rows.append({
                         "date_iso": g["date_iso"],
+                        "in_ir_win": g["espn_id"] in ir_window_ids,
                         "name": nm,
                         "key": norm_name(nm),
                         "pos": str(ath.get("position", {}).get("abbreviation", "")),
@@ -409,7 +412,7 @@ def fetch_recent_player_profiles(games: list[dict], max_games: int = 110) -> tup
         return rows
 
     logs_by_player = defaultdict(list)
-    with concurrent.futures.ThreadPoolExecutor(max_workers=8) as ex:
+    with concurrent.futures.ThreadPoolExecutor(max_workers=12) as ex:
         for res in ex.map(fetch_box, recent_games):
             for r in res:
                 logs_by_player[r["key"]].append(r)
@@ -419,25 +422,28 @@ def fetch_recent_player_profiles(games: list[dict], max_games: int = 110) -> tup
         logs.sort(key=lambda x: x["date_iso"])
         last = logs[-1]
         gp = len(logs)
-        team_gp = max(gp, team_recent_games.get(last["team"], gp))
-        # Recency weights: newest games carry higher weight (exponential decay 0.88 per game back)
-        weights = [math.pow(0.88, gp - 1 - i) for i in range(gp)]
-        w_sum = sum(weights)
+        gp_ir = sum(1 for x in logs if x.get("in_ir_win"))
+        team_gp = max(gp_ir, team_recent_games.get(last["team"], gp_ir))
 
-        def w_avg(field: str) -> float:
-            return sum(logs[i][field] * weights[i] for i in range(gp)) / w_sum
+        rec_w = [math.pow(0.92, gp - 1 - i) for i in range(gp)]
+        rw_sum = sum(rec_w)
+
+        def blended_avg(field: str) -> float:
+            base = sum(x[field] for x in logs) / gp
+            rec = sum(logs[i][field] * rec_w[i] for i in range(gp)) / rw_sum
+            return (0.65 * base) + (0.35 * rec)
 
         def emp_std(field: str, mu: float) -> float:
-            if gp < 3:
-                return round(math.sqrt(max(1.0, mu)), 2)
-            v = sum(weights[i] * ((logs[i][field] - mu) ** 2) for i in range(gp)) / w_sum
-            return round(math.sqrt(max(0.25, v)), 2)
+            if gp < 4:
+                return round(math.sqrt(max(1.0, mu * 1.4)), 2)
+            v = sum((x[field] - mu) ** 2 for x in logs) / max(1, gp - 1)
+            return round(math.sqrt(max(0.35, v)), 2)
 
-        avg_min = w_avg("min")
-        avg_pts = w_avg("pts")
-        avg_reb = w_avg("reb")
-        avg_ast = w_avg("ast")
-        avg_tpm = w_avg("tpm")
+        avg_min = blended_avg("min")
+        avg_pts = blended_avg("pts")
+        avg_reb = blended_avg("reb")
+        avg_ast = blended_avg("ast")
+        avg_tpm = blended_avg("tpm")
 
         if avg_min < 8.0 and avg_pts < 4.0:
             continue
@@ -454,7 +460,8 @@ def fetch_recent_player_profiles(games: list[dict], max_games: int = 110) -> tup
             "ptsStd": emp_std("pts", avg_pts),
             "rebStd": emp_std("reb", avg_reb),
             "astStd": emp_std("ast", avg_ast),
-            "gpRecent": gp,
+            "gpTotal": gp,
+            "gpRecent": gp_ir,
             "teamGpRecent": team_gp,
             "fullStats": True,
         }
@@ -509,10 +516,10 @@ def main() -> int:
     sos_off, sos_def, league_ppg = fit_sos_off_def_ridge(games, teams, ref_date)
     backtest = run_walk_forward_backtest(games, teams)
     team_map = build_team_summary(games, teams, sos_net, sos_off, sos_def, today_cst)
-    players, team_recent_gp = fetch_recent_player_profiles(games, max_games=110)
+    players, team_recent_gp = fetch_recent_player_profiles(games, max_games=260)
 
     payload = {
-        "version": "3.4.0",
+        "version": "3.5.0",
         "sport": "NBA",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

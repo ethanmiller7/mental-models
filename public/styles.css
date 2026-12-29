@@ -933,3 +933,16 @@ h1, h2, h3, h4, .brand-name {
 @media (max-width: 640px) {
   .nums-4 { grid-template-columns: repeat(2, 1fr); }
 }
+
+/* V3.5 Projected Score Badges */
+.card-proj-pill {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--text-2);
+  background: var(--surface-3);
+  border: 1px solid var(--border-hi);
+  padding: 2px 8px;
+  border-radius: 6px;
+  white-space: nowrap;
+}
