@@ -35,9 +35,21 @@ export const DEFAULT_MCBB_WEIGHTS = {
   sigma_total: 14.5
 };
 
+export const DEFAULT_NHL_WEIGHTS = {
+  w_net_rating: 0.92,
+  w_home_court: 0.22,
+  w_recent_form: 0.25,
+  w_rest_fatigue: 0.14,
+  w_injury_shock: 1.00,
+  w_total_pace: 1.00,
+  sigma_margin: 2.35,
+  sigma_total: 2.45
+};
+
 export function getDefaultWeights(sport = "NBA") {
   const sp = String(sport || "NBA").toUpperCase();
   if (sp === "MCBB") return { ...DEFAULT_MCBB_WEIGHTS };
+  if (sp === "NHL") return { ...DEFAULT_NHL_WEIGHTS };
   return { ...DEFAULT_NBA_WEIGHTS };
 }
 
@@ -103,7 +115,8 @@ export async function ensureSchema(db) {
   // Seed Gen 1 baselines for every active sport (NBA & MCBB) without touching existing records
   const activeSeeds = [
     ["NBA", DEFAULT_NBA_WEIGHTS, "NBA Gen 1 calibrated priors active. Full-slate Ridge retraining runs every 15 settled games."],
-    ["MCBB", DEFAULT_MCBB_WEIGHTS, "MCBB Gen 1 D1 SOS priors active. Full-slate Ridge retraining runs every 25 settled games."]
+    ["MCBB", DEFAULT_MCBB_WEIGHTS, "MCBB Gen 1 D1 SOS priors active. Full-slate Ridge retraining runs every 25 settled games."],
+    ["NHL", DEFAULT_NHL_WEIGHTS, "NHL Gen 1 Poisson SOS & Goalie priors active. Full-slate retraining runs every 15 settled games."]
   ];
   for (const [sp, wObj, msg] of activeSeeds) {
     const exists = await db.prepare("SELECT gen_num FROM model_generations WHERE sport = ? AND gen_num = 1").bind(sp).first();

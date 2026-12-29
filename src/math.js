@@ -244,6 +244,109 @@ export function negBinOverProb(line, mu, dispersionR = 8.0) {
   return clampP(1 - cdf);
 }
 
+
+/**
+ * Exact Bivariate Poisson Hockey Engine (NHL):
+ * Computes exact regulation + OT/SO Moneyline win%, exact Puck Line (-1.5/+1.5) cover%
+ * (accounting for the fact that OT/SO games ALWAYS finish with a 1-goal margin, NEVER covering -1.5!),
+ * and exact Final-Score Total Over/Under% (adding +1 goal on tied regulation scores for OT/SO!).
+ */
+export function poissonMatchProbs(lambdaHome, lambdaAway, otHomeEdge = 0.515) {
+  const lh = Math.max(0.5, Math.min(8.0, Number(lambdaHome) || 3.0));
+  const la = Math.max(0.5, Math.min(8.0, Number(lambdaAway) || 3.0));
+  const K = 12;
+  const pmf = (lam) => {
+    const arr = new Array(K + 1).fill(0);
+    let p = Math.exp(-lam);
+    arr[0] = p;
+    for (let k = 1; k <= K; k++) { p *= lam / k; arr[k] = p; }
+    return arr;
+  };
+  const ph = pmf(lh), pa = pmf(la);
+
+  let pHomeReg = 0, pAwayReg = 0, pTieReg = 0;
+  let pHomeBy2Plus = 0, pAwayBy2Plus = 0;
+  // Exact final-score total distribution (0..25 goals, including +1 OT/SO goal on ties)
+  const totDist = new Array(26).fill(0);
+
+  for (let h = 0; h <= K; h++) {
+    for (let a = 0; a <= K; a++) {
+      const pr = ph[h] * pa[a];
+      if (h > a) {
+        pHomeReg += pr;
+        if (h - a >= 2) pHomeBy2Plus += pr;
+        totDist[Math.min(25, h + a)] += pr;
+      } else if (a > h) {
+        pAwayReg += pr;
+        if (a - h >= 2) pAwayBy2Plus += pr;
+        totDist[Math.min(25, h + a)] += pr;
+      } else {
+        pTieReg += pr;
+        // Tied after 60 mins -> OT or SO ALWAYS adds exactly 1 deciding goal to final score!
+        totDist[Math.min(25, h + a + 1)] += pr;
+      }
+    }
+  }
+
+  const pHomeWin = clampP(pHomeReg + (pTieReg * otHomeEdge), 0.04, 0.96);
+
+  // Exact spread cover probability for any hockey spread (including -1.5 / +1.5 / -2.5 / +2.5)
+  const probHomeSpread = (homeLine) => {
+    const ln = Number(homeLine);
+    if (!isFinite(ln)) return pHomeWin;
+    if (Math.abs(ln + 1.5) < 0.05) return clampP(pHomeBy2Plus, 0.03, 0.97);
+    if (Math.abs(ln - 1.5) < 0.05) return clampP(1 - pAwayBy2Plus, 0.03, 0.97);
+    // General integer/half-goal line
+    let winP = 0, pushP = 0;
+    for (let h = 0; h <= K; h++) {
+      for (let a = 0; a <= K; a++) {
+        const pr = ph[h] * pa[a];
+        if (h === a) {
+          // OT/SO resolves as +1 (otHomeEdge) or -1 (1 - otHomeEdge)
+          const mH = 1 + ln, mA = -1 + ln;
+          if (Math.abs(mH) < 0.001) pushP += pr * otHomeEdge;
+          else if (mH > 0) winP += pr * otHomeEdge;
+          if (Math.abs(mA) < 0.001) pushP += pr * (1 - otHomeEdge);
+          else if (mA > 0) winP += pr * (1 - otHomeEdge);
+        } else {
+          const m = (h - a) + ln;
+          if (Math.abs(m) < 0.001) pushP += pr;
+          else if (m > 0) winP += pr;
+        }
+      }
+    }
+    const denom = Math.max(0.05, 1 - pushP);
+    return clampP(winP / denom, 0.03, 0.97);
+  };
+
+  // Exact Over probability on final-score total (excluding pushes cleanly on integer totals like 6.0)
+  const probTotalOver = (totalLine) => {
+    const ln = Number(totalLine);
+    if (!isFinite(ln)) return 0.5;
+    let overP = 0, pushP = 0;
+    for (let t = 0; t < totDist.length; t++) {
+      if (Math.abs(t - ln) < 0.001) pushP += totDist[t];
+      else if (t > ln) overP += totDist[t];
+    }
+    const denom = Math.max(0.05, 1 - pushP);
+    return clampP(overP / denom, 0.03, 0.97);
+  };
+
+  // Expected final total including OT/SO +1 goal on regulation ties
+  const expFinalTotal = r2(lh + la + pTieReg);
+
+  return {
+    pHomeWin: r4(pHomeWin),
+    pAwayWin: r4(1 - pHomeWin),
+    pTieReg: r4(pTieReg),
+    pHomeBy2Plus: r4(pHomeBy2Plus),
+    pAwayBy2Plus: r4(pAwayBy2Plus),
+    expFinalTotal,
+    probHomeSpread,
+    probTotalOver
+  };
+}
+
 /* ==================== UNIVERSAL 6-SPORT PROJECTED FINAL SCORE ==================== */
 
 /**
@@ -296,12 +399,12 @@ export function buildProjectedScore(sport, {
 
   if (sp === "NHL") {
     const tot = isFinite(Number(projTotal)) && Number(projTotal) > 2 ? Number(projTotal) : 6.0;
-    let hGoals = r1(Math.max(1.0, (tot + calMargin) / 2));
-    let aGoals = r1(Math.max(1.0, (tot - calMargin) / 2));
-    if (Math.abs(hGoals - aGoals) < 0.05) {
-      if (pHome >= 0.5) hGoals = r1(hGoals + 0.1);
-      else aGoals = r1(aGoals + 0.1);
-    }
+    // Calibrated NHL goal margin (~2.35 goal std dev for Poisson difference -> synced strictly with calHomeWinProb!)
+    const nhlCalMargin = invNormCdf(pHome) * 2.35;
+    let hGoals = r1(Math.max(1.1, (tot + nhlCalMargin) / 2));
+    let aGoals = r1(Math.max(1.1, (tot - nhlCalMargin) / 2));
+    if (pHome >= 0.5 && hGoals <= aGoals) hGoals = r1(aGoals + 0.1);
+    if (pHome < 0.5 && aGoals <= hGoals) aGoals = r1(hGoals + 0.1);
     return {
       sport: sp,
       away: aGoals,

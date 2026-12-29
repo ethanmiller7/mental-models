@@ -42,17 +42,29 @@ function extractEventsList(json) {
 
 function isPeriodOrSubGameMarket(m) {
   const sl = String(m.slug || "").toLowerCase();
-  if (/-(1h|2h|1q|2q|3q|4q)-/.test(sl)) return true;
+  if (/-(1h|2h|1q|2q|3q|4q|1p|2p|3p|reg|3way)-/.test(sl)) return true;
   const smt = String(m.sportsMarketTypeV2 || m.sportsMarketType || "").toLowerCase();
-  if (smt.includes("first_half") || smt.includes("second_half") || smt.includes("quarter") || smt.includes("team_total") || smt.includes("race")) {
+  if (smt.includes("first_half") || smt.includes("second_half") || smt.includes("quarter") || smt.includes("period")
+      || smt.includes("team_total") || smt.includes("race") || smt.includes("three_way") || smt.includes("3_way")
+      || smt.includes("first_goal") || smt.includes("both_teams")) {
     return true;
   }
   const q = `${m.question || ""} ${m.title || ""} ${m.groupItemTitle || ""}`.toLowerCase();
-  return /\b(1st half|2nd half|first half|second half|1h|2h|1st quarter|2nd quarter|3rd quarter|4th quarter|1q|2q|3q|4q|first quarter|race to|odd\/even|team total)\b/.test(q);
+  return /\b(1st half|2nd half|first half|second half|1h|2h|1st quarter|2nd quarter|3rd quarter|4th quarter|1q|2q|3q|4q|first quarter|1st period|2nd period|3rd period|first period|second period|third period|1p|2p|3p|regulation time|60 min|3-way|three-way|first goal|first to score|last goal|both teams to score|race to|odd\/even|team total)\b/.test(q);
 }
 
-function detectStatType(text) {
+function detectStatType(text, sport = "NBA") {
   const s = String(text || "").toLowerCase();
+  const sp = String(sport || "NBA").toUpperCase();
+  if (sp === "NHL") {
+    // IMPORTANT: check "shots on goal" BEFORE "goal" so SOG never misclassifies as Goals!
+    if (/\b(shots?\s+on\s+goal|sog|shots?)\b/.test(s)) return "SOG";
+    if (/\b(saves?|goalie\s+saves?)\b/.test(s)) return "Saves";
+    if (/\b(anytime\s+goal|score\s+a\s+goal|goals?)\b/.test(s)) return "Goals";
+    if (/\b(assists?|asts?)\b/.test(s)) return "Assists";
+    if (/\b(points?|pts)\b/.test(s)) return "Points";
+    return "";
+  }
   if (/\b(points?\s*\+\s*rebounds?\s*\+\s*assists?|pts\s*\+\s*reb\s*\+\s*ast|pra)\b/.test(s)) return "PRA";
   if (/\b(double[- ]?double)\b/.test(s)) return "DD";
   if (/\b(triple[- ]?double)\b/.test(s)) return "TD";
@@ -63,9 +75,9 @@ function detectStatType(text) {
   return "";
 }
 
-function parsePlayerProp(m, evTitle) {
+function parsePlayerProp(m, evTitle, sport = "NBA") {
   const q = String(m.question || m.title || m.groupItemTitle || "").trim();
-  const stat = detectStatType(`${q} ${m.slug || ""}`);
+  const stat = detectStatType(`${q} ${m.slug || ""}`, sport);
   if (!stat) return null;
 
   let player = "";
@@ -74,8 +86,7 @@ function parsePlayerProp(m, evTitle) {
 
   if (m.playerName) player = String(m.playerName).trim();
   if (!player) {
-    // Handles 2-3 word names (including "Jr.", "III", apostrophes, hyphens) before ":", "-", "Over", "Under", "to", or a number
-    const p1 = q.match(/^([A-Z][a-zA-Z.'-]+(?:\s+[A-Za-z][a-zA-Z.'-]+){1,2}?)\s*(?::|-|\s+(?:over|under|to\s+record|to\s+score|to\s+have|to\s+make)\b|\s+\d)/i);
+    const p1 = q.match(/^([A-Z][a-zA-Z.'-]+(?:\s+[A-Za-z][a-zA-Z.'-]+){1,2}?)\s*(?::|-|\s+(?:over|under|to\s+record|to\s+score|to\s+have|to\s+make|anytime)\b|\s+\d)/i);
     if (p1) player = p1[1].trim();
   }
   if (!player) {
@@ -84,14 +95,21 @@ function parsePlayerProp(m, evTitle) {
   }
 
   if (!isFinite(line)) {
-    const lm = q.match(/(\d+(?:\.\d+)?)\+?\s*(?:points?\s*\+\s*rebounds?\s*\+\s*assists?|points?|pts|rebounds?|rebs?|assists?|asts?|threes?|3pm|three|pra)/i)
+    const lm = q.match(/(\d+(?:\.\d+)?)\+?\s*(?:points?\s*\+\s*rebounds?\s*\+\s*assists?|shots?\s+on\s+goal|sog|shots?|saves?|goals?|points?|pts|rebounds?|rebs?|assists?|asts?|threes?|3pm|three|pra)/i)
       || q.match(/(?:over|under|o\/u|at least)\s+(\d+(?:\.\d+)?)/i);
     if (lm) line = Number(lm[1]);
   }
 
-  // On Polymarket US, EVERY integer NBA player prop (e.g., 2 3PM, 10 PTS, 20 PRA) is a
-  // discrete "N+" milestone contract (Over/Yes hits on >= N, Under/No hits on <= N-1).
-  // Normalizing N -> N - 0.5 ensures Poisson/NegBin compute exact P(X >= N) with zero off-by-1 bias!
+  // Anytime Goal Scorer / 1+ Goal without an explicit number -> line = 0.5 (wholeTarget = 1)
+  if (!isFinite(line) && sport === "NHL" && (stat === "Goals" || stat === "Assists" || stat === "Points")) {
+    if (/\b(anytime|score a goal|record a point|record an assist)\b/i.test(q)) {
+      line = 0.5;
+      isMilestone = true;
+    }
+  }
+
+  // On Polymarket US, EVERY integer discrete count prop (2 3PM, 10 PTS, 3 SOG, 25 Saves, 1 Goal)
+  // is an "N+" contract (Over/Yes hits on >= N, Under/No hits on <= N-1). Normalize N -> N - 0.5!
   let wholeTarget = null;
   if (isFinite(line) && Number.isInteger(line) && line >= 1 && stat !== "DD" && stat !== "TD") {
     wholeTarget = line;
@@ -173,24 +191,40 @@ function parseSpreadFromMarket(m, sInfo) {
     : { team0: t0, line0: -mag, team1: t1, line1: mag };
 }
 
-function parseTotalFromMarket(m, sInfo) {
-  if (m.line != null && m.line !== "" && isFinite(Number(m.line)) && Number(m.line) > 80) return Number(m.line);
+function parseTotalFromMarket(m, sInfo, sport = "NBA") {
+  const sp = String(sport || "NBA").toUpperCase();
+  const minTot = sp === "NHL" ? 3.5 : ((sp === "NFL" || sp === "CFB") ? 24 : 80);
+  const maxTot = sp === "NHL" ? 12.5 : ((sp === "NFL" || sp === "CFB") ? 95 : 290);
+
+  if (m.line != null && m.line !== "" && isFinite(Number(m.line))) {
+    const v = Number(m.line);
+    if (v >= minTot && v <= maxTot) return v;
+  }
   const blob = `${m.question || ""} ${m.title || ""} ${m.groupItemTitle || ""} ${sInfo.o0} ${sInfo.o1}`;
-  const tm = blob.match(/(?:o\/u|over\/under|total|over|under)\s*:?\s*(\d{2,3}(?:\.\d+)?)/i);
-  if (tm && Number(tm[1]) > 80) return Number(tm[1]);
+  const tm = blob.match(/(?:o\/u|over\/under|total|over|under)\s*:?\s*(\d{1,3}(?:\.\d+)?)/i);
+  if (tm) {
+    const v = Number(tm[1]);
+    if (v >= minTot && v <= maxTot) return v;
+  }
   const sl = String(m.slug || "");
-  const m2 = sl.match(/-(\d{2,3})pt(\d+)$/i);
-  if (m2 && Number(m2[1]) > 80) return Number(`${m2[1]}.${m2[2]}`);
+  const m2 = sl.match(/-(\d{1,3})pt(\d+)$/i);
+  if (m2) {
+    const v = Number(`${m2[1]}.${m2[2]}`);
+    if (v >= minTot && v <= maxTot) return v;
+  }
   return null;
 }
 
-function classifyMarketKind(m, sInfo) {
+function classifyMarketKind(m, sInfo, sport = "NBA") {
   const smt = String(m.sportsMarketTypeV2 || m.sportsMarketType || m.marketType || "").toLowerCase();
   const sl = String(m.slug || "").toLowerCase();
   const q = String(m.question || m.title || m.groupItemTitle || "").toLowerCase();
-  if (smt.includes("prop") || smt.includes("stat") || sl.includes("astatc") || detectStatType(q)) return "prop";
-  if (smt.includes("spread") || sl.includes("-pos-") || sl.includes("-neg-") || /\bspread\b/.test(q)) return "spread";
-  if (smt.includes("total") || /\b(over\/under|o\/u|total points)\b/.test(q) || (/^over\b/i.test(sInfo.o0) && /^under\b/i.test(sInfo.o1))) return "total";
+  // Check totals/spreads BEFORE NHL "goals" prop keyword so "Total Goals O/U 6.5" isn't confused with a player prop!
+  if (smt.includes("total") || /\b(over\/under|o\/u|total points|total goals)\b/.test(q) || (/^over\b/i.test(sInfo.o0) && /^under\b/i.test(sInfo.o1) && !smt.includes("prop") && !smt.includes("stat") && !sl.includes("astatc"))) {
+    if (!smt.includes("prop") && !smt.includes("stat") && !sl.includes("astatc") && !m.playerName) return "total";
+  }
+  if (smt.includes("spread") || smt.includes("puck") || sl.includes("-pos-") || sl.includes("-neg-") || /\b(spread|puck line)\b/.test(q)) return "spread";
+  if (smt.includes("prop") || smt.includes("stat") || sl.includes("astatc") || m.playerName || detectStatType(q, sport)) return "prop";
   return "ml";
 }
 
@@ -201,7 +235,7 @@ function buildParsedRecord(m, ev, sport, mainLines = null) {
   if (!slug) return null;
 
   const sInfo = extractMarketSides(m);
-  const kind = classifyMarketKind(m, sInfo);
+  const kind = classifyMarketKind(m, sInfo, sport);
 
   // Extract inline BBO / two-sided quotes FIRST so we can early-drop extreme alt rungs before regex work (CPU saver!)
   const bAsk = parseUsPx(m.bestAskQuote ?? m.bestAsk ?? m.bestOffer);
@@ -261,13 +295,13 @@ function buildParsedRecord(m, ev, sport, mainLines = null) {
     return { ...base, ...sp };
   }
   if (kind === "total") {
-    const tot = parseTotalFromMarket(m, sInfo);
+    const tot = parseTotalFromMarket(m, sInfo, sport);
     if (!tot) return null;
     const is0Over = /^over\b/i.test(sInfo.o0) || !/^under\b/i.test(sInfo.o0);
     return { ...base, totalLine: tot, is0Over };
   }
   if (kind === "prop") {
-    const pr = parsePlayerProp(m, evTitle);
+    const pr = parsePlayerProp(m, evTitle, sport);
     if (!pr) return null;
     const is0Over = /^(over|yes)\b/i.test(sInfo.o0) || !/^(under|no)\b/i.test(sInfo.o0);
     return { ...base, ...pr, is0Over };
@@ -299,7 +333,8 @@ const COLLEGE_SYNONYMS = {
   "st marys": ["saint marys"], "saint marys": ["st marys"],
   "st bonaventure": ["saint bonaventure"], "saint bonaventure": ["st bonaventure"],
   "st josephs": ["saint josephs"], "saint josephs": ["st josephs"],
-  "st louis": ["saint louis"], "saint louis": ["st louis"]
+  "st louis": ["saint louis"], "saint louis": ["st louis"],
+  "utah mammoth": ["utah hockey club", "utah"], "utah hockey club": ["utah mammoth", "utah"]
 };
 
 const QUALIFIER_TOKENS = new Set(["state", "tech", "christian", "central", "northern", "southern", "eastern", "western", "international", "atlantic", "pacific", "am", "ohio", "fl", "oh", "mount", "st", "saint"]);
@@ -334,7 +369,10 @@ function expandSchoolAliases(teamName, teamLoc = "", teamAbbr = "") {
 const PRO_ABBR_NORM = {
   no: "nop", nop: "nop", gs: "gsw", gsw: "gsw", ny: "nyk", nyk: "nyk",
   sa: "sas", sas: "sas", utah: "uta", uta: "uta", wsh: "was", was: "was",
-  pho: "phx", phx: "phx", brk: "bkn", bkn: "bkn", la: "la"
+  pho: "phx", phx: "phx", brk: "bkn", bkn: "bkn",
+  la: "lak", lak: "lak", nj: "njd", njd: "njd", sj: "sjs", sjs: "sjs",
+  tb: "tbl", tbl: "tbl", mon: "mtl", mtl: "mtl", clb: "cbj", cbj: "cbj",
+  veg: "vgk", vgk: "vgk", cal: "cgy", cgy: "cgy", nas: "nsh", nsh: "nsh", win: "wpg", wpg: "wpg"
 };
 function canonProAb(a) {
   const s = norm(a);
@@ -480,7 +518,7 @@ function extractMainLinesFromEvent(ev) {
   const tot = Number(es.mainTotalLine);
   return {
     mainSpread: isFinite(sp) && sp > 0 ? sp : null,
-    mainTotal: isFinite(tot) && tot > 80 ? tot : null
+    mainTotal: isFinite(tot) && tot > 3.0 ? tot : null
   };
 }
 
@@ -652,4 +690,8 @@ export async function fetchPolymarketNba(budget, todayGames = []) {
 
 export async function fetchPolymarketMcbb(budget, todayGames = []) {
   return fetchPolymarketLeague("cbb", "MCBB", budget, todayGames, { maxHydrate: 22, includeProps: false });
+}
+
+export async function fetchPolymarketNhl(budget, todayGames = []) {
+  return fetchPolymarketLeague("nhl", "NHL", budget, todayGames, { maxHydrate: 16, includeProps: true });
 }

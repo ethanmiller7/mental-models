@@ -297,12 +297,13 @@ async function loadAllData() {
     if (bResp.ok) state.board = await bResp.json();
     if (rResp.ok) state.record = await rResp.json();
     renderAll();
-    if (state.board?.missingSports && state.board.missingSports.length > 0) {
-      const b2 = await fetch("/api/board");
-      if (b2.ok) {
-        state.board = await b2.json();
-        renderAll();
-      }
+    let tries = 0;
+    while (state.board?.missingSports && state.board.missingSports.length > 0 && tries < 3) {
+      tries++;
+      const bNext = await fetch("/api/board");
+      if (!bNext.ok) break;
+      state.board = await bNext.json();
+      renderAll();
     }
   } catch (err) {
     toast("Failed to reach Worker API", "err");
@@ -1069,11 +1070,12 @@ function renderLab() {
     </div>
     ${fmtBrainRow("NBA", qbs.NBA || r.quantBrain)}
     ${fmtBrainRow("MCBB", qbs.MCBB)}
+    ${fmtBrainRow("NHL", qbs.NHL)}
   `;
 
   // 3) Model Generations (Per-Sport Switcher: NBA / MCBB)
   const activeSportIds = reg.filter((x) => x.active).map((x) => x.id);
-  const genSports = activeSportIds.length ? activeSportIds : ["NBA", "MCBB"];
+  const genSports = activeSportIds.length ? activeSportIds : ["NBA", "MCBB", "NHL"];
   if (!genSports.includes(state.labGenSport)) state.labGenSport = genSports[0];
 
   $("#labGenSportCtrl").innerHTML = genSports.map((sp) =>
@@ -1215,7 +1217,7 @@ function bindEvents() {
     if (b2) { b2.disabled = true; b2.textContent = "..."; }
     try {
       const activeIds = (state.board?.sports || []).filter((x) => x.active).map((x) => x.id);
-      const targets = activeIds.length ? activeIds : ["NBA", "MCBB"];
+      const targets = activeIds.length ? activeIds : ["NBA", "MCBB", "NHL"];
       let okAll = true;
       for (const sp of targets) {
         const resp = await fetch(`/api/refresh?sport=${encodeURIComponent(sp)}&grade=0`, { method: "POST" });

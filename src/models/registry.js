@@ -31,13 +31,13 @@ export const SPORT_REGISTRY = [
   {
     id: "NHL",
     name: "NHL",
-    active: false,
+    active: true,
     markets: ["ML", "Spread", "Total", "Player Props"],
     subcats: {
       lines: ["ML", "Spread", "Total"],
       props: ["SOG", "Goals", "Assists", "Points", "Saves"]
     },
-    modelDesc: "Plug-in Ready · Poisson Goals + Goalie GSAx + SOG Props",
+    modelDesc: "Bivariate Poisson Goals + SOS Ratings + Goalie GSAA + Skater/Goalie Props",
     color: "#38BDF8"
   },
   {

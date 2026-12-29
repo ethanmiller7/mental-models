@@ -13,9 +13,11 @@ import { norm, playerMatch, prevYmd, r3, r4, tokMatch } from "./math.js";
 
 const ESPN_ENDPOINTS = {
   NBA:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${ymd}`,
-  MCBB: (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates=${ymd}&groups=50&limit=350`
+  MCBB: (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates=${ymd}&groups=50&limit=350`,
+  NHL:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/hockey/nhl/scoreboard?dates=${ymd}`
 };
 const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
+const ESPN_NHL = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl";
 
 function gradeGameLine(p, fg) {
   const s = String(p.pick_label || "").trim();
@@ -124,6 +126,93 @@ function gradePlayerProp(p, boxMap) {
   return { result: win ? "Win" : "Loss", score: `${actual} ${stat}` };
 }
 
+
+async function fetchNhlBoxscorePlayers(espnId) {
+  if (!espnId) return null;
+  try {
+    const r = await fetch(`${ESPN_NHL}/summary?event=${encodeURIComponent(espnId)}`, {
+      headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.7" }
+    });
+    if (!r.ok) return null;
+    const j = await r.json();
+    const state = String(j.header?.competitions?.[0]?.status?.type?.state || "").toLowerCase();
+    if (state !== "post") return null;
+
+    const map = {};
+    for (const tm of (j.boxscore?.players || [])) {
+      for (const grp of (tm.statistics || [])) {
+        const gname = String(grp.name || grp.type || "").toLowerCase();
+        const labels = (grp.labels || grp.names || []).map((x) => String(x).toUpperCase());
+        const isGoalieGrp = gname.includes("goalie") || (labels.includes("SA") && labels.includes("SV"));
+
+        if (isGoalieGrp) {
+          const iSa = labels.indexOf("SA"), iGa = labels.indexOf("GA"), iSv = labels.indexOf("SV"), iToi = labels.indexOf("TOI");
+          for (const row of (grp.athletes || [])) {
+            const nm = row.athlete?.displayName || row.athlete?.shortName || "";
+            if (!nm) continue;
+            const st = row.stats || [];
+            const toiStr = iToi >= 0 ? String(st[iToi] || "") : "";
+            const dnp = row.didNotPlay === true || !st.length || !toiStr || toiStr === "0:00" || toiStr === "0" || toiStr === "--";
+            const sa = iSa >= 0 ? Number(st[iSa]) : NaN;
+            const ga = iGa >= 0 ? Number(st[iGa]) : NaN;
+            const sv = iSv >= 0 ? Number(st[iSv]) : (isFinite(sa) && isFinite(ga) ? sa - ga : NaN);
+            map[norm(nm)] = { name: nm, dnp, isGoalie: true, saves: sv };
+          }
+        } else {
+          const iG = labels.indexOf("G"), iA = labels.indexOf("A"), iToi = labels.indexOf("TOI");
+          const iSog = labels.findIndex((l) => l === "SOG" || l === "S" || l === "SHOTS");
+          for (const row of (grp.athletes || [])) {
+            const nm = row.athlete?.displayName || row.athlete?.shortName || "";
+            if (!nm) continue;
+            const st = row.stats || [];
+            const toiStr = iToi >= 0 ? String(st[iToi] || "") : "";
+            const dnp = row.didNotPlay === true || !st.length || (iToi >= 0 && (!toiStr || toiStr === "0:00" || toiStr === "0" || toiStr === "--"));
+            const goals = iG >= 0 ? Number(st[iG]) : NaN;
+            const assists = iA >= 0 ? Number(st[iA]) : NaN;
+            const sog = iSog >= 0 ? Number(st[iSog]) : NaN;
+            map[norm(nm)] = {
+              name: nm, dnp, isGoalie: false,
+              goals, assists, points: (isFinite(goals) && isFinite(assists)) ? (goals + assists) : NaN, sog
+            };
+          }
+        }
+      }
+    }
+    return map;
+  } catch {
+    return null;
+  }
+}
+
+function gradeNhlPlayerProp(p, boxMap) {
+  const plKey = norm(p.player_name || "");
+  if (!plKey || !boxMap) return null;
+  let row = boxMap[plKey];
+  if (!row) {
+    for (const [k, v] of Object.entries(boxMap)) {
+      if (playerMatch(k, plKey)) { row = v; break; }
+    }
+  }
+  if (!row || row.dnp) return { result: "Void", score: "DNP (Void)" };
+
+  const stat = String(p.stat_type || p.market_type || "");
+  const stLow = stat.toLowerCase();
+  const side = String(p.side || "over").toLowerCase();
+  const line = Number(p.line_val);
+
+  let actual = NaN;
+  if (stLow === "sog") actual = row.sog;
+  else if (stLow === "goals") actual = row.goals;
+  else if (stLow === "assists") actual = row.assists;
+  else if (stLow === "points") actual = row.points;
+  else if (stLow === "saves") actual = row.saves;
+
+  if (!isFinite(actual)) return null;
+  if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)` };
+  const win = side === "under" ? (actual < line) : (actual > line);
+  return { result: win ? "Win" : "Loss", score: `${actual} ${stat}` };
+}
+
 async function fetchFinishedGamesForSport(sport, ymds) {
   const urlFn = ESPN_ENDPOINTS[sport];
   if (!urlFn) return {};
@@ -196,11 +285,15 @@ async function maybeAdvanceGenerationForSport(db, sport) {
   }
 
   const defaults = getDefaultWeights(sp);
-  const lrs = { w_net_rating: 0.045, w_home_court: 0.120, w_recent_form: 0.030, w_rest_fatigue: 0.080, w_injury_shock: 0.055 };
+  const lrs = sp === "NHL"
+    ? { w_net_rating: 0.040, w_home_court: 0.020, w_recent_form: 0.025, w_rest_fatigue: 0.020, w_injury_shock: 0.040 }
+    : { w_net_rating: 0.045, w_home_court: 0.120, w_recent_form: 0.030, w_rest_fatigue: 0.080, w_injury_shock: 0.055 };
   const l2 = 0.08;
   const bounds = sp === "MCBB"
     ? { w_net_rating: [0.65, 1.15], w_home_court: [2.00, 4.80], w_recent_form: [0.05, 0.55], w_rest_fatigue: [0.50, 2.20] }
-    : { w_net_rating: [0.50, 1.00], w_home_court: [1.20, 3.20], w_recent_form: [0.10, 0.65], w_rest_fatigue: [0.80, 2.40], w_injury_shock: [0.65, 1.40] };
+    : (sp === "NHL"
+      ? { w_net_rating: [0.65, 1.15], w_home_court: [0.08, 0.42], w_recent_form: [0.05, 0.55], w_rest_fatigue: [0.04, 0.30], w_injury_shock: [0.65, 1.40] }
+      : { w_net_rating: [0.50, 1.00], w_home_court: [1.20, 3.20], w_recent_form: [0.10, 0.65], w_rest_fatigue: [0.80, 2.40], w_injury_shock: [0.65, 1.40] });
   const labels = {
     w_net_rating: "SOS Net Rating", w_home_court: "Home Court Advantage",
     w_recent_form: "Recent 10-Game Form", w_rest_fatigue: "Rest / Fatigue Edge", w_injury_shock: "Injury Shock Weight"
@@ -351,10 +444,15 @@ async function gradeSport(db, sport, todayYmd) {
       if (p.market_cat === "GAME_LINE") {
         g = gradeGameLine(p, fg);
       } else if (p.market_cat === "PROP" && sport === "NBA" && fg.espnId) {
-        if (!boxCache.has(fg.espnId) && boxCache.size < 10) {
+        if (!boxCache.has(fg.espnId) && boxCache.size < 6) {
           boxCache.set(fg.espnId, await fetchEventBoxscorePlayers(fg.espnId));
         }
         g = gradePlayerProp(p, boxCache.get(fg.espnId));
+      } else if (p.market_cat === "PROP" && sport === "NHL" && fg.espnId) {
+        if (!boxCache.has(fg.espnId) && boxCache.size < 6) {
+          boxCache.set(fg.espnId, await fetchNhlBoxscorePlayers(fg.espnId));
+        }
+        g = gradeNhlPlayerProp(p, boxCache.get(fg.espnId));
       }
       if (!g) continue;
       stmts.push(db.prepare(
@@ -386,6 +484,7 @@ async function gradeSport(db, sport, todayYmd) {
 export async function runGradingAndLearning(db, todayYmd) {
   const nba = await gradeSport(db, "NBA", todayYmd);
   const mcbb = await gradeSport(db, "MCBB", todayYmd);
+  const nhl = await gradeSport(db, "NHL", todayYmd);
   const catCal = await updateCategoryCalibrations(db);
-  return { nba, mcbb, catCal };
+  return { nba, mcbb, nhl, catCal };
 }
