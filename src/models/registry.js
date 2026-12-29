@@ -1,5 +1,6 @@
 /**
- * src/models/registry.js - Modular 6-Sport Engine Registry (V3.3)
+ * src/models/registry.js - Modular 6-Sport Engine Registry (V3.6)
+ * Defines active status, markets, and exact Game-Line & Player-Prop subcategories for every sport.
  */
 
 export const SPORT_REGISTRY = [
@@ -8,15 +9,23 @@ export const SPORT_REGISTRY = [
     name: "NBA",
     active: true,
     markets: ["ML", "Spread", "Total", "Player Props"],
-    modelDesc: "Calibrated Bottom-Up Ratings + Bayesian Market Shrinkage + Full-Roster Props + Injury Shocks",
+    subcats: {
+      lines: ["ML", "Spread", "Total"],
+      props: ["PTS", "REB", "AST", "3PM", "PRA", "DD", "TD"]
+    },
+    modelDesc: "SOS Ridge Ratings + 260-Game Rolling Props + Injury Shocks + Category Self-Learning",
     color: "#F97316"
   },
   {
     id: "MCBB",
     name: "MCBB",
-    active: false,
+    active: true,
     markets: ["ML", "Spread", "Total"],
-    modelDesc: "Plug-in Ready · College Game Lines Only (SOS Efficiency & Tempo)",
+    subcats: {
+      lines: ["ML", "Spread", "Total"],
+      props: []
+    },
+    modelDesc: "D1 Sparse Ridge SOS Efficiency + Neutral-Site Aware + Game Lines Only",
     color: "#3B82F6"
   },
   {
@@ -24,6 +33,10 @@ export const SPORT_REGISTRY = [
     name: "NHL",
     active: false,
     markets: ["ML", "Spread", "Total", "Player Props"],
+    subcats: {
+      lines: ["ML", "Spread", "Total"],
+      props: ["SOG", "Goals", "Assists", "Points", "Saves"]
+    },
     modelDesc: "Plug-in Ready · Poisson Goals + Goalie GSAx + SOG Props",
     color: "#38BDF8"
   },
@@ -32,6 +45,10 @@ export const SPORT_REGISTRY = [
     name: "NFL",
     active: false,
     markets: ["ML", "Spread", "Total", "Player Props"],
+    subcats: {
+      lines: ["ML", "Spread", "Total"],
+      props: ["Pass Yds", "Rush Yds", "Rec Yds", "Receptions", "Anytime TD"]
+    },
     modelDesc: "Plug-in Ready · Key-Number Spreads + Gamma Yards / Poisson TD Props",
     color: "#22C55E"
   },
@@ -40,6 +57,10 @@ export const SPORT_REGISTRY = [
     name: "CFB",
     active: false,
     markets: ["ML", "Spread", "Total"],
+    subcats: {
+      lines: ["ML", "Spread", "Total"],
+      props: []
+    },
     modelDesc: "Plug-in Ready · College Game Lines Only (EPA & Key Numbers)",
     color: "#F43F5E"
   },
@@ -48,6 +69,10 @@ export const SPORT_REGISTRY = [
     name: "Tennis",
     active: false,
     markets: ["ML"],
+    subcats: {
+      lines: ["ML"],
+      props: []
+    },
     modelDesc: "Plug-in Ready · Surface Elo + Hold/Break Markov (ML Only)",
     color: "#A3E635"
   }

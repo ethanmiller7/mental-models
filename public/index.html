@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.5.0" />
+  <link rel="stylesheet" href="/styles.css?v=3.6.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -315,7 +315,7 @@
                 <div class="mini-lbl">SELF-LEARNING ENGINE</div>
                 <h3>How Mental Models Improves Automatically</h3>
               </div>
-              <span class="tag-mint mono" id="labActiveGenTag">GEN 1 ACTIVE</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><div class="seg-ctrl" id="labGenSportCtrl"></div><span class="tag-mint mono" id="labActiveGenTag">GEN 1 ACTIVE</span></div>
             </div>
             <div class="steps-3">
               <div class="step-box">
@@ -339,28 +339,35 @@
             <div class="gen-detail" id="labGenDetail"></div>
           </div>
 
-          <!-- FAVORITES VS UNDERDOGS SPLITS + $0 QUOTA & FULL-SLATE TRAINING -->
-          <div class="split-2">
-            <div class="vis-card">
-              <div class="vis-card-head">
-                <div>
-                  <div class="mini-lbl">PERFORMANCE BREAKDOWN</div>
-                  <h3>Favorites vs. Underdogs &amp; Markets</h3>
-                </div>
+          <!-- GRANULAR PER-SPORT CATEGORY & SUBCATEGORY RESULTS + SELF-LEARNING STATUS -->
+          <div class="vis-card">
+            <div class="vis-card-head">
+              <div>
+                <div class="mini-lbl">PER-SPORT RESULTS &amp; CATEGORY SELF-LEARNING</div>
+                <h3>Game Lines &amp; Player Props Subcategory Breakdown</h3>
               </div>
-              <div class="tier-stats" id="labSplitStats"></div>
+              <div class="sport-pills" id="labBreakdownSports"></div>
             </div>
+            <p class="plain-note" style="margin-bottom:4px;">
+              Every sport is tracked separately across its exact Game Line and Player Prop subcategories. Once a subcategory reaches <strong>15+ settled picks</strong>, Empirical Bayes self-learning automatically tunes its market anchor and calibration bias.
+            </p>
+            <div class="subcat-fav-strip" id="labFavDogStrip"></div>
+            <div class="split-2" id="labSubcatColumns">
+              <div class="subcat-box" id="labLinesSubBox"></div>
+              <div class="subcat-box" id="labPropsSubBox"></div>
+            </div>
+          </div>
 
-            <div class="vis-card">
-              <div class="vis-card-head">
-                <div>
-                  <div class="mini-lbl">$0 SUSTAINABILITY &amp; FULL-SLATE TRAINING</div>
-                  <h3>Quota Health &amp; Unbiased Learning</h3>
-                </div>
-                <span class="tag-mint mono" id="labQuotaBadge">$0 SAFE</span>
+          <!-- $0 QUOTA HEALTH + QUANT BRAINS STATUS -->
+          <div class="vis-card">
+            <div class="vis-card-head">
+              <div>
+                <div class="mini-lbl">$0 SUSTAINABILITY · FULL-SLATE TRAINING · QUANT BRAINS</div>
+                <h3>Quota Health &amp; Automated Learning Engines</h3>
               </div>
-              <div class="tier-stats" id="labQuotaStats"></div>
+              <span class="tag-mint mono" id="labQuotaBadge">$0 SAFE</span>
             </div>
+            <div class="tier-stats" id="labQuotaStats"></div>
           </div>
 
           <!-- 6-SPORT MODULAR STATUS + TIER ACCURACY -->
@@ -393,7 +400,7 @@
                 <div class="mini-lbl">PUBLIC VALIDATION LEDGER</div>
                 <h3>Locked Picks History (Stake-Free)</h3>
               </div>
-              <span class="mono muted" id="labLedgerCount">0 picks</span>
+              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;"><select id="labLedgerSportFilter" class="sort-select mono" aria-label="Filter Ledger Sport"><option value="ALL" selected>All Sports</option><option value="NBA">NBA</option><option value="MCBB">MCBB</option></select><span class="mono muted" id="labLedgerCount">0 picks</span></div>
             </div>
             <div class="table-wrap">
               <table class="data-table">
@@ -431,6 +438,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=3.5.0"></script>
+  <script type="module" src="/app.js?v=3.6.0"></script>
 </body>
 </html>

@@ -1,14 +1,20 @@
 /**
- * src/grading.js - Audited ESPN Grading & Unbiased Full-Slate Self-Learning Engine (V3.3)
- * - Grades all pending locked picks in `public_record` (Game Lines + Player Props boxscores).
- * - Grades all finished games in `training_games` (100% of NBA slate, including PASS games).
- * - Runs Ridge-regularized gradient updates on `training_games` every 15 newly settled games
- *   so self-learning has ZERO selection bias and directly benchmarks Model Brier vs Polymarket Close.
+ * src/grading.js - Multi-Sport ESPN Grading, Full-Slate Ridge Learning &
+ * Empirical Bayes Category-Level Self-Learning Engine (V3.6)
+ *
+ * Tunes TWO independent levels automatically with strict anti-overfit guardrails:
+ *  1) Sport Margin Weights (`model_generations`) from unbiased `training_games` (every 15 NBA / 25 MCBB games)
+ *  2) Subcategory Market Calibration (`category_calibration`) per `(sport, market_cat, sub_type)`
+ *     once `N >= 15` settled picks accumulate in that subcategory (Empirical Bayes shrinkage!).
  */
 
-import { DEFAULT_NBA_WEIGHTS, getActiveGeneration } from "./db.js";
+import { getActiveGeneration, getDefaultWeights } from "./db.js";
 import { norm, playerMatch, prevYmd, r3, r4, tokMatch } from "./math.js";
 
+const ESPN_ENDPOINTS = {
+  NBA:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${ymd}`,
+  MCBB: (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball/scoreboard?dates=${ymd}&groups=50&limit=350`
+};
 const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
 
 function gradeGameLine(pickLabel, fg) {
@@ -40,7 +46,7 @@ async function fetchEventBoxscorePlayers(espnId) {
   if (!espnId) return null;
   try {
     const r = await fetch(`${ESPN_NBA}/summary?event=${encodeURIComponent(espnId)}`, {
-      headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.5" }
+      headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.6" }
     });
     if (!r.ok) return null;
     const j = await r.json();
@@ -112,10 +118,12 @@ function gradePlayerProp(p, boxMap) {
   return { result: win ? "Win" : "Loss", score: `${actual} ${stat}` };
 }
 
-async function fetchFinishedNba(ymds) {
+async function fetchFinishedGamesForSport(sport, ymds) {
+  const urlFn = ESPN_ENDPOINTS[sport];
+  if (!urlFn) return {};
   const fin = {};
   const resps = await Promise.allSettled(
-    ymds.map((ymd) => fetch(`${ESPN_NBA}/scoreboard?dates=${ymd}`, { headers: { "User-Agent": "MentalModels/3.5" } }))
+    ymds.map((ymd) => fetch(urlFn(ymd), { headers: { "User-Agent": "MentalModels/3.6" } }))
   );
   for (const r of resps) {
     if (r.status !== "fulfilled" || !r.value.ok) continue;
@@ -143,27 +151,27 @@ async function fetchFinishedNba(ymds) {
 }
 
 /**
- * Unbiased Full-Slate Self-Learning Updater:
- * Trains on 100% of graded NBA games in `training_games` (not just selection-biased bets),
- * every 15 newly completed games, with strict Ridge regularization and weight guardrails.
+ * Unbiased Full-Slate Sport Weight Retraining (independent per sport: NBA every 15g, MCBB every 25g).
  */
-async function maybeAdvanceGeneration(db) {
-  const cur = await getActiveGeneration(db, "NBA");
+async function maybeAdvanceGenerationForSport(db, sport) {
+  const sp = String(sport).toUpperCase();
+  const minBatch = sp === "MCBB" ? 25 : 15;
+  const cur = await getActiveGeneration(db, sp);
   const rows = (await db.prepare(
     `SELECT * FROM training_games
-     WHERE sport = 'NBA' AND graded_at IS NOT NULL AND home_won IS NOT NULL
-     ORDER BY graded_at DESC LIMIT 300`
-  ).all()).results || [];
+     WHERE sport = ? AND graded_at IS NOT NULL AND home_won IS NOT NULL
+     ORDER BY graded_at DESC LIMIT 350`
+  ).bind(sp).all()).results || [];
 
   const n = rows.length;
-  if (n < 15 || (n - cur.settledN) < 15) return { advanced: false, genNum: cur.genNum, settledN: n };
+  if (n < minBatch || (n - cur.settledN) < minBatch) return { advanced: false, sport: sp, genNum: cur.genNum, settledN: n };
 
   let mBrierSum = 0, pBrierSum = 0, pBrierCnt = 0;
   const grads = { w_net_rating: 0, w_home_court: 0, w_recent_form: 0, w_rest_fatigue: 0, w_injury_shock: 0 };
   const clip = (x, lim = 2.5) => Math.max(-lim, Math.min(lim, x));
 
   for (const r of rows) {
-    const y = Number(r.home_won); // Always Home perspective (1 = Home won, 0 = Away won)
+    const y = Number(r.home_won);
     const pRaw = Number(r.raw_home_prob || 0.5);
     const pCal = Number(r.cal_home_prob || 0.5);
     mBrierSum += Math.pow(pCal - y, 2);
@@ -171,10 +179,8 @@ async function maybeAdvanceGeneration(db) {
       pBrierSum += Math.pow(Number(r.pm_home_close) - y, 2);
       pBrierCnt++;
     }
-
     let fv = {};
     try { fv = JSON.parse(r.features_json || "{}"); } catch {}
-    // Train weights directly against raw model residual (y - pRaw) from Home perspective!
     const err = y - pRaw;
     if (isFinite(Number(fv.netDiff)))  grads.w_net_rating   += err * clip(Number(fv.netDiff) / 6.0);
     if (isFinite(Number(fv.hca)))      grads.w_home_court   += err * Number(fv.hca);
@@ -183,72 +189,140 @@ async function maybeAdvanceGeneration(db) {
     if (isFinite(Number(fv.injDiff)))  grads.w_injury_shock += err * clip(Number(fv.injDiff) / 2.5);
   }
 
-  const lrs = {
-    w_net_rating:   0.045,
-    w_home_court:   0.120,
-    w_recent_form:  0.030,
-    w_rest_fatigue: 0.080,
-    w_injury_shock: 0.055
-  };
+  const defaults = getDefaultWeights(sp);
+  const lrs = { w_net_rating: 0.045, w_home_court: 0.120, w_recent_form: 0.030, w_rest_fatigue: 0.080, w_injury_shock: 0.055 };
   const l2 = 0.08;
-  const bounds = {
-    w_net_rating:   [0.50, 1.00],
-    w_home_court:   [1.20, 3.20],
-    w_recent_form:  [0.10, 0.65],
-    w_rest_fatigue: [0.80, 2.40],
-    w_injury_shock: [0.65, 1.40]
-  };
+  const bounds = sp === "MCBB"
+    ? { w_net_rating: [0.65, 1.15], w_home_court: [2.00, 4.80], w_recent_form: [0.05, 0.55], w_rest_fatigue: [0.50, 2.20] }
+    : { w_net_rating: [0.50, 1.00], w_home_court: [1.20, 3.20], w_recent_form: [0.10, 0.65], w_rest_fatigue: [0.80, 2.40], w_injury_shock: [0.65, 1.40] };
   const labels = {
-    w_net_rating:   "Season Net Rating",
-    w_home_court:   "Home Court Advantage",
-    w_recent_form:  "Recent 10-Game Form",
-    w_rest_fatigue: "Rest / Back-to-Back Edge",
-    w_injury_shock: "Injury Shock Weight"
+    w_net_rating: "SOS Net Rating", w_home_court: "Home Court Advantage",
+    w_recent_form: "Recent 10-Game Form", w_rest_fatigue: "Rest / Fatigue Edge", w_injury_shock: "Injury Shock Weight"
   };
 
   const nextWeights = { ...cur.weights };
   const deltas = [];
-
   for (const [k, [lo, hi]] of Object.entries(bounds)) {
-    const oldV = Number(cur.weights[k] ?? DEFAULT_NBA_WEIGHTS[k]);
-    const priorV = Number(DEFAULT_NBA_WEIGHTS[k]);
+    const oldV = Number(cur.weights[k] ?? defaults[k]);
+    const priorV = Number(defaults[k]);
     const step = ((lrs[k] || 0.045) * (grads[k] / n)) - (l2 * (oldV - priorV));
     const newV = r3(Math.max(lo, Math.min(hi, oldV + step)));
     nextWeights[k] = newV;
     const diff = r3(newV - oldV);
     if (Math.abs(diff) >= 0.005) {
-      deltas.push({
-        key: k, label: labels[k], from: oldV, to: newV, delta: diff,
-        direction: diff > 0 ? "TRUSTED MORE" : "TRUSTED LESS"
-      });
+      deltas.push({ key: k, label: labels[k], from: oldV, to: newV, delta: diff, direction: diff > 0 ? "TRUSTED MORE" : "TRUSTED LESS" });
     }
   }
 
   const nextGen = cur.genNum + 1;
   const mBrier = r4(mBrierSum / n);
   const pBrier = pBrierCnt ? r4(pBrierSum / pBrierCnt) : null;
-  const summary = `Unbiased retrain on ${n} full-slate NBA games · Model Brier ${mBrier}${pBrier != null ? ` vs PM-US Close ${pBrier}` : ""}`;
+  const summary = `Unbiased retrain on ${n} full-slate ${sp} games · Model Brier ${mBrier}${pBrier != null ? ` vs PM-US Close ${pBrier}` : ""}`;
 
   await db.prepare(
     `INSERT INTO model_generations
      (sport, gen_num, created_at, settled_n, model_brier, poly_brier, avg_clv, weights_json, deltas_json, summary)
-     VALUES ('NBA', ?, ?, ?, ?, ?, NULL, ?, ?, ?)`
-  ).bind(nextGen, Date.now(), n, mBrier, pBrier, JSON.stringify(nextWeights), JSON.stringify(deltas), summary).run();
+     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`
+  ).bind(sp, nextGen, Date.now(), n, mBrier, pBrier, JSON.stringify(nextWeights), JSON.stringify(deltas), summary).run();
 
-  return { advanced: true, genNum: nextGen, settledN: n, mBrier, pBrier };
+  return { advanced: true, sport: sp, genNum: nextGen, settledN: n, mBrier, pBrier };
 }
 
-export async function runGradingAndLearning(db, todayYmd) {
+/**
+ * Category-Level Self-Learning Engine (Empirical Bayes Shrinkage):
+ * Evaluates EVERY `(sport, market_cat, sub_type)` subcategory (e.g. `NBA|PROP|3PM`, `MCBB|GAME_LINE|Spread`).
+ * - Below N=15 settled picks: `LEARNING` (0 adjustment, prevents small-sample overfitting).
+ * - At N>=15 settled picks: smoothly tunes `mkt_anchor_delta` [-0.14, +0.22] and `prob_bias` [-0.04, +0.04]
+ *   based on Model Brier vs Polymarket Brier and empirical calibration residual.
+ */
+export async function updateCategoryCalibrations(db) {
+  const rows = (await db.prepare(
+    `SELECT sport, market_cat, market_type, stat_type, model_prob, entry_ask, close_ask, result
+     FROM public_record WHERE result IN ('Win', 'Loss')`
+  ).all()).results || [];
+
+  const groups = new Map();
+  for (const r of rows) {
+    const sp = String(r.sport || "NBA").toUpperCase();
+    const cat = String(r.market_cat || "GAME_LINE");
+    const sub = cat === "PROP" ? String(r.stat_type || r.market_type || "Other") : String(r.market_type || "ML");
+    const key = `${sp}|${cat}|${sub}`;
+    if (!groups.has(key)) {
+      groups.set(key, { key, sport: sp, marketCat: cat, subType: sub, wins: 0, losses: 0, mBrier: 0, pBrier: 0, probSum: 0, clvSum: 0, clvCnt: 0 });
+    }
+    const g = groups.get(key);
+    const y = r.result === "Win" ? 1 : 0;
+    const p = Number(r.model_prob || 0.5);
+    const ask = Number(r.entry_ask || 0.5);
+    if (y === 1) g.wins++; else g.losses++;
+    g.mBrier += Math.pow(p - y, 2);
+    g.pBrier += Math.pow(ask - y, 2);
+    g.probSum += p;
+    if (r.close_ask != null && isFinite(Number(r.close_ask))) {
+      g.clvSum += (Number(r.close_ask) - ask);
+      g.clvCnt++;
+    }
+  }
+
+  const now = Date.now();
+  const stmts = [];
+  for (const g of groups.values()) {
+    const n = g.wins + g.losses;
+    const mBrier = r4(g.mBrier / n);
+    const pBrier = r4(g.pBrier / n);
+    const avgClv = g.clvCnt ? r4(g.clvSum / g.clvCnt) : null;
+    const winRate = g.wins / n;
+    const avgProb = g.probSum / n;
+
+    let mktAnchorDelta = 0;
+    let probBias = 0;
+    let status = "LEARNING";
+
+    if (n >= 15) {
+      // Empirical Bayes credibility ramps smoothly: 0.375 at N=15 -> 0.67 at N=50 -> 0.80 at N=100
+      const cred = n / (n + 25);
+      const brierEdge = pBrier - mBrier; // >0 means Model beat Polymarket!
+      const calResidual = winRate - avgProb; // >0 underconfident, <0 overconfident
+
+      mktAnchorDelta = r3(Math.max(-0.14, Math.min(0.22, -brierEdge * 2.5 * cred)));
+      probBias = r3(Math.max(-0.04, Math.min(0.04, calResidual * 0.55 * cred)));
+
+      if (brierEdge >= 0.008) status = "TRUSTED";
+      else if (brierEdge <= -0.010) status = "DAMPENED";
+      else status = "NEUTRAL";
+    }
+
+    stmts.push(db.prepare(
+      `INSERT INTO category_calibration (
+        cal_key, sport, market_cat, sub_type, settled_n, wins, losses,
+        model_brier, poly_brier, avg_clv, mkt_anchor_delta, prob_bias, status, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(cal_key) DO UPDATE SET
+        settled_n = excluded.settled_n, wins = excluded.wins, losses = excluded.losses,
+        model_brier = excluded.model_brier, poly_brier = excluded.poly_brier, avg_clv = excluded.avg_clv,
+        mkt_anchor_delta = excluded.mkt_anchor_delta, prob_bias = excluded.prob_bias,
+        status = excluded.status, updated_at = excluded.updated_at`
+    ).bind(
+      g.key, g.sport, g.marketCat, g.subType, n, g.wins, g.losses,
+      mBrier, pBrier, avgClv, mktAnchorDelta, probBias, status, now
+    ));
+  }
+
+  for (let i = 0; i < stmts.length; i += 40) {
+    await db.batch(stmts.slice(i, i + 40));
+  }
+  return { updatedCategories: groups.size };
+}
+
+async function gradeSport(db, sport, todayYmd) {
   const [pendingRes, ungradedTrainRes] = await Promise.all([
-    db.prepare("SELECT * FROM public_record WHERE result = 'Pending' AND sport = 'NBA' ORDER BY start_ms ASC LIMIT 80").all(),
-    db.prepare("SELECT * FROM training_games WHERE graded_at IS NULL AND sport = 'NBA' ORDER BY start_ms ASC LIMIT 80").all()
+    db.prepare("SELECT * FROM public_record WHERE result = 'Pending' AND sport = ? ORDER BY start_ms ASC LIMIT 80").bind(sport).all(),
+    db.prepare("SELECT * FROM training_games WHERE graded_at IS NULL AND sport = ? ORDER BY start_ms ASC LIMIT 120").bind(sport).all()
   ]);
 
   const pending = pendingRes.results || [];
   const ungradedTrain = ungradedTrainRes.results || [];
-
-  let gradedPicks = 0;
-  let gradedTrain = 0;
+  let gradedPicks = 0, gradedTrain = 0;
 
   if (pending.length || ungradedTrain.length) {
     const ymdSet = new Set([todayYmd, prevYmd(todayYmd), prevYmd(prevYmd(todayYmd))]);
@@ -256,19 +330,18 @@ export async function runGradingAndLearning(db, todayYmd) {
       const y = String(r.date_iso || "").replace(/-/g, "");
       if (/^\d{8}$/.test(y)) ymdSet.add(y);
     }
-    const fin = await fetchFinishedNba(Array.from(ymdSet).slice(0, 5));
+    const fin = await fetchFinishedGamesForSport(sport, Array.from(ymdSet).slice(0, 4));
     const now = Date.now();
     const stmts = [];
     const boxCache = new Map();
 
-    // 1) Grade locked picks in public_record
     for (const p of pending) {
       const fg = (p.espn_id && fin[`id:${p.espn_id}`]) || fin[`m:${norm(p.matchup)}`];
       if (!fg) continue;
       let g = null;
       if (p.market_cat === "GAME_LINE") {
         g = gradeGameLine(p.pick_label, fg);
-      } else if (p.market_cat === "PROP" && fg.espnId) {
+      } else if (p.market_cat === "PROP" && sport === "NBA" && fg.espnId) {
         if (!boxCache.has(fg.espnId) && boxCache.size < 10) {
           boxCache.set(fg.espnId, await fetchEventBoxscorePlayers(fg.espnId));
         }
@@ -281,7 +354,6 @@ export async function runGradingAndLearning(db, todayYmd) {
       gradedPicks++;
     }
 
-    // 2) Grade all completed NBA games in unbiased training_games ledger
     for (const tg of ungradedTrain) {
       const fg = (tg.espn_id && fin[`id:${tg.espn_id}`]) || fin[`m:${norm(tg.matchup)}`];
       if (!fg) continue;
@@ -298,6 +370,13 @@ export async function runGradingAndLearning(db, todayYmd) {
     }
   }
 
-  const learning = await maybeAdvanceGeneration(db);
-  return { gradedPicks, gradedTrain, learning };
+  const learning = await maybeAdvanceGenerationForSport(db, sport);
+  return { sport, gradedPicks, gradedTrain, learning };
+}
+
+export async function runGradingAndLearning(db, todayYmd) {
+  const nba = await gradeSport(db, "NBA", todayYmd);
+  const mcbb = await gradeSport(db, "MCBB", todayYmd);
+  const catCal = await updateCategoryCalibrations(db);
+  return { nba, mcbb, catCal };
 }

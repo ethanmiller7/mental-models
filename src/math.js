@@ -122,12 +122,21 @@ export function shrinkTowardMarket(rawProb, marketFairProb, {
   bboSpread = null,
   hasConfirmedOutShock = false,
   marketCat = "GAME_LINE",
-  sampleGames = 15
+  sampleGames = 15,
+  catCal = null,
+  isSoftMarket = false
 } = {}) {
   const rp = clampP(rawProb, 0.03, 0.97);
   const mp = Number(marketFairProb);
+  const anchorDelta = (catCal && isFinite(Number(catCal.mktAnchorDelta)))
+    ? Math.max(-0.14, Math.min(0.22, Number(catCal.mktAnchorDelta)))
+    : 0;
+  const probBias = (catCal && isFinite(Number(catCal.probBias)))
+    ? Math.max(-0.04, Math.min(0.04, Number(catCal.probBias)))
+    : 0;
+
   if (!isFinite(mp) || mp <= 0.03 || mp >= 0.97) {
-    return { prob: r4(rp), marketWeight: 0, divergence: 0 };
+    return { prob: r4(clampP(rp + probBias, 0.03, 0.97)), marketWeight: 0, divergence: 0, catStatus: catCal?.status || "LEARNING" };
   }
 
   const isTightBook = bboSpread != null && isFinite(Number(bboSpread)) && Number(bboSpread) <= 0.05;
@@ -140,18 +149,20 @@ export function shrinkTowardMarket(rawProb, marketFairProb, {
     if (sampleGames < 6) wMkt += 0.14;
     if (rawGap > 0.14) wMkt += 0.14;
     if (rawGap > 0.24) wMkt += 0.10;
-    wMkt = Math.max(0.38, Math.min(0.84, wMkt));
+    wMkt = Math.max(0.32, Math.min(0.88, wMkt + anchorDelta));
   } else {
-    wMkt = isTightBook ? 0.34 : 0.22;
+    // College openers (isSoftMarket) start slightly lighter on market anchoring than sharp NBA lines
+    wMkt = isSoftMarket ? (isTightBook ? 0.28 : 0.18) : (isTightBook ? 0.34 : 0.22);
     if (hasConfirmedOutShock) wMkt *= 0.40;
-    if (!hasConfirmedOutShock && rawGap > 0.12) wMkt = Math.min(0.60, wMkt + 0.16);
+    if (!hasConfirmedOutShock && rawGap > 0.12) wMkt = Math.min(0.62, wMkt + 0.16);
+    wMkt = Math.max(0.12, Math.min(0.82, wMkt + anchorDelta));
   }
 
   const logit = (x) => Math.log(x / (1 - x));
   const invLogit = (z) => 1 / (1 + Math.exp(-z));
-  const pooled = clampP(invLogit(((1 - wMkt) * logit(rp)) + (wMkt * logit(mp))), 0.03, 0.97);
+  const pooled = clampP(invLogit(((1 - wMkt) * logit(rp)) + (wMkt * logit(mp))) + probBias, 0.03, 0.97);
 
-  return { prob: r4(pooled), marketWeight: r2(wMkt), divergence: r4(rp - mp) };
+  return { prob: r4(pooled), marketWeight: r2(wMkt), divergence: r4(rp - mp), catStatus: catCal?.status || "LEARNING" };
 }
 
 /* ========================= PROBABILITY DISTRIBUTIONS ========================= */

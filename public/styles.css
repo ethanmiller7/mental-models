@@ -946,3 +946,59 @@ h1, h2, h3, h4, .brand-name {
   border-radius: 6px;
   white-space: nowrap;
 }
+
+/* V3.6 Granular Per-Sport Subcategory Results & Calibration Pills */
+.subcat-fav-strip {
+  display: grid;
+  grid-template-columns: repeat(2, 1fr);
+  gap: 10px;
+}
+.subcat-box {
+  background: var(--surface-2);
+  border: 1px solid var(--border);
+  border-radius: 11px;
+  padding: 12px 14px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.subcat-parent {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-bottom: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.subcat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 10px 7px 14px;
+  background: var(--surface-3);
+  border-left: 2px solid var(--border-hi);
+  border-radius: 7px;
+  font-size: 12.5px;
+  flex-wrap: wrap;
+}
+.subcat-left { display: flex; align-items: center; gap: 8px; }
+.subcat-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+
+.cal-pill {
+  font-family: "IBM Plex Mono", monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  padding: 2px 7px;
+  border-radius: 5px;
+  white-space: nowrap;
+}
+.cal-trust   { background: var(--mint-bg);   color: var(--mint);   border: 1px solid var(--mint-bd); }
+.cal-neutral { background: var(--cyan-bg);   color: var(--cyan);   border: 1px solid var(--cyan-bd); }
+.cal-damp    { background: var(--rose-bg);   color: var(--rose);   border: 1px solid var(--rose-bd); }
+.cal-learn   { background: var(--surface-2); color: var(--muted);  border: 1px solid var(--border-hi); }
+
+@media (max-width: 720px) {
+  .subcat-fav-strip { grid-template-columns: 1fr; }
+}

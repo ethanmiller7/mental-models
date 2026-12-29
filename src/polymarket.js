@@ -265,13 +265,58 @@ function buildParsedRecord(m, ev, sport, mainLines = null) {
   return base;
 }
 
-export function matchEventMarketToGame(pm, awayTeam, homeTeam, awayAbbr, homeAbbr, gameStartMs = 0) {
+const COLLEGE_SYNONYMS = {
+  "connecticut": ["uconn"], "uconn": ["connecticut"],
+  "mississippi": ["ole miss"], "ole miss": ["mississippi"],
+  "north carolina": ["unc"], "unc": ["north carolina"],
+  "southern california": ["usc"], "usc": ["southern california"],
+  "louisiana state": ["lsu"], "lsu": ["louisiana state"],
+  "southern methodist": ["smu"], "smu": ["southern methodist"],
+  "texas christian": ["tcu"], "tcu": ["texas christian"],
+  "brigham young": ["byu"], "byu": ["brigham young"],
+  "virginia commonwealth": ["vcu"], "vcu": ["virginia commonwealth"],
+  "central florida": ["ucf"], "ucf": ["central florida"],
+  "nevada las vegas": ["unlv"], "unlv": ["nevada las vegas"],
+  "texas el paso": ["utep"], "utep": ["texas el paso"],
+  "texas san antonio": ["utsa"], "utsa": ["texas san antonio"],
+  "pittsburgh": ["pitt"], "pitt": ["pittsburgh"],
+  "massachusetts": ["umass"], "umass": ["massachusetts"],
+  "california": ["cal"], "pennsylvania": ["penn"],
+  "nc state": ["north carolina state"], "north carolina state": ["nc state"]
+};
+
+function teamHitsBlob(blob, teamName, teamAbbr, teamLoc = "") {
+  const nFull = norm(teamName);
+  const nLoc = norm(teamLoc);
+  const ab = String(teamAbbr || "").toLowerCase();
+  const parts = nFull.split(" ").filter(Boolean);
+  const mascot = parts.length >= 2 ? parts[parts.length - 1] : "";
+  const schoolOnly = parts.length >= 2 ? parts.slice(0, -1).join(" ") : nFull;
+  const normBlob = ` ${blob} `;
+
+  if (nFull && tokMatch(blob, nFull)) return true;
+  if (nLoc && nLoc.length >= 4 && normBlob.includes(` ${nLoc} `)) return true;
+  if (schoolOnly && schoolOnly.length >= 4 && normBlob.includes(` ${schoolOnly} `)) return true;
+  if (mascot && mascot.length >= 5 && !["state", "tigers", "eagles", "bears", "lions", "hawks", "bulls", "wildcats", "bulldogs", "cougars", "panthers", "wolves", "rebels", "knights", "pirates", "trojans", "spartans", "cardinals", "falcons", "huskies", "raiders", "aggies", "rams", "hornets", "jaguars", "broncos", "bisons", "owls", "saints", "giants", "warriors", "vikings", "mustangs", "flames", "bruins", "pioneers", "colonels", "gaels", "bucs", "bobcats", "rockets", "blazers", "royals", "wolves", "monarchs", "sharks"].includes(mascot) && normBlob.includes(` ${mascot} `)) {
+    return true;
+  }
+  if (ab && ab.length >= 3 && normBlob.includes(` ${ab} `)) return true;
+
+  // Handle "st " <-> "saint " and common college abbreviations
+  const stAlt = nLoc.replace(/\bst\b/g, "saint");
+  if (stAlt && stAlt !== nLoc && normBlob.includes(` ${stAlt} `)) return true;
+  const syns = COLLEGE_SYNONYMS[nLoc] || COLLEGE_SYNONYMS[schoolOnly] || [];
+  for (const s of syns) {
+    if (normBlob.includes(` ${s} `)) return true;
+  }
+  return false;
+}
+
+export function matchEventMarketToGame(pm, awayTeam, homeTeam, awayAbbr, homeAbbr, gameStartMs = 0, awayLoc = "", homeLoc = "") {
   if (gameStartMs && pm.startMs && Math.abs(pm.startMs - gameStartMs) > 18 * 3600000) return false;
-  const aN = norm(awayTeam), hN = norm(homeTeam);
-  const aShort = aN.split(" ").pop(), hShort = hN.split(" ").pop();
-  const blob = `${pm.evTitleNorm} ${pm.o0N} ${pm.o1N} ${String(pm.slug || "").replace(/-/g, " ")} ${String(pm.evSlug || "").replace(/-/g, " ")}`;
-  const hitA = tokMatch(blob, aN) || (aShort && aShort.length >= 4 && blob.includes(aShort)) || (awayAbbr && blob.includes(` ${awayAbbr.toLowerCase()} `));
-  const hitH = tokMatch(blob, hN) || (hShort && hShort.length >= 4 && blob.includes(hShort)) || (homeAbbr && blob.includes(` ${homeAbbr.toLowerCase()} `));
+  const blob = norm(`${pm.evTitleNorm} ${pm.o0N} ${pm.o1N} ${String(pm.slug || "").replace(/-/g, " ")} ${String(pm.evSlug || "").replace(/-/g, " ")}`);
+  const hitA = teamHitsBlob(blob, awayTeam, awayAbbr, awayLoc);
+  const hitH = teamHitsBlob(blob, homeTeam, homeAbbr, homeLoc);
   return hitA && hitH;
 }
 
@@ -286,19 +331,20 @@ function extractMainLinesFromEvent(ev) {
   };
 }
 
-export async function fetchPolymarketNba(budget, todayGames = []) {
+export async function fetchPolymarketLeague(leagueSlug, sportId, budget, todayGames = [], { maxHydrate = 16, includeProps = true } = {}) {
   if (isPolymarketMaintenance()) {
     return { ok: false, maintenance: true, markets: [], summary: "PM-US Weekly Maintenance (Thu 6–8 AM ET)" };
   }
 
   const bySlug = new Map();
+  const matchedEvs = []; // { slug, startMs }
   const todayEventSlugs = new Set();
   const mainLinesByEvSlug = new Map();
 
-  if (budget.take(1, 20) >= 1) {
+  if (budget.take(1, 14) >= 1) {
     try {
-      const r = await fetch(`${GW_BASE}/v2/leagues/nba/events?limit=150&active=true&closed=false`, {
-        headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.5" }
+      const r = await fetch(`${GW_BASE}/v2/leagues/${encodeURIComponent(leagueSlug)}/events?limit=200&active=true&closed=false`, {
+        headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.6" }
       });
       if (r.ok) {
         const evs = extractEventsList(await r.json());
@@ -311,27 +357,31 @@ export async function fetchPolymarketNba(budget, todayGames = []) {
           if (evSlug && ml) mainLinesByEvSlug.set(evSlug, ml);
 
           for (const m of (ev.markets || [])) {
-            const rec = buildParsedRecord(m, ev, "NBA", ml);
-            if (rec) bySlug.set(rec.slug, rec);
+            const rec = buildParsedRecord(m, ev, sportId, ml);
+            if (rec && (includeProps || rec.kind !== "prop")) bySlug.set(rec.slug, rec);
           }
 
-          if (evSlug) {
+          if (evSlug && !todayEventSlugs.has(evSlug)) {
             const matchesToday = todayGames.length
               ? todayGames.some((g) => matchEventMarketToGame(
                   { evTitleNorm: norm(evTitle), o0N: "", o1N: "", slug: evSlug, evSlug, startMs: evStartMs },
-                  g.awayTeam, g.homeTeam, g.awayAbbr, g.homeAbbr, g.startMs
+                  g.awayTeam, g.homeTeam, g.awayAbbr, g.homeAbbr, g.startMs, g.awayLoc || "", g.homeLoc || ""
                 ))
               : (evStartMs && evStartMs >= nowMs - 4 * 3600000 && evStartMs <= nowMs + 28 * 3600000);
-            if (matchesToday) todayEventSlugs.add(evSlug);
+            if (matchesToday) {
+              todayEventSlugs.add(evSlug);
+              matchedEvs.push({ slug: evSlug, startMs: evStartMs || 9e15 });
+            }
           }
         }
       }
     } catch {}
   }
 
-  // Hydrate today's games directly (capped at 14 games so even huge NBA slates stay well within 50 subrequests)
-  const slugList = Array.from(todayEventSlugs).slice(0, 14);
-  const hydGrant = Math.min(slugList.length, budget.remaining(12));
+  // Prioritize earliest-starting games first so imminent games ALWAYS get full Spread/Total hydration first!
+  matchedEvs.sort((a, b) => a.startMs - b.startMs);
+  const slugList = matchedEvs.map((x) => x.slug).slice(0, maxHydrate);
+  const hydGrant = Math.min(slugList.length, budget.remaining(6));
   let hydOk = 0;
 
   if (hydGrant > 0) {
@@ -339,7 +389,7 @@ export async function fetchPolymarketNba(budget, todayGames = []) {
     const hResps = await Promise.allSettled(
       slugList.slice(0, hydGrant).map((sl) =>
         fetch(`${GW_BASE}/v1/events/slug/${encodeURIComponent(sl)}`, {
-          headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.5" }
+          headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.6" }
         })
       )
     );
@@ -358,8 +408,9 @@ export async function fetchPolymarketNba(budget, todayGames = []) {
           if (grp && Array.isArray(grp.markets)) allMkts.push(...grp.markets);
         }
         for (const m of allMkts) {
-          const rec = buildParsedRecord(m, evObj, "NBA", ml);
-          if (rec && (!bySlug.has(rec.slug) || rec.pxSrc === "inline_bbo" || rec.pxSrc === "side_quote")) {
+          const rec = buildParsedRecord(m, evObj, sportId, ml);
+          if (!rec || (!includeProps && rec.kind === "prop")) continue;
+          if (!bySlug.has(rec.slug) || rec.pxSrc === "inline_bbo" || rec.pxSrc === "side_quote") {
             bySlug.set(rec.slug, rec);
           }
         }
@@ -371,7 +422,7 @@ export async function fetchPolymarketNba(budget, todayGames = []) {
   const isTodayMarket = (m) => {
     if (m.evSlug && todayEventSlugs.has(m.evSlug)) return true;
     if (todayGames.length) {
-      return todayGames.some((g) => matchEventMarketToGame(m, g.awayTeam, g.homeTeam, g.awayAbbr, g.homeAbbr, g.startMs));
+      return todayGames.some((g) => matchEventMarketToGame(m, g.awayTeam, g.homeTeam, g.awayAbbr, g.homeAbbr, g.startMs, g.awayLoc || "", g.homeLoc || ""));
     }
     return true;
   };
@@ -426,4 +477,12 @@ export async function fetchPolymarketNba(budget, todayGames = []) {
     markets: todayList,
     summary: `${todayList.length} playable mkts (${hydOk} games · ${inlineCount} inline + ${bboOk} bbo)`
   };
+}
+
+export async function fetchPolymarketNba(budget, todayGames = []) {
+  return fetchPolymarketLeague("nba", "NBA", budget, todayGames, { maxHydrate: 14, includeProps: true });
+}
+
+export async function fetchPolymarketMcbb(budget, todayGames = []) {
+  return fetchPolymarketLeague("cbb", "MCBB", budget, todayGames, { maxHydrate: 22, includeProps: false });
 }

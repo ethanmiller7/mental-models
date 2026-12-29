@@ -74,3 +74,21 @@ CREATE TABLE IF NOT EXISTS model_generations (
   summary TEXT NOT NULL DEFAULT '',
   PRIMARY KEY (sport, gen_num)
 );
+
+CREATE TABLE IF NOT EXISTS category_calibration (
+  cal_key TEXT PRIMARY KEY,
+  sport TEXT NOT NULL,
+  market_cat TEXT NOT NULL,
+  sub_type TEXT NOT NULL,
+  settled_n INTEGER NOT NULL DEFAULT 0,
+  wins INTEGER NOT NULL DEFAULT 0,
+  losses INTEGER NOT NULL DEFAULT 0,
+  model_brier REAL,
+  poly_brier REAL,
+  avg_clv REAL,
+  mkt_anchor_delta REAL NOT NULL DEFAULT 0,
+  prob_bias REAL NOT NULL DEFAULT 0,
+  status TEXT NOT NULL DEFAULT 'LEARNING',
+  updated_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_cat_cal_sport ON category_calibration(sport, market_cat);

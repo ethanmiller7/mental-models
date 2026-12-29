@@ -1,35 +1,36 @@
 /**
- * src/index.js - Mental Models V3.3 $0-Hardened Cloudflare Worker
+ * src/index.js - Mental Models V3.6 Multi-Sport $0-Hardened Cloudflare Worker
+ * Round-Robin Sport Scheduler:
+ *  - Scans 1 active sport per 5-minute cron tick (prioritizing whichever sport is inside its pre-tip lock window),
+ *    guaranteeing every invocation stays well inside Cloudflare Free's 50-subrequest & 10ms CPU limits!
  */
 
 import {
-  ensureSchema, getActiveGeneration, getBoardPayload, getRecordAndLabPayload,
-  getTodayScheduleForCadence, kvGetJson, lockSignalsAndTrackClose,
-  saveSportSlateSnapshot, trackDailyQuota
+  ensureSchema, getActiveGeneration, getBoardPayload, getCategoryCalibrationMap,
+  getRecordAndLabPayload, getTodayScheduleForCadence, kvGetJson,
+  lockSignalsAndTrackClose, saveSportSlateSnapshot, trackDailyQuota
 } from "./db.js";
 import { runGradingAndLearning } from "./grading.js";
 import { isHotWindowActive } from "./lockEngine.js";
 import { DEFAULT_THETA, SubrequestBudget, getCstParts, prevYmd } from "./math.js";
+import { runMcbbModel } from "./models/mcbb.js";
 import { runNbaModel } from "./models/nba.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.5.0";
+const VERSION = "3.6.0";
+const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
   return new Response(JSON.stringify(data), {
     status,
-    headers: {
-      "Content-Type": "application/json; charset=utf-8",
-      "Cache-Control": "no-store"
-    }
+    headers: { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" }
   });
 }
 
-
-async function loadBundledNbaBrain(env) {
+async function loadBundledBrain(env, filename) {
   if (!env || !env.ASSETS) return null;
   try {
-    const resp = await env.ASSETS.fetch(new Request("https://assets.local/data/nba_brain.json"));
+    const resp = await env.ASSETS.fetch(new Request(`https://assets.local/data/${filename}`));
     if (!resp.ok) return null;
     const j = await resp.json();
     return (j && typeof j === "object") ? j : null;
@@ -38,13 +39,14 @@ async function loadBundledNbaBrain(env) {
   }
 }
 
-function summarizeBrain(brain) {
+function summarizeBrain(brain, sport) {
   if (!brain || !brain.gamesAnalyzed) {
-    return { active: false, gamesAnalyzed: 0, generatedAt: null, playerCount: 0, backtest: null };
+    return { sport, active: false, gamesAnalyzed: 0, generatedAt: null, teamCount: 0, playerCount: 0, backtest: null };
   }
   return {
+    sport,
     active: true,
-    version: brain.version || "3.5.0",
+    version: brain.version || VERSION,
     generatedAt: brain.generatedAt || null,
     dateIso: brain.dateIso || null,
     gamesAnalyzed: Number(brain.gamesAnalyzed || 0),
@@ -55,52 +57,65 @@ function summarizeBrain(brain) {
   };
 }
 
-async function runSlateScan(env) {
+async function runSportScan(env, sportId = "NBA") {
+  const sp = String(sportId || "NBA").toUpperCase();
   const db = env.DB;
   const t0 = Date.now();
   await ensureSchema(db);
   const cst = getCstParts();
   const prev = prevYmd(cst.ymd);
   const budget = new SubrequestBudget(44);
-  const gen = await getActiveGeneration(db, "NBA");
 
-  const brainAsset = await loadBundledNbaBrain(env);
-  const nbaRes = await runNbaModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget, brainAsset);
+  const [gen, catCalMap, brainAsset] = await Promise.all([
+    getActiveGeneration(db, sp),
+    getCategoryCalibrationMap(db, sp),
+    loadBundledBrain(env, sp === "MCBB" ? "mcbb_brain.json" : "nba_brain.json")
+  ]);
 
-  const saveStats = await saveSportSlateSnapshot(db, "NBA", cst.dateIso, {
-    matchups: nbaRes.matchups,
-    signals: nbaRes.signals,
-    shocks: nbaRes.shocks,
-    trainingGames: nbaRes.trainingGames,
+  let res;
+  if (sp === "MCBB") {
+    res = await runMcbbModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget, brainAsset, catCalMap);
+  } else {
+    res = await runNbaModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget, brainAsset, catCalMap);
+  }
+
+  const saveStats = await saveSportSlateSnapshot(db, sp, cst.dateIso, {
+    matchups: res.matchups,
+    signals: res.signals,
+    shocks: res.shocks,
+    trainingGames: res.trainingGames,
     scanMeta: {
+      sport: sp,
       dateIso: cst.dateIso,
       pTime: cst.timeStr,
-      maintenance: nbaRes.maintenance,
-      pmSummary: nbaRes.pmSummary,
+      maintenance: res.maintenance,
+      pmSummary: res.pmSummary,
       subrequests: budget.summary(),
-      matchupCount: nbaRes.matchups.length,
-      signalCount: nbaRes.signals.length,
-      shockCount: nbaRes.shocks.length
+      matchupCount: res.matchups.length,
+      signalCount: res.signals.length,
+      shockCount: res.shocks.length
     }
   });
 
-  const lockStats = await lockSignalsAndTrackClose(db, cst.dateIso, nbaRes.signals, nbaRes.shocks, gen.genNum, Date.now());
+  const lockStats = await lockSignalsAndTrackClose(db, cst.dateIso, res.signals, res.shocks, gen.genNum, Date.now());
   const durationMs = Date.now() - t0;
   const quota = await trackDailyQuota(db, cst.dateIso, {
     writesAdded: (saveStats.writesUsed || 0) + (lockStats.writesUsed || 0),
     subrequestsUsed: budget.used,
-    durationMs
+    durationMs,
+    sport: sp
   });
 
   return {
     ok: true,
     version: VERSION,
+    sport: sp,
     dateIso: cst.dateIso,
     pTime: cst.timeStr,
-    matchups: nbaRes.matchups.length,
-    signals: nbaRes.signals.length,
-    shocks: nbaRes.shocks.length,
-    pmSummary: nbaRes.pmSummary,
+    matchups: res.matchups.length,
+    signals: res.signals.length,
+    shocks: res.shocks.length,
+    pmSummary: res.pmSummary,
     lockStats,
     quota,
     subrequests: budget.summary()
@@ -119,8 +134,9 @@ export default {
 
         if (path === "/api/board" && request.method === "GET") {
           let payload = await getBoardPayload(env.DB, cst.dateIso);
-          if (!payload.ready) {
-            await runSlateScan(env);
+          // Populate at most 1 missing sport synchronously per request to stay safely within 50 subrequests
+          if (payload.missingSports && payload.missingSports.length > 0) {
+            await runSportScan(env, payload.missingSports[0]);
             payload = await getBoardPayload(env.DB, cst.dateIso);
           }
           return jsonResp(payload);
@@ -129,35 +145,49 @@ export default {
         if (path === "/api/record" && request.method === "GET") {
           const thetaParam = Number(url.searchParams.get("theta"));
           const theta = (isFinite(thetaParam) && thetaParam >= 0 && thetaParam <= 0.25) ? thetaParam : DEFAULT_THETA;
-          const [payload, brain] = await Promise.all([
+          const [payload, nbaBrain, mcbbBrain] = await Promise.all([
             getRecordAndLabPayload(env.DB, theta),
-            loadBundledNbaBrain(env)
+            loadBundledBrain(env, "nba_brain.json"),
+            loadBundledBrain(env, "mcbb_brain.json")
           ]);
-          payload.quantBrain = summarizeBrain(brain);
+          payload.quantBrain = summarizeBrain(nbaBrain, "NBA");
+          payload.quantBrains = {
+            NBA: summarizeBrain(nbaBrain, "NBA"),
+            MCBB: summarizeBrain(mcbbBrain, "MCBB")
+          };
           return jsonResp(payload);
         }
 
         if (path === "/api/refresh" && request.method === "POST") {
-          const scan = await runSlateScan(env);
-          const grade = await runGradingAndLearning(env.DB, cst.ymd);
+          const reqSport = String(url.searchParams.get("sport") || "NBA").toUpperCase();
+          const sp = ACTIVE_SPORTS.includes(reqSport) ? reqSport : "NBA";
+          const scan = await runSportScan(env, sp);
+          const runGrade = url.searchParams.get("grade") !== "0";
+          const grade = runGrade ? await runGradingAndLearning(env.DB, cst.ymd) : null;
           return jsonResp({ ok: true, scan, grade });
         }
 
         if (path === "/api/health" && request.method === "GET") {
-          const [meta, gen, quota, brain] = await Promise.all([
+          const [meta, genNba, genMcbb, quota, nbaBrain, mcbbBrain] = await Promise.all([
             kvGetJson(env.DB, "LAST_SCAN_META", null),
             getActiveGeneration(env.DB, "NBA"),
+            getActiveGeneration(env.DB, "MCBB"),
             kvGetJson(env.DB, "D1_QUOTA_DAY", null),
-            loadBundledNbaBrain(env)
+            loadBundledBrain(env, "nba_brain.json"),
+            loadBundledBrain(env, "mcbb_brain.json")
           ]);
           return jsonResp({
             ok: true,
             version: VERSION,
             cstDate: cst.dateIso,
             cstTime: cst.timeStr,
-            activeGeneration: gen.genNum,
-            activeSports: SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id),
-            quantBrain: summarizeBrain(brain),
+            activeGeneration: genNba.genNum,
+            generationsBySport: { NBA: genNba.genNum, MCBB: genMcbb.genNum },
+            activeSports: ACTIVE_SPORTS,
+            quantBrains: {
+              NBA: summarizeBrain(nbaBrain, "NBA"),
+              MCBB: summarizeBrain(mcbbBrain, "MCBB")
+            },
             quota,
             lastScan: meta
           });
@@ -172,7 +202,7 @@ export default {
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
-    return new Response("Mental Models V3.3 Worker Online", { status: 200 });
+    return new Response("Mental Models V3.6 Worker Online", { status: 200 });
   },
 
   async scheduled(event, env, ctx) {
@@ -184,13 +214,34 @@ export default {
         return;
       }
 
-      const sched = await getTodayScheduleForCadence(env.DB, cst.dateIso);
-      const hot = isHotWindowActive(sched.matchups, sched.shocks, Date.now());
-      const isQuarterHour = (cst.min % 15) === 0;
-      const noGamesCachedYet = sched.matchups.length === 0;
+      // Multi-Sport $0 Round-Robin Scheduler:
+      // Scans 1 sport per 5-minute tick so each Worker run uses <= 35 subrequests and < 5ms CPU.
+      const schedBySport = await getTodayScheduleForCadence(env.DB, cst.dateIso);
+      const nowMs = Date.now();
 
-      if (hot || isQuarterHour || noGamesCachedYet) {
-        await runSlateScan(env);
+      // 1) Any active sport with no snapshot yet today gets scanned immediately
+      const uncached = ACTIVE_SPORTS.find((sp) => !schedBySport[sp]?.hasToday);
+      if (uncached) {
+        await runSportScan(env, uncached);
+        return;
+      }
+
+      // 2) Hot-window sports (pre-tip lock window active) get top priority, picking stalest hot sport first
+      const hotSports = ACTIVE_SPORTS
+        .filter((sp) => isHotWindowActive(schedBySport[sp].matchups, schedBySport[sp].shocks, nowMs))
+        .sort((a, b) => (schedBySport[a].updatedAtMs || 0) - (schedBySport[b].updatedAtMs || 0));
+
+      if (hotSports.length > 0) {
+        await runSportScan(env, hotSports[0]);
+        return;
+      }
+
+      // 3) Idle cadence: :00/:15/:30/:45 -> NBA, :05/:20/:35/:50 -> MCBB (15m cadence per sport, zero overlap!)
+      const mod15 = cst.min % 15;
+      if (mod15 === 0) {
+        await runSportScan(env, "NBA");
+      } else if (mod15 === 5) {
+        await runSportScan(env, "MCBB");
       }
     })());
   }

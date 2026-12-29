@@ -330,7 +330,7 @@ function marketFairMid(askSide, askOpp) {
   return r4(askSide / sum);
 }
 
-export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget, brainAsset = null) {
+export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget, brainAsset = null, catCalMap = {}) {
   const nowMs = Date.now();
   // Prefer fresh GitHub Actions Python Quant Brain from bundled static assets (0 subrequests), else D1 fallback
   const brain = (brainAsset && brainAsset.gamesAnalyzed > 0)
@@ -582,7 +582,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     }
 
     const fairHomeMl = marketFairMid(mlHomeAsk, mlAwayAsk);
-    const shrinkH = shrinkTowardMarket(rawHomeWin, fairHomeMl, { bboSpread: mlSpread, hasConfirmedOutShock: hasOutShock, marketCat: "GAME_LINE" });
+    const shrinkH = shrinkTowardMarket(rawHomeWin, fairHomeMl, { bboSpread: mlSpread, hasConfirmedOutShock: hasOutShock, marketCat: "GAME_LINE", catCal: catCalMap["NBA|GAME_LINE|ML"] || null });
     const calHomeWin = shrinkH.prob;
     const calAwayWin = r4(1 - calHomeWin);
 
@@ -658,7 +658,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
         const rawCovH = probSpreadCover(homeLine, projHomeMargin, sigmaMargin);
         const fairCovH = marketFairMid(askHome, askAway);
-        const shH = shrinkTowardMarket(rawCovH, fairCovH, { bboSpread: sp.bboSpread, hasConfirmedOutShock: hasOutShock, marketCat: "GAME_LINE" });
+        const shH = shrinkTowardMarket(rawCovH, fairCovH, { bboSpread: sp.bboSpread, hasConfirmedOutShock: hasOutShock, marketCat: "GAME_LINE", catCal: catCalMap["NBA|GAME_LINE|Spread"] || null });
         const calCovH = shH.prob;
         const calCovA = r4(1 - calCovH);
 
@@ -713,7 +713,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         const askUnder = tot.is0Over ? tot.ask1 : tot.ask0;
         const rawOver = probOverNormal(tot.totalLine, projTotal, sigmaTotal);
         const fairOver = marketFairMid(askOver, askUnder);
-        const shO = shrinkTowardMarket(rawOver, fairOver, { bboSpread: tot.bboSpread, hasConfirmedOutShock: hasOutShock, marketCat: "GAME_LINE" });
+        const shO = shrinkTowardMarket(rawOver, fairOver, { bboSpread: tot.bboSpread, hasConfirmedOutShock: hasOutShock, marketCat: "GAME_LINE", catCal: catCalMap["NBA|GAME_LINE|Total"] || null });
         const calOver = shO.prob;
         const calUnder = r4(1 - calOver);
 
@@ -873,7 +873,8 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         bboSpread: pm.bboSpread,
         hasConfirmedOutShock: pl.injBoost >= 1.8 && hasOutShock,
         marketCat: "PROP",
-        sampleGames: sampleN ?? 10
+        sampleGames: sampleN ?? 10,
+        catCal: catCalMap[`NBA|PROP|${pm.stat}`] || null
       });
       const calOver = shP.prob;
       const calUnder = r4(1 - calOver);
