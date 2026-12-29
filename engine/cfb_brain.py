@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-engine/cfb_brain.py - Mental Models V3.8.1 Free Quant Brain (CFB - FBS Game Lines)
+engine/cfb_brain.py - Mental Models V3.8.2 Free Quant Brain (CFB - FBS Game Lines)
 Zero paid APIs, zero pip dependencies (pure Python 3 stdlib), runs on free GitHub Actions.
 
 Fixes V3.8.0 Saturday-only sampling bug:
@@ -27,7 +27,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_CFB = "https://site.api.espn.com/apis/site/v2/sports/football/college-football"
-USER_AGENT = "MentalModels-QuantBrain/3.8.1"
+USER_AGENT = "MentalModels-QuantBrain/3.8.2"
 OUT_PATH = Path("public/data/cfb_brain.json")
 
 
@@ -52,19 +52,37 @@ def fetch_json(url: str, timeout: int = 14, retries: int = 2):
     return None
 
 
+def _collect_team_ids_recursive(node, out: set[str]) -> None:
+    if isinstance(node, dict):
+        tm = node.get("team")
+        if isinstance(tm, dict) and tm.get("id"):
+            out.add(str(tm["id"]))
+        for k in ("sports", "leagues", "groups", "children", "teams"):
+            v = node.get(k)
+            if isinstance(v, (list, dict)):
+                _collect_team_ids_recursive(v, out)
+    elif isinstance(node, list):
+        for item in node:
+            _collect_team_ids_recursive(item, out)
+
+
 def fetch_official_fbs_ids() -> set[str]:
-    """Fetches ESPN's official FBS (~136-138 programs) team directory so FCS buy games are excluded."""
-    ids: set[str] = set()
-    j = fetch_json(f"{ESPN_CFB}/teams?groups=80&limit=300")
+    """
+    Fetches official FBS (~138 programs in 2026) via ESPN's conference-grouped web endpoint.
+    NOTE: site.api.espn.com `/teams?groups=80&limit=300` ignores `groups=80` and returns 300
+    alphabetical FBS+FCS+D2+D3 teams (cutting off O-Z FBS schools!). We strictly validate
+    125 <= len(ids) <= 145 and otherwise return empty so the bulletproof `gp >= 5` filter runs.
+    """
+    url = "https://site.web.api.espn.com/apis/site/v2/sports/football/college-football/teams?groups=80&groupType=conference&enable=groups"
+    j = fetch_json(url)
     if not j:
+        return set()
+    ids: set[str] = set()
+    _collect_team_ids_recursive(j, ids)
+    if 125 <= len(ids) <= 145:
         return ids
-    for sp in (j.get("sports") or []):
-        for lg in (sp.get("leagues") or []):
-            for item in (lg.get("teams") or []):
-                tm = item.get("team") if isinstance(item, dict) else None
-                if tm and tm.get("id"):
-                    ids.add(str(tm["id"]))
-    return ids
+    print(f"[CFB Brain] Conference endpoint returned {len(ids)} teams (expected 125-145); using schedule-based FBS filter.")
+    return set()
 
 
 def norm_cdf(x: float) -> float:
@@ -347,7 +365,7 @@ def main() -> int:
 
     all_games, tmeta = fetch_season_games(today_cst)
     fbs_ids = fetch_official_fbs_ids()
-    if len(fbs_ids) >= 110:
+    if 125 <= len(fbs_ids) <= 145:
         games = [g for g in all_games if g["home_id"] in fbs_ids and g["away_id"] in fbs_ids]
         print(f"[CFB Brain] Filtered strictly to FBS-vs-FBS: {len(games)}/{len(all_games)} games across {len(fbs_ids)} official FBS teams.")
     else:
@@ -355,9 +373,11 @@ def main() -> int:
         for g in all_games:
             gp_cnt[g["home_id"]] += 1
             gp_cnt[g["away_id"]] += 1
-        fbs_fb = {tid for tid, c in gp_cnt.items() if c >= 5}
+        max_gp = max(gp_cnt.values()) if gp_cnt else 0
+        min_fbs_gp = min(5, max(2, int(max_gp * 0.4)))
+        fbs_fb = {tid for tid, c in gp_cnt.items() if c >= min_fbs_gp}
         games = [g for g in all_games if g["home_id"] in fbs_fb and g["away_id"] in fbs_fb]
-        print(f"[CFB Brain] Fallback FBS filter (>=5g): {len(games)}/{len(all_games)} games across {len(fbs_fb)} teams.")
+        print(f"[CFB Brain] Schedule-verified FBS-vs-FBS filter (>={min_fbs_gp}g): {len(games)}/{len(all_games)} games across {len(fbs_fb)} FBS teams.")
 
     if len(games) < 80:
         print("[CFB Brain] Not enough FBS-vs-FBS games yet; keeping existing brain file.", file=sys.stderr)
@@ -396,7 +416,7 @@ def main() -> int:
         }
 
     payload = {
-        "version": "3.8.1",
+        "version": "3.8.2",
         "sport": "CFB",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),
