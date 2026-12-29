@@ -1223,16 +1223,27 @@ function bindEvents() {
     try {
       const activeIds = (state.board?.sports || []).filter((x) => x.active).map((x) => x.id);
       const targets = activeIds.length ? activeIds : ["NBA", "MCBB", "NHL", "CFB", "NFL", "TENNIS"];
-      let okAll = true;
+      const failed = [];
       for (const sp of targets) {
-        const resp = await fetch(`/api/refresh?sport=${encodeURIComponent(sp)}&grade=0`, { method: "POST" });
-        if (!resp.ok) okAll = false;
+        try {
+          const resp = await fetch(`/api/refresh?sport=${encodeURIComponent(sp)}&grade=0`, { method: "POST" });
+          if (!resp.ok) failed.push(sp);
+        } catch {
+          failed.push(sp);
+        }
       }
       // Run grading & category self-learning in its own clean Worker invocation (prevents >50 subrequest overflow!)
-      const gResp = await fetch("/api/refresh?gradeOnly=1", { method: "POST" });
-      if (!gResp.ok) okAll = false;
+      try {
+        const gResp = await fetch("/api/refresh?gradeOnly=1", { method: "POST" });
+        if (!gResp.ok) failed.push("grading");
+      } catch {
+        failed.push("grading");
+      }
       await loadAllData();
-      toast(okAll ? `Synced ${targets.join(" + ")} & grades` : "Partial sync completed", okAll ? "ok" : "err");
+      toast(
+        failed.length === 0 ? `Synced ${targets.join(" + ")} & grades` : `Partial sync (issue: ${failed.join(", ")})`,
+        failed.length === 0 ? "ok" : "err"
+      );
     } finally {
       if (b1) { b1.disabled = false; b1.textContent = "Sync Now"; }
       if (b2) { b2.disabled = false; b2.textContent = "Sync"; }

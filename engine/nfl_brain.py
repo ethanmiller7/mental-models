@@ -29,7 +29,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_NFL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl"
-USER_AGENT = "MentalModels-QuantBrain/4.0"
+USER_AGENT = "MentalModels-QuantBrain/4.0.1"
 OUT_PATH = Path("public/data/nfl_brain.json")
 
 ABBR_ALIAS = {
@@ -256,6 +256,23 @@ def run_walk_forward_backtest(games: list[dict], teams: list[str]) -> dict:
     }
 
 
+
+def parse_cst_date(raw_iso: str, fallback: dt.date) -> dt.date:
+    """Converts ESPN UTC ISO timestamps (e.g. '2026-12-29T01:15Z') to CST calendar date so primetime MNF/SNF/TNF games are never dropped."""
+    s = str(raw_iso or "").strip()
+    if not s:
+        return fallback
+    try:
+        if "T" in s:
+            ts = s.replace("Z", "+00:00")
+            dto = dt.datetime.fromisoformat(ts)
+            if dto.tzinfo is None:
+                dto = dto.replace(tzinfo=dt.timezone.utc)
+            return (dto.astimezone(dt.timezone.utc) - dt.timedelta(hours=6)).date()
+        return dt.date.fromisoformat(s[:10])
+    except Exception:
+        return fallback
+
 def fetch_season_games(today: dt.date) -> list[dict]:
     season_year = today.year if today.month >= 8 else today.year - 1
     targets = [(2, w) for w in range(1, 19)] + [(3, w) for w in range(1, 6)]
@@ -286,11 +303,8 @@ def fetch_season_games(today: dt.date) -> list[dict]:
             h_ab = canon_abbr(home_c.get("team", {}).get("abbreviation", ""))
             if not a_ab or not h_ab:
                 continue
-            raw_date = str(ev.get("date") or comp.get("date") or "")[:10]
-            try:
-                d_obj = dt.date.fromisoformat(raw_date)
-            except Exception:
-                d_obj = today - dt.timedelta(days=1)
+            raw_date = str(ev.get("date") or comp.get("date") or "")
+            d_obj = parse_cst_date(raw_date, today - dt.timedelta(days=1))
             if d_obj >= today:
                 continue
             out.append({
@@ -517,7 +531,7 @@ def main() -> int:
     team_map = build_team_summary(games, teams, sos_raw, sos_off, sos_def, m_scale, today_cst)
 
     payload = {
-        "version": "4.0.0",
+        "version": "4.0.1",
         "sport": "NFL",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

@@ -44,19 +44,35 @@ function isSoftTennisEvent(eventName) {
   return !isGrandSlam(eventName) && !/indian wells|miami open|monte[- ]?carlo|madrid|rome|canada|cincinnati|shanghai|paris|finals|beijing|wuhan|doha|dubai/i.test(String(eventName || ""));
 }
 
-function extractSinglesComps(ev) {
+function isTourProSinglesLabel(label, tour) {
+  const s = String(label || "").toLowerCase().trim();
+  if (!s) return true;
+  if (/double|mixed|boy|girl|junior|wheelchair|quad|legend|senior|invitational|exhibition/.test(s)) return false;
+  const hasWomen = /\bwomen(?:'?s)?\b|womens|ladies|wta/.test(s);
+  const hasMen = /\bmen(?:'?s)?\b|mens|atp/.test(s) && !hasWomen;
+  const t = String(tour || "").toLowerCase();
+  if (t === "atp" && hasWomen) return false;
+  if (t === "wta" && hasMen) return false;
+  return s.includes("single") || hasMen || hasWomen;
+}
+
+function extractSinglesComps(ev, tour) {
   const comps = [];
   if (Array.isArray(ev?.groupings) && ev.groupings.length) {
     for (const grp of ev.groupings) {
-      const gn = String(grp?.grouping?.displayName || grp?.grouping?.slug || "").toLowerCase();
-      if (gn.includes("double") || gn.includes("mixed")) continue;
-      if (gn && !gn.includes("single")) continue;
-      for (const c of (grp.competitions || [])) comps.push(c);
+      const gobj = grp?.grouping || {};
+      const glabel = `${gobj.displayName || ""} ${gobj.slug || ""}`.trim();
+      if (!isTourProSinglesLabel(glabel, tour)) continue;
+      for (const c of (grp.competitions || [])) {
+        const tp = `${c?.type?.text || ""} ${c?.type?.slug || ""}`.trim();
+        if (tp && !isTourProSinglesLabel(tp, tour)) continue;
+        comps.push(c);
+      }
     }
   } else {
     for (const c of (ev?.competitions || [])) {
-      const tp = String(c?.type?.text || c?.type?.abbreviation || "").toLowerCase();
-      if (tp.includes("double") || tp.includes("mixed")) continue;
+      const tp = `${c?.type?.text || ""} ${c?.type?.abbreviation || ""} ${c?.type?.slug || ""}`.trim();
+      if (tp && !isTourProSinglesLabel(tp, tour)) continue;
       comps.push(c);
     }
   }
@@ -110,7 +126,7 @@ export async function runTennisModel(db, dateIso, ymd, prevDateYmd, weights, bud
       const surface = detectSurface(evName, venue);
       const bestOf = (tour === "ATP" && isGrandSlam(evName)) ? 5 : 3;
 
-      for (const comp of extractSinglesComps(ev)) {
+      for (const comp of extractSinglesComps(ev, tour)) {
         const cid = String(comp.id || "");
         if (cid && seenCompIds.has(cid)) continue;
         const stType = String(comp.status?.type?.state || "pre").toLowerCase();

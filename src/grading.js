@@ -9,7 +9,7 @@
  */
 
 import { getActiveGeneration, getDefaultWeights } from "./db.js";
-import { norm, playerMatch, prevYmd, r3, r4, tokMatch } from "./math.js";
+import { SubrequestBudget, norm, playerMatch, prevYmd, r3, r4, tokMatch } from "./math.js";
 
 const ESPN_ENDPOINTS = {
   NBA:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${ymd}`,
@@ -305,12 +305,16 @@ async function fetchFinishedTennisMatches(ymds, budget) {
         const comps = [];
         if (Array.isArray(ev.groupings) && ev.groupings.length) {
           for (const grp of ev.groupings) {
-            const gn = String(grp?.grouping?.displayName || "").toLowerCase();
-            if (gn.includes("double") || gn.includes("mixed")) continue;
+            const gn = `${grp?.grouping?.displayName || ""} ${grp?.grouping?.slug || ""}`.toLowerCase();
+            if (/double|mixed|boy|girl|junior|wheelchair|quad|legend|senior/.test(gn)) continue;
             for (const c of (grp.competitions || [])) comps.push(c);
           }
         } else {
-          for (const c of (ev.competitions || [])) comps.push(c);
+          for (const c of (ev.competitions || [])) {
+            const tp = `${c?.type?.text || ""} ${c?.type?.slug || ""}`.toLowerCase();
+            if (/double|mixed|boy|girl|junior|wheelchair|quad|legend|senior/.test(tp)) continue;
+            comps.push(c);
+          }
         }
         for (const comp of comps) {
           const stType = comp.status?.type || {};

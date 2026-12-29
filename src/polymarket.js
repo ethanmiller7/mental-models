@@ -740,6 +740,14 @@ export async function fetchPolymarketCfb(budget, todayGames = []) {
   return fetchPolymarketLeague("cfb", "CFB", budget, todayGames, { maxHydrate: 14, includeProps: false });
 }
 
+function splitEventTitleTeams(evTitle) {
+  const cleaned = String(evTitle || "").replace(/^[^:]{2,40}:\s*/, "").trim();
+  const m = cleaned.match(/^(.+?)\s+(?:vs\.?|v\.?|at|@)\s+(.+?)(?:\s*[-–|:(].*)?$/i);
+  if (!m) return null;
+  const a = m[1].trim(), b = m[2].trim();
+  return (a && b) ? [a, b] : null;
+}
+
 function scoreTennisPlayer(pmLabel, espnName) {
   const a = norm(String(pmLabel || "").replace(/-/g, " "));
   const b = norm(String(espnName || "").replace(/-/g, " "));

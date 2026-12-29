@@ -27,7 +27,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_TENNIS = "https://site.api.espn.com/apis/site/v2/sports/tennis"
-USER_AGENT = "MentalModels-QuantBrain/4.0"
+USER_AGENT = "MentalModels-QuantBrain/4.0.1"
 OUT_PATH = Path("public/data/tennis_brain.json")
 
 
@@ -104,21 +104,65 @@ def fetch_tour_rankings(tour: str) -> dict[str, dict]:
     return out
 
 
-def extract_singles_competitions(ev: dict) -> list[dict]:
+
+def parse_cst_date(raw_iso: str, fallback: dt.date) -> dt.date:
+    """Converts ESPN UTC ISO timestamps (e.g. '2026-12-29T01:15Z') to CST calendar date so primetime MNF/SNF/TNF games are never dropped."""
+    s = str(raw_iso or "").strip()
+    if not s:
+        return fallback
+    try:
+        if "T" in s:
+            ts = s.replace("Z", "+00:00")
+            dto = dt.datetime.fromisoformat(ts)
+            if dto.tzinfo is None:
+                dto = dto.replace(tzinfo=dt.timezone.utc)
+            return (dto.astimezone(dt.timezone.utc) - dt.timedelta(hours=6)).date()
+        return dt.date.fromisoformat(s[:10])
+    except Exception:
+        return fallback
+
+
+def is_tour_pro_singles_label(label: str, tour: str) -> bool:
+    """
+    Strictly isolates ATP Men's Singles from WTA Women's Singles on combined ESPN tournaments
+    (Grand Slams, Masters, United Cup) and blocks Doubles, Mixed, Junior, Wheelchair & Legends draws!
+    """
+    s = str(label or "").lower().strip()
+    if not s:
+        return True
+    if re.search(r"double|mixed|boy|girl|junior|wheelchair|quad|legend|senior|invitational|exhibition", s):
+        return False
+    has_women = bool(re.search(r"\bwomen(?:s|'s)?\b|womens|ladies|wta", s))
+    has_men = bool(re.search(r"\bmen(?:s|'s)?\b|(?<!wo)mens|atp", s))
+    t = tour.lower()
+    if t == "atp":
+        if has_women:
+            return False
+    elif t == "wta":
+        if has_men and not has_women:
+            return False
+    if "single" in s or has_men or has_women:
+        return True
+    return False
+
+
+def extract_singles_competitions(ev: dict, tour: str) -> list[dict]:
     comps: list[dict] = []
     if isinstance(ev.get("groupings"), list) and ev["groupings"]:
         for grp in ev["groupings"]:
-            gname = str((grp.get("grouping") or {}).get("displayName") or (grp.get("grouping") or {}).get("slug") or "").lower()
-            if "double" in gname or "mixed" in gname:
-                continue
-            if gname and "single" not in gname:
+            gobj = grp.get("grouping") or {}
+            glabel = f"{gobj.get('displayName') or ''} {gobj.get('slug') or ''}".strip()
+            if not is_tour_pro_singles_label(glabel, tour):
                 continue
             for c in (grp.get("competitions") or []):
+                tp = f"{(c.get('type') or {}).get('text') or ''} {(c.get('type') or {}).get('slug') or ''}".strip()
+                if tp and not is_tour_pro_singles_label(tp, tour):
+                    continue
                 comps.append(c)
     else:
         for c in (ev.get("competitions") or []):
-            tp = str((c.get("type") or {}).get("text") or (c.get("type") or {}).get("abbreviation") or "").lower()
-            if "double" in tp or "mixed" in tp:
+            tp = f"{(c.get('type') or {}).get('text') or ''} {(c.get('type') or {}).get('abbreviation') or ''} {(c.get('type') or {}).get('slug') or ''}".strip()
+            if tp and not is_tour_pro_singles_label(tp, tour):
                 continue
             comps.append(c)
     return comps
@@ -144,7 +188,7 @@ def fetch_tour_matches(tour: str, today: dt.date, lookback_days: int = 360) -> l
         for ev in j["events"]:
             ev_name = str(ev.get("name") or ev.get("shortName") or "")
             surf = detect_surface(ev_name, str((ev.get("venue") or {}).get("fullName") or ""))
-            for comp in extract_singles_competitions(ev):
+            for comp in extract_singles_competitions(ev, tour):
                 st_type = (comp.get("status") or {}).get("type") or {}
                 if str(st_type.get("state") or "").lower() != "post":
                     continue
@@ -172,11 +216,8 @@ def fetch_tour_matches(tour: str, today: dt.date, lookback_days: int = 360) -> l
                     w_sets = 2
                 straight = (l_sets == 0 and w_sets >= 2)
 
-                raw_d = str(comp.get("date") or comp.get("startDate") or ev.get("date") or "")[:10]
-                try:
-                    md = dt.date.fromisoformat(raw_d)
-                except Exception:
-                    md = d
+                raw_d = str(comp.get("date") or comp.get("startDate") or ev.get("date") or "")
+                md = parse_cst_date(raw_d, d)
                 if md >= today:
                     continue
 
@@ -333,7 +374,7 @@ def main() -> int:
         comb_brier = round(br_num / tot_bt_g, 4)
 
     payload = {
-        "version": "4.0.0",
+        "version": "4.0.1",
         "sport": "TENNIS",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),
