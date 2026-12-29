@@ -46,11 +46,12 @@ function isPeriodOrSubGameMarket(m) {
   const smt = String(m.sportsMarketTypeV2 || m.sportsMarketType || "").toLowerCase();
   if (smt.includes("first_half") || smt.includes("second_half") || smt.includes("quarter") || smt.includes("period")
       || smt.includes("team_total") || smt.includes("race") || smt.includes("three_way") || smt.includes("3_way")
-      || smt.includes("first_goal") || smt.includes("both_teams")) {
+      || smt.includes("first_goal") || smt.includes("both_teams") || smt.includes("power_play") || smt.includes("powerplay")
+      || smt.includes("shorthanded") || smt.includes("shutout") || smt.includes("hat_trick")) {
     return true;
   }
-  const q = `${m.question || ""} ${m.title || ""} ${m.groupItemTitle || ""}`.toLowerCase();
-  return /\b(1st half|2nd half|first half|second half|1h|2h|1st quarter|2nd quarter|3rd quarter|4th quarter|1q|2q|3q|4q|first quarter|1st period|2nd period|3rd period|first period|second period|third period|1p|2p|3p|regulation time|60 min|3-way|three-way|first goal|first to score|last goal|both teams to score|race to|odd\/even|team total)\b/.test(q);
+  const q = `${m.question || ""} ${m.title || ""} ${m.groupItemTitle || ""} ${m.slug || ""}`.toLowerCase();
+  return /\b(1st half|2nd half|first half|second half|1h|2h|1st quarter|2nd quarter|3rd quarter|4th quarter|1q|2q|3q|4q|first quarter|1st period|2nd period|3rd period|first period|second period|third period|1p|2p|3p|regulation time|60 min|3-way|three-way|first goal|first to score|last goal|both teams to score|race to|odd\/even|team total|power\s*play|powerplay|pp\s+points?|pp\s+goals?|pp\s+assists?|short[- ]?handed|even\s+strength|hat\s+trick|shutout|empty\s+net|overtime\s+goal|shootout)\b/.test(q);
 }
 
 function detectStatType(text, sport = "NBA") {
@@ -75,7 +76,7 @@ function detectStatType(text, sport = "NBA") {
   return "";
 }
 
-function parsePlayerProp(m, evTitle, sport = "NBA") {
+function parsePlayerProp(m, evTitle, sport = "NBA", sInfo = null) {
   const q = String(m.question || m.title || m.groupItemTitle || "").trim();
   const stat = detectStatType(`${q} ${m.slug || ""}`, sport);
   if (!stat) return null;
@@ -95,8 +96,11 @@ function parsePlayerProp(m, evTitle, sport = "NBA") {
   }
 
   if (!isFinite(line)) {
+    const sideBlob = sInfo ? `${sInfo.o0 || ""} ${sInfo.o1 || ""}` : "";
     const lm = q.match(/(\d+(?:\.\d+)?)\+?\s*(?:points?\s*\+\s*rebounds?\s*\+\s*assists?|shots?\s+on\s+goal|sog|shots?|saves?|goals?|points?|pts|rebounds?|rebs?|assists?|asts?|threes?|3pm|three|pra)/i)
-      || q.match(/(?:over|under|o\/u|at least)\s+(\d+(?:\.\d+)?)/i);
+      || q.match(/(?:over|under|o\/u|at least)\s+(\d+(?:\.\d+)?)/i)
+      || sideBlob.match(/(?:over|under)\s+(\d+(?:\.\d+)?)/i)
+      || sideBlob.match(/\b(\d+(?:\.\d+)?)\+/);
     if (lm) line = Number(lm[1]);
   }
 
@@ -301,7 +305,7 @@ function buildParsedRecord(m, ev, sport, mainLines = null) {
     return { ...base, totalLine: tot, is0Over };
   }
   if (kind === "prop") {
-    const pr = parsePlayerProp(m, evTitle, sport);
+    const pr = parsePlayerProp(m, evTitle, sport, sInfo);
     if (!pr) return null;
     const is0Over = /^(over|yes)\b/i.test(sInfo.o0) || !/^(under|no)\b/i.test(sInfo.o0);
     return { ...base, ...pr, is0Over };

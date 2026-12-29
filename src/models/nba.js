@@ -873,6 +873,8 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       }
 
       const fairOver = marketFairMid(askOver, askUnder);
+      // Anti-Misparsed-Contract Guardrail: reject extreme >32% unexplained raw prop gaps without a fresh injury shock
+      if (isFinite(fairOver) && !(pl.injBoost >= 1.8 && hasOutShock) && Math.abs(rawOver - fairOver) > 0.32) continue;
       const shP = shrinkTowardMarket(rawOver, fairOver, {
         bboSpread: pm.bboSpread,
         hasConfirmedOutShock: pl.injBoost >= 1.8 && hasOutShock,

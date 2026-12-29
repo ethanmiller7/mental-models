@@ -605,6 +605,9 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
       }
 
       const fairOver = marketFairMid(askOver, askUnder);
+      // Anti-Misparsed-Contract Guardrail: if raw model disagrees with a tight liquid prop market by >32%
+      // (e.g. a specialty power-play contract or line mismatch), reject rather than letting shrinkage create a fake edge!
+      if (isFinite(fairOver) && Math.abs(rawOver - fairOver) > 0.32) continue;
       const shP = shrinkTowardMarket(rawOver, fairOver, {
         bboSpread: pm.bboSpread,
         hasConfirmedOutShock: false,

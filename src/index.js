@@ -18,7 +18,7 @@ import { runNbaModel } from "./models/nba.js";
 import { runNhlModel } from "./models/nhl.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.7.0";
+const VERSION = "3.7.1";
 const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
