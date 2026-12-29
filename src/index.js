@@ -12,7 +12,7 @@ import { DEFAULT_THETA, SubrequestBudget, getCstParts, prevYmd } from "./math.js
 import { runNbaModel } from "./models/nba.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.2.0";
+const VERSION = "3.2.2";
 
 function jsonResp(data, status = 200) {
   return new Response(JSON.stringify(data), {

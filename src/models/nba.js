@@ -18,7 +18,22 @@ import { fetchPolymarketNba, matchEventMarketToGame } from "../polymarket.js";
 
 const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
 const ESPN_STANDINGS = "https://site.api.espn.com/apis/v2/sports/basketball/nba/standings";
-const ESPN_BY_ATHLETE = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/statistics/byathlete?region=us&lang=en&contentorigin=espn&isqualified=false&page=1&limit=300&sort=offensive.avgPoints:desc";
+const ESPN_BY_ATHLETE_BASE = "https://site.web.api.espn.com/apis/common/v3/sports/basketball/nba/statistics/byathlete";
+
+const ABBR_ALIAS = {
+  GS: "GSW", GSW: "GSW",
+  NO: "NOP", NOP: "NOP",
+  NY: "NYK", NYK: "NYK",
+  SA: "SAS", SAS: "SAS",
+  UTAH: "UTA", UTA: "UTA",
+  WSH: "WAS", WAS: "WAS",
+  PHX: "PHX", PHO: "PHX",
+  BKN: "BKN", BRK: "BKN"
+};
+function canonAbbr(ab) {
+  const s = String(ab || "").trim().toUpperCase();
+  return ABBR_ALIAS[s] || s;
+}
 
 function espnLogo(team) {
   if (!team) return "";
@@ -102,7 +117,7 @@ function parseStandingsMap(json) {
         const rec = {
           id: String(tm.id || ""),
           name: tm.displayName || tm.name || "",
-          abbr: String(tm.abbreviation || "").toUpperCase(),
+          abbr: canonAbbr(tm.abbreviation),
           ppg: r2(ppg),
           oppg: r2(oppg),
           netRating: r2(diff),
@@ -122,62 +137,155 @@ function parseStandingsMap(json) {
   return { map, count: uniqueTeams.size };
 }
 
+function parseEspnNum(raw) {
+  if (raw == null || raw === "") return NaN;
+  if (typeof raw === "number") return isFinite(raw) ? raw : NaN;
+  const s = String(raw).trim();
+  // Handle "made-attempted" strings like "2.6-6.8" -> 2.6
+  if (/^\d+(?:\.\d+)?-\d+(?:\.\d+)?$/.test(s)) return Number(s.split("-")[0]);
+  const n = Number(s.replace(/,/g, ""));
+  return isFinite(n) ? n : NaN;
+}
+
+function ingestByAthletePayload(json, players) {
+  if (!json || !Array.isArray(json.athletes)) return 0;
+  const topCats = Array.isArray(json.categories) ? json.categories : [];
+  const catByName = {};
+  for (const c of topCats) {
+    if (c && c.name && Array.isArray(c.names)) catByName[c.name] = c.names;
+  }
+
+  let added = 0;
+  for (const row of json.athletes) {
+    const ath = row.athlete || {};
+    const name = String(ath.displayName || ath.fullName || "").trim();
+    if (!name) continue;
+    const stats = {};
+    const rowCats = Array.isArray(row.categories) ? row.categories : [];
+    for (let ci = 0; ci < rowCats.length; ci++) {
+      const c = rowCats[ci];
+      if (!c) continue;
+      const names = c.names || (c.name && catByName[c.name]) || (topCats[ci]?.names) || [];
+      const vals = (Array.isArray(c.values) && c.values.length)
+        ? c.values
+        : ((Array.isArray(c.totals) && c.totals.length) ? c.totals : (c.displayValues || []));
+      for (let i = 0; i < Math.min(names.length, vals.length); i++) {
+        const v = parseEspnNum(vals[i]);
+        if (isFinite(v)) stats[names[i]] = v;
+      }
+    }
+
+    const gp = Math.max(1, Number(stats.gamesPlayed || 1));
+    let pts = Number(stats.avgPoints);
+    if (!isFinite(pts) && isFinite(Number(stats.points))) pts = Number(stats.points) / gp;
+    let reb = Number(stats.avgRebounds);
+    if (!isFinite(reb) && isFinite(Number(stats.rebounds))) reb = Number(stats.rebounds) / gp;
+    let ast = Number(stats.avgAssists);
+    if (!isFinite(ast) && isFinite(Number(stats.assists))) ast = Number(stats.assists) / gp;
+    let tpm = Number(
+      stats.avgThreePointFieldGoalsMade ??
+      stats["avgThreePointFieldGoalsMade-avgThreePointFieldGoalsAttempted"] ??
+      stats.threePointFieldGoalsMade
+    );
+    if (!isFinite(tpm)) tpm = 0;
+    else if (tpm > 12 && gp > 1) tpm = tpm / gp;
+    let min = Number(stats.avgMinutes);
+    if (!isFinite(min) && isFinite(Number(stats.minutes))) min = Number(stats.minutes) / gp;
+
+    if ((!isFinite(pts) || pts <= 0) && (!isFinite(min) || min <= 0)) continue;
+
+    const k = norm(name);
+    const prev = players[k] || {};
+    const teamAb = canonAbbr(
+      ath.teamShortName || ath.team?.abbreviation || (Array.isArray(ath.teams) && ath.teams[0]?.abbreviation) || prev.team || ""
+    );
+
+    players[k] = {
+      name,
+      pos: String(ath.position?.abbreviation || prev.pos || ""),
+      team: teamAb,
+      pts: isFinite(pts) && pts > 0 ? r2(pts) : (prev.pts || 0),
+      reb: isFinite(reb) && reb >= 0 ? r2(reb) : (prev.reb || 0),
+      ast: isFinite(ast) && ast >= 0 ? r2(ast) : (prev.ast || 0),
+      tpm: isFinite(tpm) && tpm >= 0 ? r2(tpm) : (prev.tpm || 0),
+      min: isFinite(min) && min > 0 ? r2(min) : (prev.min || 0),
+      fullStats: true
+    };
+    added++;
+  }
+  return added;
+}
+
 /**
- * Fetches & caches ~300 active NBA players' season averages (PTS, REB, AST, 3PM, MIN) for 6 hours in D1.
+ * Fetches & caches ~250-300 active NBA players' per-game averages (PTS, REB, AST, 3PM, MIN) for 6 hours in D1.
+ * Uses clean paginated ESPN Web v3 `byathlete` calls (limit=100, pages 1-3) with automatic no-param fallback.
  */
 async function getNbaPlayerPool(db, budget) {
-  const cached = await kvGetJson(db, "NBA_PLAYER_POOL", null);
+  const cached = await kvGetJson(db, "NBA_PLAYER_POOL_V2", null);
   const sixHours = 6 * 3600000;
   if (cached && cached.updatedAt && (Date.now() - cached.updatedAt) < sixHours && cached.players && Object.keys(cached.players).length >= 50) {
-    return cached.players;
+    return { players: cached.players, diag: "cached" };
   }
 
-  const json = await fetchJsonSafe(ESPN_BY_ATHLETE, budget);
   const players = {};
-  if (json && Array.isArray(json.athletes)) {
-    const catMeta = {};
-    for (const c of (json.categories || [])) {
-      if (c && c.name && Array.isArray(c.names)) catMeta[c.name] = c.names;
-    }
+  const diagParts = [];
 
-    for (const row of json.athletes) {
-      const ath = row.athlete || {};
-      const name = String(ath.displayName || ath.fullName || "").trim();
-      if (!name) continue;
-      const stats = {};
-      for (const c of (row.categories || [])) {
-        const names = c.names || catMeta[c.name] || [];
-        const vals = c.totals || c.values || [];
-        for (let i = 0; i < Math.min(names.length, vals.length); i++) {
-          const v = Number(vals[i]);
-          if (isFinite(v)) stats[names[i]] = v;
-        }
+  // Fetch pages 1-3 with limit=100 (clean ESPN Web v3 parameters, no invalid sort/category rejection)
+  const urls = [
+    `${ESPN_BY_ATHLETE_BASE}?isqualified=false&limit=100&page=1&sort=offensive.avgPoints:desc`,
+    `${ESPN_BY_ATHLETE_BASE}?isqualified=false&limit=100&page=2&sort=offensive.avgPoints:desc`,
+    `${ESPN_BY_ATHLETE_BASE}?isqualified=false&limit=100&page=3&sort=offensive.avgPoints:desc`
+  ];
+
+  const grant = budget.take(urls.length, 24);
+  const resps = await Promise.allSettled(
+    urls.slice(0, grant).map((u) => fetch(u, { headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.2" } }))
+  );
+
+  for (let i = 0; i < resps.length; i++) {
+    const r = resps[i];
+    if (r.status !== "fulfilled") { diagParts.push(`p${i + 1}:err`); continue; }
+    if (!r.value.ok) { diagParts.push(`p${i + 1}:${r.value.status}`); continue; }
+    try {
+      const j = await r.value.json();
+      const cnt = ingestByAthletePayload(j, players);
+      diagParts.push(`p${i + 1}:${cnt}`);
+    } catch {
+      diagParts.push(`p${i + 1}:parse`);
+    }
+  }
+
+  // Fallback: minimal valid URL (`?limit=100&page=1` + `?category=offensive&limit=100&page=1`) if sort param failed
+  if (Object.keys(players).length < 25 && budget.remaining(20) >= 2) {
+    const fbUrls = [
+      `${ESPN_BY_ATHLETE_BASE}?limit=100&page=1`,
+      `${ESPN_BY_ATHLETE_BASE}?category=offensive&limit=100&page=1`
+    ];
+    budget.take(fbUrls.length);
+    const fbResps = await Promise.allSettled(
+      fbUrls.map((u) => fetch(u, { headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.2" } }))
+    );
+    for (let i = 0; i < fbResps.length; i++) {
+      const r = fbResps[i];
+      if (r.status !== "fulfilled" || !r.value.ok) {
+        diagParts.push(`fb${i + 1}:${r.status === "fulfilled" ? r.value.status : "err"}`);
+        continue;
       }
-      const pts = Number(stats.avgPoints ?? stats.points ?? 0);
-      const reb = Number(stats.avgRebounds ?? stats.rebounds ?? 0);
-      const ast = Number(stats.avgAssists ?? stats.assists ?? 0);
-      const tpm = Number(stats.avgThreePointFieldGoalsMade ?? stats.threePointFieldGoalsMade ?? 0);
-      const min = Number(stats.avgMinutes ?? stats.minutes ?? 0);
-      if (pts <= 0 && min <= 0) continue;
-
-      const rec = {
-        name,
-        pos: String(ath.position?.abbreviation || ""),
-        team: String(ath.teamShortName || ath.team?.abbreviation || "").toUpperCase(),
-        pts: r2(pts),
-        reb: r2(reb),
-        ast: r2(ast),
-        tpm: r2(tpm),
-        min: r2(min)
-      };
-      players[norm(name)] = rec;
+      try {
+        const j = await r.value.json();
+        const cnt = ingestByAthletePayload(j, players);
+        diagParts.push(`fb${i + 1}:${cnt}`);
+      } catch {
+        diagParts.push(`fb${i + 1}:parse`);
+      }
     }
   }
 
-  if (Object.keys(players).length >= 30) {
-    await kvSetJson(db, "NBA_PLAYER_POOL", { updatedAt: Date.now(), count: Object.keys(players).length, players });
+  const total = Object.keys(players).length;
+  if (total >= 30) {
+    await kvSetJson(db, "NBA_PLAYER_POOL_V2", { updatedAt: Date.now(), count: total, players });
   }
-  return players;
+  return { players, diag: diagParts.join(",") };
 }
 
 function parseInjuriesMap(json) {
@@ -185,7 +293,7 @@ function parseInjuriesMap(json) {
   if (!json || !Array.isArray(json.injuries)) return byTeam;
   for (const grp of json.injuries) {
     const tName = norm(grp.displayName || grp.team?.displayName || "");
-    const tAbbr = String(grp.team?.abbreviation || "").toUpperCase();
+    const tAbbr = canonAbbr(grp.team?.abbreviation);
     const list = [];
     for (const item of (grp.injuries || [])) {
       const statusRaw = String(item.status || "").trim();
@@ -219,7 +327,7 @@ function lookupPlayerStats(name, playerPool, teamLeaders) {
       if (ld.cat === "assists") ast = Math.max(ast, ld.val);
     }
   }
-  return found ? { name, pts, reb, ast, tpm: 0, min: 32 } : null;
+  return found ? { name, pts, reb, ast, tpm: 0, min: 32, fullStats: false } : null;
 }
 
 /**
@@ -267,7 +375,7 @@ function extractLeadersFromComp(comp) {
 
 export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget) {
   // Phase 1: ESPN schedule, yesterday's B2B slate, 30-team standings, injuries, and cached 300-player pool
-  const [sbToday, sbPrev, standingsJson, injuriesJson, playerPool] = await Promise.all([
+  const [sbToday, sbPrev, standingsJson, injuriesJson, poolRes] = await Promise.all([
     fetchJsonSafe(`${ESPN_NBA}/scoreboard?dates=${ymd}`, budget),
     fetchJsonSafe(`${ESPN_NBA}/scoreboard?dates=${prevDateYmd}`, budget),
     fetchJsonSafe(ESPN_STANDINGS, budget),
@@ -275,13 +383,15 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     getNbaPlayerPool(db, budget)
   ]);
 
+  const playerPool = poolRes?.players || {};
+  const poolDiag = poolRes?.diag || '';
   const { map: standings, count: standingsCount } = parseStandingsMap(standingsJson);
   const injMap = parseInjuriesMap(injuriesJson);
 
   const b2bTeams = new Set();
   for (const ev of (sbPrev?.events || [])) {
     for (const c of (ev.competitions?.[0]?.competitors || [])) {
-      const ab = String(c.team?.abbreviation || "").toUpperCase();
+      const ab = canonAbbr(c.team?.abbreviation);
       if (ab) b2bTeams.add(ab);
     }
   }
@@ -296,8 +406,8 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     todayGamesMeta.push({
       awayTeam: awayC.team?.displayName || awayC.team?.name || "",
       homeTeam: homeC.team?.displayName || homeC.team?.name || "",
-      awayAbbr: String(awayC.team?.abbreviation || "").toUpperCase(),
-      homeAbbr: String(homeC.team?.abbreviation || "").toUpperCase(),
+      awayAbbr: canonAbbr(awayC.team?.abbreviation),
+      homeAbbr: canonAbbr(homeC.team?.abbreviation),
       startMs: Date.parse(ev.date || comp.date || "") || 0
     });
   }
@@ -320,8 +430,8 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     const espnId = String(ev.id || "");
     const awayTeam = awayC.team?.displayName || awayC.team?.name || "Away";
     const homeTeam = homeC.team?.displayName || homeC.team?.name || "Home";
-    const awayAbbr = String(awayC.team?.abbreviation || "").toUpperCase();
-    const homeAbbr = String(homeC.team?.abbreviation || "").toUpperCase();
+    const awayAbbr = canonAbbr(awayC.team?.abbreviation);
+    const homeAbbr = canonAbbr(homeC.team?.abbreviation);
     const awayLogo = espnLogo(awayC.team);
     const homeLogo = espnLogo(homeC.team);
     const matchupStr = `${awayTeam} at ${homeTeam}`;
@@ -508,8 +618,16 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
     // B. SPREAD
     if (pmSpreads.length) {
+      // Only evaluate main/near-main spreads (ask in [0.22, 0.78] or within 3.5 pts of official mainSpreadLine)
+      const mainSpreads = pmSpreads.filter((sp) => {
+        if (!isFinite(sp.ask0) || !isFinite(sp.ask1)) return false;
+        const nearMain = sp.evMainSpread != null && Math.abs(Math.abs(sp.line0) - sp.evMainSpread) <= 3.5;
+        const balancedPx = sp.ask0 >= 0.22 && sp.ask0 <= 0.78 && sp.ask1 >= 0.22 && sp.ask1 <= 0.78;
+        return nearMain || balancedPx;
+      });
+      const spPool = mainSpreads.length ? mainSpreads : pmSpreads.filter((sp) => isFinite(sp.ask0) && sp.ask0 >= 0.15 && sp.ask0 <= 0.85);
       let bestSp = null;
-      for (const sp of pmSpreads) {
+      for (const sp of spPool) {
         const t0Home = tokMatch(sp.team0, norm(homeTeam)) || (homeAbbr && sp.team0 === homeAbbr.toLowerCase());
         const homeLine = t0Home ? sp.line0 : sp.line1;
         const awayLine = -homeLine;
@@ -524,9 +642,12 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           sp, pickH, line: pickH ? homeLine : awayLine,
           modelP: pickH ? pCovHome : pCovAway,
           ask: pickH ? askHome : askAway,
-          edge: pickH ? eH : eA
+          edge: pickH ? eH : eA,
+          isExactMain: sp.evMainSpread != null && Math.abs(Math.abs(homeLine) - sp.evMainSpread) <= 0.6
         };
-        if (!bestSp || cand.edge > bestSp.edge) bestSp = cand;
+        if (!bestSp || (cand.edge > 0.015 ? cand.edge > bestSp.edge : (cand.isExactMain && !bestSp.isExactMain) || cand.edge > bestSp.edge)) {
+          bestSp = cand;
+        }
       }
       if (bestSp) {
         signals.push({
@@ -547,8 +668,15 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
     // C. TOTAL
     if (pmTotals.length) {
+      const mainTotals = pmTotals.filter((tot) => {
+        if (!isFinite(tot.ask0) || !isFinite(tot.ask1)) return false;
+        const nearMain = tot.evMainTotal != null && Math.abs(tot.totalLine - tot.evMainTotal) <= 4.0;
+        const balancedPx = tot.ask0 >= 0.22 && tot.ask0 <= 0.78 && tot.ask1 >= 0.22 && tot.ask1 <= 0.78;
+        return nearMain || balancedPx;
+      });
+      const totPool = mainTotals.length ? mainTotals : pmTotals.filter((tot) => isFinite(tot.ask0) && tot.ask0 >= 0.15 && tot.ask0 <= 0.85);
       let bestTot = null;
-      for (const tot of pmTotals) {
+      for (const tot of totPool) {
         const pOver = probOverNormal(tot.totalLine, projTotal, sigmaTotal);
         const pUnder = r4(1 - pOver);
         const askOver = tot.is0Over ? tot.ask0 : tot.ask1;
@@ -560,9 +688,12 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           tot, pickOver, line: tot.totalLine,
           modelP: pickOver ? pOver : pUnder,
           ask: pickOver ? askOver : askUnder,
-          edge: pickOver ? eO : eU
+          edge: pickOver ? eO : eU,
+          isExactMain: tot.evMainTotal != null && Math.abs(tot.totalLine - tot.evMainTotal) <= 0.6
         };
-        if (!bestTot || cand.edge > bestTot.edge) bestTot = cand;
+        if (!bestTot || (cand.edge > 0.015 ? cand.edge > bestTot.edge : (cand.isExactMain && !bestTot.isExactMain) || cand.edge > bestTot.edge)) {
+          bestTot = cand;
+        }
       }
       if (bestTot) {
         const s = bestTot.pickOver ? 1 : -1;
@@ -624,9 +755,16 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     }
 
     const pmProps = pmMarkets.filter((pm) => pm.kind === "prop" && (!pm.evSlug || !pmMl?.evSlug || pm.evSlug === pmMl.evSlug));
+    const bestPropByPlStat = new Map();
+
     for (const pm of pmProps) {
       const pl = teamRoster.find((p) => !p.isOut && tokMatch(p.name, pm.playerNorm));
       if (!pl) continue;
+
+      // Require complete multi-category stats before pricing PRA / DD / TD (never fire on 0-rebound leader fallbacks)
+      if ((pm.stat === "PRA" || pm.stat === "DD" || pm.stat === "TD") && (!pl.fullStats || pl.pts <= 0 || pl.reb <= 0 || pl.ast <= 0)) {
+        continue;
+      }
 
       let baseVal = 0;
       if (pm.stat === "PTS") baseVal = pl.pts;
@@ -647,7 +785,6 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         const pPts10 = negBinOverProb(9.5, pl.pts * oppFactor + pl.injBoost * 0.6, 11.0);
         const pReb10 = negBinOverProb(9.5, pl.reb * oppFactor + pl.injBoost * 0.25, 7.5);
         const pAst10 = negBinOverProb(9.5, pl.ast * oppFactor + pl.injBoost * 0.25, 6.0);
-        // Approximate P(at least 2 of 3 reach 10+)
         pOver = clampP((pPts10 * pReb10) + (pPts10 * pAst10) + (pReb10 * pAst10) - (2 * pPts10 * pReb10 * pAst10));
         mu = r2(pOver);
         sigma = 0.35;
@@ -677,31 +814,52 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       const eO = isFinite(askOver) ? calcNetEdge(pOver, askOver, DEFAULT_THETA) : -9;
       const eU = isFinite(askUnder) ? calcNetEdge(pUnder, askUnder, DEFAULT_THETA) : -9;
       const pickOver = isFinite(askOver) && isFinite(askUnder) ? (eO >= eU) : (pOver >= pUnder);
+      const chosenAsk = pickOver ? askOver : askUnder;
       const edge = pickOver ? eO : eU;
       const sDir = pickOver ? 1 : -1;
 
-      signals.push({
-        sigKey: `${gameKey}|PROP|${pm.slug}`, gameKey, dateIso, sport: "NBA", espnId,
-        marketCat: "PROP", marketType: pm.stat, matchup: matchupStr,
-        awayTeam, homeTeam, awayLogo, homeLogo,
-        pickLabel: pm.stat === "DD" || pm.stat === "TD"
-          ? `${pl.name} ${pickOver ? "Yes" : "No"} ${pm.stat}`
-          : `${pl.name} ${pickOver ? "Over" : "Under"} ${pm.line} ${pm.stat}`,
-        playerName: pl.name, statType: pm.stat, lineVal: pm.line, side: pickOver ? "over" : "under",
-        pmSlug: pm.slug, modelProb: r4(pickOver ? pOver : pUnder),
-        pmAsk: isFinite(pickOver ? askOver : askUnder) ? (pickOver ? askOver : askUnder) : null,
-        pmBid: pm.bid0, pmSpread: pm.bboSpread,
-        baseEdge: edge, tier: classifyEdgeTier(edge).tier,
-        distType, projMu: mu, projSigma: sigma,
-        factors: [
-          { label: "Season Average", impactPts: r2((baseVal - pm.line) * sDir), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat}` },
-          { label: "Opponent Defense", impactPts: r2(baseVal * (oppFactor - 1) * sDir), detail: `${pl.oppName} allows ${pl.oppDef} PPG` },
-          { label: "Teammate Injury Boost", impactPts: r2(usageBoost * sDir), detail: usageBoost > 0 ? "Extra touches with starter out" : "Normal rotation usage" }
-        ],
-        whatIf: { label: "Teammate-out usage bump (+10%)", deltaMargin: r2(mu * 0.10 * sDir), deltaProb: r3(0.065 * sDir) },
-        shockTag: usageBoost > 0 ? `+${r2(usageBoost)} ${pm.stat} USG BOOST` : shockTag,
-        featureVec, startMs, timeStr, isStarted
-      });
+      // Strictly ignore extreme lottery milestone rungs (< 18% or > 82% ask) where tail variance dominates
+      if (!isFinite(chosenAsk) || chosenAsk < 0.18 || chosenAsk > 0.82) continue;
+      const isExtremeRung = false;
+      const hasBbo = pm.bboSpread != null && isFinite(pm.bboSpread);
+
+      const cand = {
+        sig: {
+          sigKey: `${gameKey}|PROP|${pm.slug}`, gameKey, dateIso, sport: "NBA", espnId,
+          marketCat: "PROP", marketType: pm.stat, matchup: matchupStr,
+          awayTeam, homeTeam, awayLogo, homeLogo,
+          pickLabel: pm.stat === "DD" || pm.stat === "TD"
+            ? `${pl.name} ${pickOver ? "Yes" : "No"} ${pm.stat}`
+            : `${pl.name} ${pickOver ? "Over" : "Under"} ${pm.line} ${pm.stat}`,
+          playerName: pl.name, statType: pm.stat, lineVal: pm.line, side: pickOver ? "over" : "under",
+          pmSlug: pm.slug, modelProb: r4(pickOver ? pOver : pUnder),
+          pmAsk: isFinite(chosenAsk) ? chosenAsk : null,
+          pmBid: pm.bid0, pmSpread: pm.bboSpread,
+          baseEdge: edge, tier: classifyEdgeTier(edge).tier,
+          distType, projMu: mu, projSigma: sigma,
+          factors: [
+            { label: "Season Average", impactPts: r2((baseVal - pm.line) * sDir), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat}` },
+            { label: "Opponent Defense", impactPts: r2(baseVal * (oppFactor - 1) * sDir), detail: `${pl.oppName} allows ${pl.oppDef} PPG` },
+            { label: "Teammate Injury Boost", impactPts: r2(usageBoost * sDir), detail: usageBoost > 0 ? "Extra touches with starter out" : "Normal rotation usage" }
+          ],
+          whatIf: { label: "Teammate-out usage bump (+10%)", deltaMargin: r2(mu * 0.10 * sDir), deltaProb: r3(0.065 * sDir) },
+          shockTag: usageBoost > 0 ? `+${r2(usageBoost)} ${pm.stat} USG BOOST` : shockTag,
+          featureVec, startMs, timeStr, isStarted
+        },
+        // Ranking score: prefer non-extreme main line with live BBO and highest edge (or closest to 50/50)
+        score: (isExtremeRung ? -10 : 0) + (hasBbo ? 2 : 0) + (edge > 0.015 ? (edge * 20) : -Math.abs((chosenAsk ?? 0.5) - 0.5))
+      };
+
+      // Collapse alt-line ladder to 1 cleanest line per (player, stat)
+      const dedupKey = `${norm(pl.name)}|${pm.stat}`;
+      const prev = bestPropByPlStat.get(dedupKey);
+      if (!prev || cand.score > prev.score) {
+        bestPropByPlStat.set(dedupKey, cand);
+      }
+    }
+
+    for (const item of bestPropByPlStat.values()) {
+      signals.push(item.sig);
     }
 
     for (const sh of gameShocks) {
@@ -732,7 +890,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     matchups,
     signals,
     shocks,
-    pmSummary: `${pmRes.summary} · ${standingsCount} teams · ${poolCount} players`,
+    pmSummary: `${pmRes.summary} · ${standingsCount} teams · ${poolCount} players (${poolDiag})`,
     maintenance: pmRes.maintenance
   };
 }

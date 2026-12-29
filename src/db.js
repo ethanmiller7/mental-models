@@ -188,6 +188,8 @@ export async function getActiveGeneration(db, sport = "NBA") {
   };
 }
 
+const optNum = (v) => (v != null && v !== '' && isFinite(Number(v))) ? Number(v) : null;
+
 export async function saveTodaySlate(db, dateIso, { matchups, signals, shocks, scanMeta }) {
   const now = Date.now();
   const stmts = [];
@@ -226,16 +228,16 @@ export async function saveTodaySlate(db, dateIso, { matchups, signals, shocks, s
       s.sigKey, s.gameKey, dateIso, s.sport, s.marketCat, s.marketType, s.matchup,
       s.awayTeam, s.homeTeam, s.awayLogo || "", s.homeLogo || "", s.pickLabel,
       s.playerName || "", s.statType || "",
-      isFinite(Number(s.lineVal)) ? Number(s.lineVal) : null,
+      optNum(s.lineVal),
       s.side || "", s.pmSlug || "",
       Number(s.modelProb),
-      isFinite(Number(s.pmAsk)) ? Number(s.pmAsk) : null,
-      isFinite(Number(s.pmBid)) ? Number(s.pmBid) : null,
-      isFinite(Number(s.pmSpread)) ? Number(s.pmSpread) : null,
+      optNum(s.pmAsk),
+      optNum(s.pmBid),
+      optNum(s.pmSpread),
       Number(s.baseEdge ?? -9), s.tier || "PASS",
       s.distType || "normal",
-      isFinite(Number(s.projMu)) ? Number(s.projMu) : null,
-      isFinite(Number(s.projSigma)) ? Number(s.projSigma) : null,
+      optNum(s.projMu),
+      optNum(s.projSigma),
       JSON.stringify(s.factors || []),
       JSON.stringify(s.whatIf || null),
       s.shockTag || "",
