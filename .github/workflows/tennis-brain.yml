@@ -1,0 +1,34 @@
+name: Tennis Quant Brain ($0 Autopilot)
+
+on:
+  schedule:
+    - cron: "45 14 * * *"
+    - cron: "45 22 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-tennis-brain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      - name: Run Tennis ATP + WTA Surface Elo Brain
+        run: python engine/tennis_brain.py
+      - name: Commit updated Tennis brain snapshot
+        run: |
+          git config user.name "mental-models-bot"
+          git config user.email "mental-models-bot@users.noreply.github.com"
+          git add public/data/tennis_brain.json
+          if git diff --cached --quiet; then
+            echo "No Tennis brain changes to commit."
+          else
+            git commit -m "chore(brain): refresh Tennis ATP & WTA Surface Elo"
+            git push
+          fi
