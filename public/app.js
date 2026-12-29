@@ -8,6 +8,8 @@ const state = {
   sportFilter: "ALL",
   matchupSportFilter: "ALL",
   catFilter: "ALL",
+  sideFilter: "ALL",
+  sortBy: "EDGE",
   tierFilter: "ALL",
   showPass: false,
   search: "",
@@ -45,8 +47,16 @@ function calcEdge(modelProb, ask, theta) {
   return Number(modelProb) - c;
 }
 
-function calcMaxBuy(modelProb, theta, minEdge = 0.015) {
-  const target = Number(modelProb) - minEdge;
+function calcExpectedRoi(modelProb, ask, theta) {
+  const c = effectiveCost(ask, theta);
+  if (!isFinite(Number(modelProb)) || !isFinite(c) || c <= 0) return null;
+  return (Number(modelProb) / c) - 1;
+}
+
+function calcMaxBuy(modelProb, theta, minEdge = null) {
+  const mp = Number(modelProb);
+  const req = minEdge != null ? Number(minEdge) : (mp < 0.50 ? 0.025 : 0.015);
+  const target = mp - req;
   if (!isFinite(target) || target <= 0.01) return 0.01;
   if (target >= 0.98) return 0.98;
   const th = Number(theta);
@@ -57,18 +67,64 @@ function calcMaxBuy(modelProb, theta, minEdge = 0.015) {
   return Math.max(0.01, Math.min(0.98, (b - Math.sqrt(disc)) / (2 * th)));
 }
 
-function classifyTier(edge) {
-  if (!isFinite(edge) || edge < 0.015) return { tier: "PASS", rank: 5, cls: "tp-pass", cardCls: "" };
+function classifyTier(edge, minEdge = 0.015) {
+  if (!isFinite(edge) || edge < minEdge) return { tier: "PASS", rank: 5, cls: "tp-pass", cardCls: "" };
   if (edge >= 0.095) return { tier: "ABSOLUTELY MENTAL", rank: 1, cls: "tp-abs", cardCls: "is-abs" };
   if (edge >= 0.060) return { tier: "MENTAL", rank: 2, cls: "tp-mental", cardCls: "is-mental" };
   if (edge >= 0.035) return { tier: "REASONABLE EDGE", rank: 3, cls: "tp-reas", cardCls: "is-reas" };
   return { tier: "SMALL EDGE", rank: 4, cls: "tp-small", cardCls: "" };
 }
 
+function classifyFull(modelProb, ask, theta) {
+  const mp = Number(modelProb);
+  const hasAsk = ask != null && isFinite(Number(ask)) && Number(ask) > 0.01 && Number(ask) < 0.99;
+  const edge = hasAsk ? calcEdge(mp, ask, theta) : -9;
+  const roi = hasAsk ? calcExpectedRoi(mp, ask, theta) : null;
+
+  if (!hasAsk) {
+    return { edge: -9, roi: null, playable: false, tier: "PASS", rank: 5, cls: "tp-pass", cardCls: "",
+      category: mp >= 0.55 ? "LIKELY_WINNER_NO_ASK" : "NO_ASK",
+      catLabel: mp >= 0.55 ? "MODEL FAVORITE · NO ASK" : "AWAITING MARKET", catCls: "cb-flip" };
+  }
+  if (mp >= 0.50 && edge >= 0.015) {
+    const t = classifyTier(edge, 0.015);
+    return { edge, roi, playable: true, ...t, category: "FAVORITE_EDGE", catLabel: "FAVORITE EDGE", catCls: "cb-fav" };
+  }
+  if (mp >= 0.22 && mp < 0.50 && edge >= 0.025) {
+    const t = classifyTier(edge, 0.025);
+    return { edge, roi, playable: true, ...t, category: "UNDERDOG_VALUE", catLabel: "UNDERDOG VALUE", catCls: "cb-dog" };
+  }
+  if (mp < 0.22 && edge >= 0.015) {
+    return { edge, roi, playable: false, tier: "PASS", rank: 5, cls: "tp-pass", cardCls: "",
+      category: "LONGSHOT_WATCH", catLabel: "LONGSHOT · WATCH", catCls: "cb-long" };
+  }
+  if (mp >= 0.55) {
+    return { edge, roi, playable: false, tier: "PASS", rank: 5, cls: "tp-pass", cardCls: "",
+      category: "LIKELY_WINNER_OVERPRICED", catLabel: "LIKELY WINNER · OVERPRICED", catCls: "cb-over" };
+  }
+  if (mp >= 0.45) {
+    return { edge, roi, playable: false, tier: "PASS", rank: 5, cls: "tp-pass", cardCls: "",
+      category: "COIN_FLIP_PASS", catLabel: "COIN FLIP · PASS", catCls: "cb-flip" };
+  }
+  return { edge, roi, playable: false, tier: "PASS", rank: 5, cls: "tp-pass", cardCls: "",
+    category: "PASS_NO_EDGE", catLabel: "PASS · NO EDGE", catCls: "cb-flip" };
+}
+
 function enrichSignal(s) {
-  const edge = (s.pmAsk != null && isFinite(Number(s.pmAsk))) ? calcEdge(s.modelProb, s.pmAsk, state.theta) : -9;
-  const t = classifyTier(edge);
-  return { ...s, liveEdge: edge, liveTier: t.tier, liveRank: t.rank, tierCls: t.cls, cardCls: t.cardCls };
+  const c = classifyFull(s.modelProb, s.pmAsk, state.theta);
+  return {
+    ...s,
+    liveEdge: c.edge,
+    liveRoi: c.roi,
+    livePlayable: c.playable,
+    liveTier: c.tier,
+    liveRank: c.rank,
+    tierCls: c.cls,
+    cardCls: c.cardCls,
+    liveCategory: c.category,
+    liveCatLabel: c.catLabel,
+    liveCatCls: c.catCls
+  };
 }
 
 function toast(msg, type = "ok") {
@@ -240,15 +296,20 @@ function renderBoard() {
     .filter((s) => {
       if (state.sportFilter !== "ALL" && s.sport !== state.sportFilter) return false;
       if (state.catFilter !== "ALL" && s.marketCat !== state.catFilter) return false;
+      if (state.sideFilter !== "ALL" && s.liveCategory !== state.sideFilter) return false;
       if (state.tierFilter !== "ALL") {
         if (s.liveTier !== state.tierFilter) return false;
-      } else if (!state.showPass && s.liveTier === "PASS") {
+      } else if (!state.showPass && !s.livePlayable) {
         return false;
       }
-      if (q && !`${s.matchup} ${s.pickLabel} ${s.playerName} ${s.shockTag}`.toLowerCase().includes(q)) return false;
+      if (q && !`${s.matchup} ${s.pickLabel} ${s.playerName} ${s.shockTag} ${s.liveCatLabel}`.toLowerCase().includes(q)) return false;
       return true;
     })
-    .sort((a, b) => (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge));
+    .sort((a, b) => {
+      if (state.sortBy === "ROI") return (b.liveRoi ?? -99) - (a.liveRoi ?? -99);
+      if (state.sortBy === "TIME") return (a.startMs || 9e15) - (b.startMs || 9e15);
+      return (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge);
+    });
 
   const box = $("#boardCards");
   if (!list.length) {
@@ -261,12 +322,15 @@ function renderBoard() {
 
   box.innerHTML = list.map((s) => {
     const hasAsk = s.pmAsk != null && isFinite(s.pmAsk);
-    const maxBuy = calcMaxBuy(s.modelProb, state.theta, 0.015);
+    const maxBuy = calcMaxBuy(s.modelProb, state.theta);
+    const pillText = s.livePlayable ? s.liveTier : s.liveCatLabel;
+    const pillCls = s.livePlayable ? s.tierCls : "tp-pass";
     return `<article class="sig-card ${s.cardCls}">
       <div class="card-head">
         <div class="card-tags">
           <span class="league-chip"><span class="sp-dot" style="background:${esc(sportColor(s.sport))}"></span>${esc(s.sport)}</span>
           <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? `PROP · ${s.statType}` : s.marketType)}</span>
+          <span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span>
         </div>
         <span class="time-chip">${esc(s.timeStr)}</span>
       </div>
@@ -285,10 +349,10 @@ function renderBoard() {
 
       <div class="pick-row">
         <div class="pick-title">${esc(s.pickLabel)}</div>
-        <span class="tier-pill ${s.tierCls}">${esc(s.liveTier)}</span>
+        <span class="tier-pill ${pillCls}">${esc(pillText)}</span>
       </div>
 
-      <div class="nums-3">
+      <div class="nums-4">
         <div class="num-cell">
           <span class="num-lbl">Model Win %</span>
           <span class="num-val mono">${fmtPct(s.modelProb, 1)}</span>
@@ -300,6 +364,10 @@ function renderBoard() {
         <div class="num-cell">
           <span class="num-lbl">Net Edge</span>
           <span class="num-val mono ${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "-"}</span>
+        </div>
+        <div class="num-cell">
+          <span class="num-lbl">Est. ROI</span>
+          <span class="num-val mono ${hasAsk && s.liveRoi > 0 ? "pos" : "muted"}">${hasAsk && s.liveRoi != null ? fmtSignedPct(s.liveRoi, 1) : "-"}</span>
         </div>
       </div>
 
@@ -350,6 +418,10 @@ function renderMatchups() {
     const rowsHtml = gSigs.length
       ? gSigs.map((s) => {
           const hasAsk = s.pmAsk != null && isFinite(s.pmAsk);
+          const maxBuy = calcMaxBuy(s.modelProb, state.theta);
+          const badgeHtml = s.livePlayable
+            ? `<span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span><span class="tier-pill ${s.tierCls}">${esc(s.liveTier)}</span>`
+            : `<span class="cat-badge ${s.liveCatCls}" title="Target buy price ≤ ${fmtPct(maxBuy, 1)}">${esc(s.liveCatLabel)}</span>`;
           return `<div class="gm-row">
             <div class="gm-left">
               <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? s.statType : s.marketType)}</span>
@@ -360,7 +432,8 @@ function renderMatchups() {
               <span>Model <strong style="color:var(--text)">${fmtPct(s.modelProb, 1)}</strong></span>
               <span>PM-US <strong style="color:var(--cyan)">${hasAsk ? fmtPct(s.pmAsk, 1) : "-"}</strong></span>
               <span class="${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "No Ask"}</span>
-              <span class="tier-pill ${s.tierCls}">${esc(s.liveTier)}</span>
+              ${!s.livePlayable && s.liveCategory === "LIKELY_WINNER_OVERPRICED" ? `<span class="muted">Buy ≤ ${fmtPct(maxBuy, 1)}</span>` : ""}
+              ${badgeHtml}
               <button class="inspect-btn" data-inspect="${esc(s.sigKey)}">Visuals →</button>
             </div>
           </div>`;
@@ -391,6 +464,7 @@ function renderMatchups() {
         </div>
 
         <div class="gs-right">
+          ${g.meta?.projAwayScore && g.meta?.projHomeScore ? `<span class="proj-score-pill">Proj ${esc(g.awayAbbr)} ${g.meta.projAwayScore} – ${esc(g.homeAbbr)} ${g.meta.projHomeScore}</span>` : ""}
           <span class="time-chip">${esc(statusLabel)}</span>
           ${statusBadge}
           <span class="mono muted" style="font-size:12px;">${open ? "Hide ▴" : "Markets ▾"}</span>
@@ -457,19 +531,19 @@ function renderVisuals() {
 
   const effCost = effectiveCost(activeAsk, state.theta);
   const feeOnly = effCost - activeAsk;
-  const netEdge = adjProb - effCost;
-  const maxBuy = calcMaxBuy(adjProb, state.theta, 0.015);
-  const tInfo = classifyTier(netEdge);
+  const vCls = classifyFull(adjProb, activeAsk, state.theta);
+  const netEdge = vCls.edge;
+  const maxBuy = calcMaxBuy(adjProb, state.theta);
 
   $("#visTitle").textContent = `${sig.pickLabel} · ${sig.matchup}`;
   const tp = $("#visTierPill");
-  tp.textContent = tInfo.tier;
-  tp.className = `tier-pill ${tInfo.cls}`;
+  tp.textContent = vCls.playable ? `${vCls.catLabel} · ${vCls.tier}` : vCls.catLabel;
+  tp.className = `tier-pill ${vCls.playable ? vCls.cls : "tp-pass"}`;
 
   $("#visPriceNumbers").innerHTML = `
     <div class="num-cell"><span class="num-lbl">Model Win %</span><span class="num-val mono">${fmtPct(adjProb, 1)}</span></div>
     <div class="num-cell"><span class="num-lbl">Ask + Fee (${(feeOnly * 100).toFixed(1)}%)</span><span class="num-val mono" style="color:var(--cyan)">${fmtPct(effCost, 1)}</span></div>
-    <div class="num-cell"><span class="num-lbl">Net Edge</span><span class="num-val mono ${netEdge >= 0.015 ? "pos" : "neg"}">${fmtSignedPct(netEdge, 1)}</span></div>
+    <div class="num-cell"><span class="num-lbl">Net Edge / ROI</span><span class="num-val mono ${vCls.playable ? "pos" : "neg"}">${fmtSignedPct(netEdge, 1)} <span style="font-size:13px;opacity:0.8">(${vCls.roi != null ? fmtSignedPct(vCls.roi, 0) : "-"})</span></span></div>
   `;
 
   $("#visAskSlider").value = String((activeAsk * 100).toFixed(1));
@@ -483,9 +557,9 @@ function renderVisuals() {
     </div>
   `;
 
-  $("#visPricePlain").textContent = netEdge >= 0.015
-    ? `At ${fmtPct(activeAsk, 1)} (plus ${(feeOnly * 100).toFixed(1)}% Polymarket fee), you are buying a ${fmtPct(adjProb, 1)} chance for ${fmtPct(effCost, 1)} — clearing a ${tInfo.tier} threshold. Stop buying above ${fmtPct(maxBuy, 1)}.`
-    : `At ${fmtPct(activeAsk, 1)}, the Polymarket fee pushes your break-even cost to ${fmtPct(effCost, 1)}, leaving no playable edge against the model's ${fmtPct(adjProb, 1)}. Wait for the ask to dip to ${fmtPct(maxBuy, 1)} or lower.`;
+  $("#visPricePlain").textContent = vCls.playable
+    ? `[${vCls.catLabel}] Buying a ${fmtPct(adjProb, 1)} chance for ${fmtPct(effCost, 1)} (including ${(feeOnly * 100).toFixed(1)}% fee) yields ${fmtSignedPct(netEdge, 1)} Net Edge (${fmtSignedPct(vCls.roi, 1)} Est. ROI). Stop buying above ${fmtPct(maxBuy, 1)}.`
+    : `[${vCls.catLabel}] At ${fmtPct(activeAsk, 1)}, your fee-adjusted cost is ${fmtPct(effCost, 1)} vs model ${fmtPct(adjProb, 1)}. Wait for the ask to dip to ${fmtPct(maxBuy, 1)} or lower.`;
 
   renderSimChart(sig, adjMu, adjProb);
 
@@ -715,7 +789,7 @@ function renderLab() {
         </div>`).join("")
       : `<div class="roster-row">
           <span class="muted">Active NBA Priors: Net Rating ×${w.w_net_rating ?? 0.72} · Home Court +${w.w_home_court ?? 2.20} · Form ×${w.w_recent_form ?? 0.30} · Rest +${w.w_rest_fatigue ?? 1.40} · Injury ×${w.w_injury_shock ?? 1.00}</span>
-          <span class="mono muted">${r.settled}/10 to Gen ${latest.genNum + 1}</span>
+          <span class="mono muted">${r.fullSlateTraining?.gradedGames || 0}/15 full-slate games to Gen ${latest.genNum + 1}</span>
         </div>`;
 
     $("#labGenDetail").innerHTML = `
@@ -723,6 +797,39 @@ function renderLab() {
       ${deltasHtml}
     `;
   }
+
+  // Favorites vs Underdogs & Game Lines vs Props Splits
+  $("#labSplitStats").innerHTML = (r.splitSummary || []).map((sp) => `
+    <div class="roster-row">
+      <strong style="color:var(--text);font-size:13.5px;">${esc(sp.label)}</strong>
+      <span class="mono">${sp.wins}-${sp.losses} · Win ${sp.winPct != null ? fmtPct(sp.winPct, 1) : "-"} · ROI <strong class="${(sp.flatRoi || 0) >= 0 ? "pos" : "neg"}">${sp.flatRoi != null ? fmtSignedPct(sp.flatRoi, 1) : "-"}</strong></span>
+    </div>
+  `).join("");
+
+  // $0 Quota Health & Unbiased Full-Slate Training Telemetry
+  const ft = r.fullSlateTraining || { totalTracked: 0, gradedGames: 0, modelBrier: null, polyBrier: null };
+  const qd = r.quota || state.board?.quota || null;
+  const estWrites = qd ? Number(qd.estWrites || 0) : 0;
+  const writePct = ((estWrites / 100000) * 100).toFixed(2);
+  $("#labQuotaBadge").textContent = estWrites < 50000 ? `$0 SAFE · ${writePct}% D1` : `WATCH QUOTA · ${writePct}%`;
+  $("#labQuotaStats").innerHTML = `
+    <div class="roster-row">
+      <span>D1 Daily Writes (Free Cap: 100,000)</span>
+      <span class="mono pos">${estWrites.toLocaleString()} / 100,000 (${writePct}%)</span>
+    </div>
+    <div class="roster-row">
+      <span>Last Scan Subrequests (Cap: 50)</span>
+      <span class="mono">${qd ? `${qd.lastSubreqs} / 50 (${qd.scans} scans today)` : "Awaiting scan"}</span>
+    </div>
+    <div class="roster-row">
+      <span>Unbiased Full-Slate Games Logged</span>
+      <span class="mono">${ft.gradedGames} graded / ${ft.totalTracked} tracked (15 needed per Gen)</span>
+    </div>
+    <div class="roster-row">
+      <span>Full-Slate Brier (Model vs PM Close)</span>
+      <span class="mono">${ft.modelBrier != null ? `${ft.modelBrier.toFixed(4)} vs ${ft.polyBrier != null ? ft.polyBrier.toFixed(4) : "-"}` : "Collecting completed games"}</span>
+    </div>
+  `;
 
   // 6-Sport Modular Roster
   const reg = state.board?.sports || [];
@@ -826,6 +933,18 @@ function bindEvents() {
     state.catFilter = btn.dataset.cat;
     renderBoard();
   }));
+
+  $$("#boardSideCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    $$("#boardSideCtrl .seg").forEach((x) => x.classList.remove("active"));
+    btn.classList.add("active");
+    state.sideFilter = btn.dataset.side;
+    renderBoard();
+  }));
+
+  $("#boardSortSelect").addEventListener("change", (e) => {
+    state.sortBy = e.target.value;
+    renderBoard();
+  });
 
   $("#showPassToggle").addEventListener("change", (e) => {
     state.showPass = e.target.checked;

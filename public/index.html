@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=3.2.0" />
+  <link rel="stylesheet" href="/styles.css?v=3.3.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -141,6 +141,16 @@
                 <button class="seg" data-cat="GAME_LINE">Game Lines</button>
                 <button class="seg" data-cat="PROP">Player Props</button>
               </div>
+              <div class="seg-ctrl" id="boardSideCtrl">
+                <button class="seg active" data-side="ALL">All Plays</button>
+                <button class="seg" data-side="FAVORITE_EDGE">Favorites</button>
+                <button class="seg" data-side="UNDERDOG_VALUE">Underdog Value</button>
+              </div>
+              <select id="boardSortSelect" class="sort-select mono" aria-label="Sort Board">
+                <option value="EDGE" selected>Sort: Best Edge</option>
+                <option value="ROI">Sort: Best ROI</option>
+                <option value="TIME">Sort: Tip-Off</option>
+              </select>
               <label class="toggle-inline">
                 <input type="checkbox" id="showPassToggle" />
                 <span>Include Pass</span>
@@ -321,12 +331,36 @@
               <div class="step-box">
                 <div class="step-num mono">03</div>
                 <h4>Safe Weight Retraining</h4>
-                <p>Every 10+ newly settled games, Ridge-regularized gradient updates gently boost predictive factors and dampen noisy ones.</p>
+                <p>Every 15 newly completed games across the full NBA slate (including Pass games), Ridge-regularized updates refine weights with zero selection bias.</p>
               </div>
             </div>
 
             <div class="gen-strip" id="labGenButtons"></div>
             <div class="gen-detail" id="labGenDetail"></div>
+          </div>
+
+          <!-- FAVORITES VS UNDERDOGS SPLITS + $0 QUOTA & FULL-SLATE TRAINING -->
+          <div class="split-2">
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">PERFORMANCE BREAKDOWN</div>
+                  <h3>Favorites vs. Underdogs &amp; Markets</h3>
+                </div>
+              </div>
+              <div class="tier-stats" id="labSplitStats"></div>
+            </div>
+
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">$0 SUSTAINABILITY &amp; FULL-SLATE TRAINING</div>
+                  <h3>Quota Health &amp; Unbiased Learning</h3>
+                </div>
+                <span class="tag-mint mono" id="labQuotaBadge">$0 SAFE</span>
+              </div>
+              <div class="tier-stats" id="labQuotaStats"></div>
+            </div>
           </div>
 
           <!-- 6-SPORT MODULAR STATUS + TIER ACCURACY -->
@@ -397,6 +431,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=3.2.0"></script>
+  <script type="module" src="/app.js?v=3.3.0"></script>
 </body>
 </html>

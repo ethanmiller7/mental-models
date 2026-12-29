@@ -1,5 +1,5 @@
 /**
- * src/math.js - Mental Models V3.2 Core Math, Probability Distributions & Polymarket US Fee Engine
+ * src/math.js - Mental Models V3.3 Core Math, Probability Curves, Fee Engine & 6-Category Classifier
  */
 
 export const FEE_TIERS = {
@@ -10,14 +10,9 @@ export const FEE_TIERS = {
 };
 
 export const DEFAULT_THETA = 0.11;
-
-export const EDGE_TIERS = [
-  { id: "ABSOLUTELY MENTAL", minEdge: 0.095, rank: 1 },
-  { id: "MENTAL",            minEdge: 0.060, rank: 2 },
-  { id: "REASONABLE EDGE",   minEdge: 0.035, rank: 3 },
-  { id: "SMALL EDGE",        minEdge: 0.015, rank: 4 },
-  { id: "PASS",              minEdge: -99,   rank: 5 }
-];
+export const UNDERDOG_MIN_PROB = 0.22;
+export const UNDERDOG_MIN_EDGE = 0.025;
+export const FAVORITE_MIN_EDGE = 0.015;
 
 export const r2 = (n) => Math.round(Number(n) * 100) / 100;
 export const r3 = (n) => Math.round(Number(n) * 1000) / 1000;
@@ -42,8 +37,17 @@ export function calcNetEdge(modelProb, askPrice, theta = DEFAULT_THETA) {
   return r4(p - c);
 }
 
-export function calcMaxBuyPrice(modelProb, theta = DEFAULT_THETA, minEdge = 0.015) {
-  const targetCost = Number(modelProb) - Number(minEdge);
+export function calcExpectedRoi(modelProb, askPrice, theta = DEFAULT_THETA) {
+  const p = Number(modelProb);
+  const c = effectiveCost(askPrice, theta);
+  if (!isFinite(p) || !isFinite(c) || c <= 0) return NaN;
+  return r4((p / c) - 1);
+}
+
+export function calcMaxBuyPrice(modelProb, theta = DEFAULT_THETA, minEdge = null) {
+  const mp = Number(modelProb);
+  const reqEdge = minEdge != null ? Number(minEdge) : (mp < 0.50 ? UNDERDOG_MIN_EDGE : FAVORITE_MIN_EDGE);
+  const targetCost = mp - reqEdge;
   if (!isFinite(targetCost) || targetCost <= 0.01) return 0.01;
   if (targetCost >= 0.98) return 0.98;
   const th = Number(theta);
@@ -55,14 +59,128 @@ export function calcMaxBuyPrice(modelProb, theta = DEFAULT_THETA, minEdge = 0.01
   return r3(Math.max(0.01, Math.min(0.98, p)));
 }
 
-export function classifyEdgeTier(netEdge) {
+export function classifyEdgeTier(netEdge, minEdge = FAVORITE_MIN_EDGE) {
   const e = Number(netEdge);
-  if (!isFinite(e) || e < 0.015) return { tier: "PASS", rank: 5 };
+  if (!isFinite(e) || e < minEdge) return { tier: "PASS", rank: 5 };
   if (e >= 0.095) return { tier: "ABSOLUTELY MENTAL", rank: 1 };
   if (e >= 0.060) return { tier: "MENTAL", rank: 2 };
   if (e >= 0.035) return { tier: "REASONABLE EDGE", rank: 3 };
   return { tier: "SMALL EDGE", rank: 4 };
 }
+
+/**
+ * Complete 6-Category Signal Classification:
+ * Ensures EVERY market has an explicit, honest category based on BOTH win% and fee-adjusted edge.
+ */
+export function classifySignalFull(modelProb, askPrice, theta = DEFAULT_THETA) {
+  const mp = Number(modelProb);
+  const hasAsk = askPrice != null && isFinite(Number(askPrice)) && Number(askPrice) > 0.01 && Number(askPrice) < 0.99;
+  const netEdge = hasAsk ? calcNetEdge(mp, askPrice, theta) : -9;
+  const expRoi = hasAsk ? calcExpectedRoi(mp, askPrice, theta) : null;
+
+  if (!hasAsk) {
+    return {
+      netEdge: -9,
+      expRoi: null,
+      tier: "PASS",
+      rank: 5,
+      playable: false,
+      category: mp >= 0.55 ? "LIKELY_WINNER_NO_ASK" : "NO_ASK",
+      categoryLabel: mp >= 0.55 ? "MODEL FAVORITE · NO ASK" : "AWAITING MARKET"
+    };
+  }
+
+  // 1) Playable Favorite (Model >= 50%, Net Edge >= +1.5%)
+  if (mp >= 0.50 && netEdge >= FAVORITE_MIN_EDGE) {
+    const t = classifyEdgeTier(netEdge, FAVORITE_MIN_EDGE);
+    return {
+      netEdge, expRoi, tier: t.tier, rank: t.rank, playable: true,
+      category: "FAVORITE_EDGE",
+      categoryLabel: "FAVORITE EDGE"
+    };
+  }
+
+  // 2) Playable Underdog Value (Model 22% - 49.9%, Net Edge >= +2.5%)
+  if (mp >= UNDERDOG_MIN_PROB && mp < 0.50 && netEdge >= UNDERDOG_MIN_EDGE) {
+    const t = classifyEdgeTier(netEdge, UNDERDOG_MIN_EDGE);
+    return {
+      netEdge, expRoi, tier: t.tier, rank: t.rank, playable: true,
+      category: "UNDERDOG_VALUE",
+      categoryLabel: "UNDERDOG VALUE"
+    };
+  }
+
+  // 3) Volatile Longshot (Model < 22%, positive edge — never locks into Public Record)
+  if (mp < UNDERDOG_MIN_PROB && netEdge >= FAVORITE_MIN_EDGE) {
+    return {
+      netEdge, expRoi, tier: "PASS", rank: 5, playable: false,
+      category: "LONGSHOT_WATCH",
+      categoryLabel: "LONGSHOT · WATCH"
+    };
+  }
+
+  // 4) High-Probability Favorite that is Overpriced after Polymarket fees
+  if (mp >= 0.55) {
+    return {
+      netEdge, expRoi, tier: "PASS", rank: 5, playable: false,
+      category: "LIKELY_WINNER_OVERPRICED",
+      categoryLabel: "LIKELY WINNER · OVERPRICED"
+    };
+  }
+
+  // 5) Coin Flip (45% - 54.9%, no edge)
+  if (mp >= 0.45) {
+    return {
+      netEdge, expRoi, tier: "PASS", rank: 5, playable: false,
+      category: "COIN_FLIP_PASS",
+      categoryLabel: "COIN FLIP · PASS"
+    };
+  }
+
+  // 6) No-Edge Underdog
+  return {
+    netEdge, expRoi, tier: "PASS", rank: 5, playable: false,
+    category: "PASS_NO_EDGE",
+    categoryLabel: "PASS · NO EDGE"
+  };
+}
+
+/**
+ * Anti-Fake-Edge Bayesian Market Shrinkage (Log-Odds Pooling):
+ * Anchors raw model probability toward liquid Polymarket US fair midpoints so unmodeled news
+ * (rest, rotation tweaks, coaching matchups) doesn't show up as fake +20% edges.
+ * Shrinkage drops automatically when a confirmed OUT injury shock explains the gap.
+ */
+export function shrinkTowardMarket(rawProb, marketFairProb, { bboSpread = null, hasConfirmedOutShock = false, marketCat = "GAME_LINE" } = {}) {
+  const rp = clampP(rawProb, 0.03, 0.97);
+  const mp = Number(marketFairProb);
+  if (!isFinite(mp) || mp <= 0.03 || mp >= 0.97) {
+    return { prob: r4(rp), marketWeight: 0, divergence: 0 };
+  }
+
+  const isTightBook = bboSpread != null && isFinite(Number(bboSpread)) && Number(bboSpread) <= 0.04;
+  let wMkt = marketCat === "PROP" ? 0.35 : 0.32;
+  if (!isTightBook) wMkt *= 0.60;
+  if (hasConfirmedOutShock) wMkt *= 0.35; // Trust model shock faster than a stale book
+
+  // Extra caution on extreme unexplained divergences (> 14% gap with no confirmed OUT shock)
+  const rawGap = Math.abs(rp - mp);
+  if (!hasConfirmedOutShock && rawGap > 0.14) {
+    wMkt = Math.min(0.55, wMkt + 0.15);
+  }
+
+  const logit = (x) => Math.log(x / (1 - x));
+  const invLogit = (z) => 1 / (1 + Math.exp(-z));
+  const pooled = clampP(invLogit(((1 - wMkt) * logit(rp)) + (wMkt * logit(mp))), 0.03, 0.97);
+
+  return {
+    prob: r4(pooled),
+    marketWeight: r2(wMkt),
+    divergence: r4(rp - mp)
+  };
+}
+
+/* ========================= PROBABILITY DISTRIBUTIONS ========================= */
 
 export function erf(x) {
   const sign = x < 0 ? -1 : 1;
@@ -117,6 +235,8 @@ export function negBinOverProb(line, mu, dispersionR = 8.0) {
   }
   return clampP(1 - cdf);
 }
+
+/* ========================= TIMEZONE & MATCHING HELPERS ========================= */
 
 export function getCstParts(dateObj = new Date()) {
   const fmt = new Intl.DateTimeFormat("en-US", {

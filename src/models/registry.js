@@ -1,5 +1,5 @@
 /**
- * src/models/registry.js - Modular 6-Sport Engine Registry
+ * src/models/registry.js - Modular 6-Sport Engine Registry (V3.3)
  */
 
 export const SPORT_REGISTRY = [
@@ -8,7 +8,7 @@ export const SPORT_REGISTRY = [
     name: "NBA",
     active: true,
     markets: ["ML", "Spread", "Total", "Player Props"],
-    modelDesc: "Bottom-up Net Rating + Pace + Full-Roster Props + Injury Shock Redistribution",
+    modelDesc: "Calibrated Bottom-Up Ratings + Bayesian Market Shrinkage + Full-Roster Props + Injury Shocks",
     color: "#F97316"
   },
   {
@@ -16,7 +16,7 @@ export const SPORT_REGISTRY = [
     name: "MCBB",
     active: false,
     markets: ["ML", "Spread", "Total"],
-    modelDesc: "Plug-in Ready · College Game Lines Only (Efficiency & Tempo)",
+    modelDesc: "Plug-in Ready · College Game Lines Only (SOS Efficiency & Tempo)",
     color: "#3B82F6"
   },
   {

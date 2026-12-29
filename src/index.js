@@ -1,10 +1,11 @@
 /**
- * src/index.js - Mental Models V3.2 Audited Cloudflare Worker (Zero-API + Self-Learning)
+ * src/index.js - Mental Models V3.3 $0-Hardened Cloudflare Worker
  */
 
 import {
   ensureSchema, getActiveGeneration, getBoardPayload, getRecordAndLabPayload,
-  getTodayScheduleForCadence, kvGetJson, lockSignalsAndTrackClose, saveTodaySlate
+  getTodayScheduleForCadence, kvGetJson, lockSignalsAndTrackClose,
+  saveSportSlateSnapshot, trackDailyQuota
 } from "./db.js";
 import { runGradingAndLearning } from "./grading.js";
 import { isHotWindowActive } from "./lockEngine.js";
@@ -12,7 +13,7 @@ import { DEFAULT_THETA, SubrequestBudget, getCstParts, prevYmd } from "./math.js
 import { runNbaModel } from "./models/nba.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.2.2";
+const VERSION = "3.3.0";
 
 function jsonResp(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -25,6 +26,7 @@ function jsonResp(data, status = 200) {
 }
 
 async function runSlateScan(db) {
+  const t0 = Date.now();
   await ensureSchema(db);
   const cst = getCstParts();
   const prev = prevYmd(cst.ymd);
@@ -33,10 +35,11 @@ async function runSlateScan(db) {
 
   const nbaRes = await runNbaModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget);
 
-  await saveTodaySlate(db, cst.dateIso, {
+  const saveStats = await saveSportSlateSnapshot(db, "NBA", cst.dateIso, {
     matchups: nbaRes.matchups,
     signals: nbaRes.signals,
     shocks: nbaRes.shocks,
+    trainingGames: nbaRes.trainingGames,
     scanMeta: {
       dateIso: cst.dateIso,
       pTime: cst.timeStr,
@@ -50,6 +53,12 @@ async function runSlateScan(db) {
   });
 
   const lockStats = await lockSignalsAndTrackClose(db, cst.dateIso, nbaRes.signals, nbaRes.shocks, gen.genNum, Date.now());
+  const durationMs = Date.now() - t0;
+  const quota = await trackDailyQuota(db, cst.dateIso, {
+    writesAdded: (saveStats.writesUsed || 0) + (lockStats.writesUsed || 0),
+    subrequestsUsed: budget.used,
+    durationMs
+  });
 
   return {
     ok: true,
@@ -61,6 +70,7 @@ async function runSlateScan(db) {
     shocks: nbaRes.shocks.length,
     pmSummary: nbaRes.pmSummary,
     lockStats,
+    quota,
     subrequests: budget.summary()
   };
 }
@@ -98,8 +108,11 @@ export default {
         }
 
         if (path === "/api/health" && request.method === "GET") {
-          const meta = await kvGetJson(env.DB, "LAST_SCAN_META", null);
-          const gen = await getActiveGeneration(env.DB, "NBA");
+          const [meta, gen, quota] = await Promise.all([
+            kvGetJson(env.DB, "LAST_SCAN_META", null),
+            getActiveGeneration(env.DB, "NBA"),
+            kvGetJson(env.DB, "D1_QUOTA_DAY", null)
+          ]);
           return jsonResp({
             ok: true,
             version: VERSION,
@@ -107,6 +120,7 @@ export default {
             cstTime: cst.timeStr,
             activeGeneration: gen.genNum,
             activeSports: SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id),
+            quota,
             lastScan: meta
           });
         }
@@ -120,7 +134,7 @@ export default {
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
-    return new Response("Mental Models V3.2 Worker Online", { status: 200 });
+    return new Response("Mental Models V3.3 Worker Online", { status: 200 });
   },
 
   async scheduled(event, env, ctx) {
