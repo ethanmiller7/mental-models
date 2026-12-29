@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.0.1" />
+  <link rel="stylesheet" href="/styles.css?v=4.1.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -212,16 +212,22 @@
             </div>
           </div>
 
-          <!-- PICK EXPLORER (3 SPACIOUS CARDS) -->
+          <!-- PICK EXPLORER (4 BESPOKE STATE-OF-THE-ART ANALYTICS PANELS) -->
           <div id="visExplorerPane" class="vis-grid">
-            <!-- CARD 1: PRICE CHECK & MAX BUY PRICE -->
-            <div class="vis-card">
+            <!-- CARD 1: PRICE CHECK, BREAK-EVEN GAUGE & MAX BUY PRICE -->
+            <div class="vis-card vis-card-hero">
               <div class="vis-card-head">
-                <div>
-                  <div class="mini-lbl">1 · PRICE CHECK &amp; MAX BUY PRICE</div>
-                  <h3 id="visTitle">Select a pick above</h3>
+                <div style="display:flex;align-items:center;gap:10px;min-width:0;">
+                  <span id="visSportLogo" class="vis-sport-emblem"></span>
+                  <div style="min-width:0;">
+                    <div class="mini-lbl" id="visMarketEyebrow">1 · LIVE PRICE CHECK &amp; MAX BUY</div>
+                    <h3 id="visTitle">Select a pick above</h3>
+                  </div>
                 </div>
-                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><span class="proj-score-pill hidden" id="visProjScorePill"></span><span class="tier-pill" id="visTierPill">PASS</span></div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <span class="proj-score-pill hidden" id="visProjScorePill"></span>
+                  <span class="tier-pill" id="visTierPill">PASS</span>
+                </div>
               </div>
 
               <div class="price-summary-row" id="visPriceNumbers"></div>
@@ -243,36 +249,54 @@
               <p class="plain-note" id="visPricePlain"></p>
             </div>
 
-            <!-- CARD 2: 10,000-GAME SIMULATION -->
+            <!-- CARD 2: PICK-SPECIFIC INTERACTIVE VISUAL (BESPOKE PER SPORT & MARKET) -->
             <div class="vis-card">
               <div class="vis-card-head">
                 <div>
-                  <div class="mini-lbl">2 · 10,000-SIMULATION OUTCOME SPREAD</div>
+                  <div class="mini-lbl" id="visSimEyebrow">2 · PICK-SPECIFIC OUTCOME VISUAL</div>
                   <h3 id="visSimHeadline">Outcome Distribution</h3>
                 </div>
                 <button class="ghost-btn" id="mathToggleBtn">Show Math Formula</button>
               </div>
 
               <div class="sim-svg-wrap" id="visSimChart"></div>
-              <div class="sim-legend">
-                <span><i class="swatch sw-hit"></i>Hit Zone (Pick Wins)</span>
-                <span><i class="swatch sw-miss"></i>Miss Zone</span>
-                <span class="mono" id="visRangeText">80% Range: -</span>
+              <div class="sim-legend" id="visSimLegend">
+                <span><i class="swatch sw-hit"></i>Cashes Pick</span>
+                <span><i class="swatch sw-miss"></i>Misses Pick</span>
+                <span class="mono" id="visRangeText">Range: -</span>
               </div>
               <div class="math-drawer hidden mono" id="visMathFormula"></div>
             </div>
 
-            <!-- CARD 3: WHY THE MODEL SEES THIS EDGE + WHAT-IF SWITCH -->
+            <!-- CARD 3: DEEP MATCHUP / SPORT-NATIVE VISUALIZER -->
+            <div class="vis-card vis-card-wide" id="visDeepCard">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl" id="visDeepEyebrow">3 · MATCHUP &amp; SCENARIO INTELLIGENCE</div>
+                  <h3 id="visDeepTitle">Sport-Specific Deep Breakdown</h3>
+                </div>
+                <span class="tag-amethyst mono" id="visDeepBadge">LIVE MODEL</span>
+              </div>
+              <div id="visDeepBody" class="deep-vis-body"></div>
+            </div>
+
+            <!-- CARD 4: PLAIN-ENGLISH TUG-OF-WAR EDGE BREAKDOWN + WHAT-IF -->
             <div class="vis-card vis-card-wide">
               <div class="vis-card-head">
                 <div>
-                  <div class="mini-lbl">3 · WHY THE MODEL SEES THIS EDGE</div>
-                  <h3>Key Drivers &amp; What-If Scenario</h3>
+                  <div class="mini-lbl">4 · PLAIN-ENGLISH EDGE BREAKDOWN</div>
+                  <h3 id="visEdgeHeadline">Why the Model Likes This Pick</h3>
                 </div>
                 <label class="whatif-switch" id="visWhatIfWrap">
                   <input type="checkbox" id="visWhatIfToggle" />
                   <span id="visWhatIfLabel">Simulate What-If Scenario</span>
                 </label>
+              </div>
+              <div class="edge-story-box" id="visEdgeStory">Select any pick to see an instant plain-English explanation of what helps or hurts it.</div>
+              <div class="tug-header mono">
+                <span class="neg">← HURTS YOUR PICK</span>
+                <span class="muted">NEUTRAL (0)</span>
+                <span class="pos">HELPS YOUR PICK →</span>
               </div>
               <div class="factors-list" id="visFactorsList"></div>
             </div>
@@ -291,13 +315,29 @@
           </div>
         </section>
 
-        <!-- ==================== TAB 4: SHOCKS (INJURY & SCRATCH RADAR) ==================== -->
+        <!-- ==================== TAB 4: SHOCKS (CATEGORIZED & SORTABLE INJURY RADAR) ==================== -->
         <section class="view" id="view-shocks">
           <div class="view-intro">
             <div>
               <h2>Live Injury &amp; Scratch Radar</h2>
-              <p>Tracks Out, Doubtful, and Questionable rotation players, exact point-spread shifts, and teammate usage boosts.</p>
+              <p>Plain-English lineup impact: shows <strong>which team gets weaker</strong>, <strong>who benefits</strong>, win-chance swing, and teammate boosts.</p>
             </div>
+            <span class="tag-amethyst mono" id="shocksCountPill">0 active shocks</span>
+          </div>
+          <div class="filter-bar">
+            <div class="sport-pills" id="shocksSportPills"></div>
+            <div class="seg-ctrl" id="shocksStatusCtrl">
+              <button class="seg active" data-shstatus="ALL">All Statuses</button>
+              <button class="seg" data-shstatus="OUT">OUT</button>
+              <button class="seg" data-shstatus="DOUBTFUL">Doubtful</button>
+              <button class="seg" data-shstatus="QUESTIONABLE">Questionable</button>
+            </div>
+            <select id="shocksSortSelect" class="sort-select mono" aria-label="Sort Shocks">
+              <option value="IMPACT" selected>Sort: Biggest Impact</option>
+              <option value="OUT_FIRST">Sort: Confirmed OUT First</option>
+              <option value="TIME">Sort: Soonest Game</option>
+              <option value="SPORT">Sort: By Sport</option>
+            </select>
           </div>
           <div class="cards-grid" id="shocksContainer">
             <div class="empty-card">Checking live ESPN injury reports...</div>
@@ -329,6 +369,42 @@
             </div>
           </div>
 
+          <!-- RESULTS PERFORMANCE VISUALS SUITE -->
+          <div class="results-vis-grid">
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">CUMULATIVE PERFORMANCE</div>
+                  <h3>Flat-Unit Equity Curve</h3>
+                </div>
+                <span class="mono muted" id="labEquityMeta">Awaiting settled picks</span>
+              </div>
+              <div class="sim-svg-wrap" id="labEquitySvg"></div>
+            </div>
+
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">SPORT-BY-SPORT EDGE</div>
+                  <h3>Net ROI &amp; Win Rate by League</h3>
+                </div>
+                <span class="mono muted" id="labSportPerfMeta">6 active sports</span>
+              </div>
+              <div class="sport-perf-wrap" id="labSportPerfSvg"></div>
+            </div>
+
+            <div class="vis-card vis-card-wide">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">PROBABILITY ACCURACY AUDIT</div>
+                  <h3>Model Calibration Reliability (Predicted Win % vs. Actual Win %)</h3>
+                </div>
+                <span class="mono muted" id="labCalMeta">Closer to dashed 45° line = sharper calibration</span>
+              </div>
+              <div class="sim-svg-wrap" id="labCalSvg"></div>
+            </div>
+          </div>
+
           <!-- 3-STEP SELF-LEARNING EXPLAINER -->
           <div class="vis-card">
             <div class="vis-card-head">
@@ -352,7 +428,7 @@
               <div class="step-box">
                 <div class="step-num mono">03</div>
                 <h4>Safe Weight Retraining</h4>
-                <p>Every 15 newly completed games across the full NBA slate (including Pass games), Ridge-regularized updates refine weights with zero selection bias.</p>
+                <p>Across all 6 active sports (NBA/NHL 15g · NFL/CFB 12g · Tennis 20m · MCBB 25g), rolling Ridge updates refine weights with zero selection bias.</p>
               </div>
             </div>
 
@@ -502,6 +578,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.0.1"></script>
+  <script type="module" src="/app.js?v=4.1.0"></script>
 </body>
 </html>

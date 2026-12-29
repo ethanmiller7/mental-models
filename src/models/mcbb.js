@@ -296,7 +296,8 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
       pmAsk: isFinite(mlAsk) ? mlAsk : null, pmBid: mlBid, pmSpread: mlSpread,
       baseEdge: mlCls.netEdge, expRoi: mlCls.expRoi, tier: mlCls.tier,
       signalCategory: mlCls.category, categoryLabel: mlCls.categoryLabel,
-      projScore, distType: "normal_margin", projMu: pickHomeMl ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
+      projScore, vis: { homeAbbr, awayAbbr, homeNet: hNet, awayNet: aNet, homeOff: hOff, awayOff: aOff, homeDef: hDef, awayDef: aDef, rawMargin: projHomeMargin, rawTotal: projTotal },
+      distType: "normal_margin", projMu: pickHomeMl ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
       factors: buildGameFactors(pickHomeMl, { ...shrinkH, rawProb: mlRawP, prob: mlModelP }),
       whatIf: buildGameWhatIf(pickHomeMl), shockTag: isNeutral ? "NEUTRAL SITE" : "", featureVec, startMs, timeStr, isStarted: false
     });
@@ -415,7 +416,8 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
           pmAsk: isFinite(ask) ? ask : null, pmBid: tot.bid0, pmSpread: tot.bboSpread,
           baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
           signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-          projScore, distType: "normal_total", projMu: projTotal, projSigma: sigmaTotal,
+          projScore, vis: { homeAbbr, awayAbbr, homeNet: hNet, awayNet: aNet, homeOff: hOff, awayOff: aOff, homeDef: hDef, awayDef: aDef, rawMargin: projHomeMargin, rawTotal: projTotal },
+          distType: "normal_total", projMu: calTotSynced, projSigma: sigmaTotal,
           factors: [
             { label: "SOS Combined Scoring", impactPts: r2((projTotal - tot.totalLine) * s), detail: `Model projects ${projTotal} pts vs ${tot.totalLine}` },
             { label: "Defense Allowed", impactPts: r2(((hDef + aDef) / 2 - lgPpg) * s), detail: `${homeAbbr} allows ${hDef} · ${awayAbbr} allows ${aDef}` },

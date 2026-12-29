@@ -13,6 +13,9 @@ const state = {
   sortBy: "EDGE",
   matchupSubcatFilter: "ALL",
   matchupSortBy: "TIME",
+  shocksSportFilter: "ALL",
+  shocksStatusFilter: "ALL",
+  shocksSortBy: "IMPACT",
   tierFilter: "ALL",
   showPass: false,
   search: "",
@@ -222,9 +225,41 @@ function getProjScoreDisplay(obj) {
   return "";
 }
 
-function sportColor(sportId) {
-  const sp = (state.board?.sports || []).find((x) => x.id === sportId);
-  return sp?.color || "#F97316";
+const OFFICIAL_SPORT_LOGOS = {
+  NBA:    "https://a.espncdn.com/i/teamlogos/leagues/500/nba.png",
+  NFL:    "https://a.espncdn.com/i/teamlogos/leagues/500/nfl.png",
+  NHL:    "https://a.espncdn.com/i/teamlogos/leagues/500/nhl.png",
+  MCBB:   "https://a.espncdn.com/i/teamlogos/ncaa/500/ncaa.png",
+  CFB:    "https://a.espncdn.com/redesign/assets/img/icons/NCAASports_Football.png",
+  TENNIS: ""
+};
+
+function sportFallbackSvg(sportId) {
+  const id = String(sportId || "").toUpperCase();
+  if (id === "TENNIS") {
+    return `<svg class="sp-logo-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="#BEF264" stroke="#65A30D" stroke-width="1.5"/><path d="M5.2 6.8C8.4 9.2 8.4 14.8 5.2 17.2M18.8 6.8C15.6 9.2 15.6 14.8 18.8 17.2" fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round"/></svg>`;
+  }
+  if (id === "CFB" || id === "NFL") {
+    return `<svg class="sp-logo-svg" viewBox="0 0 24 24" aria-hidden="true"><ellipse cx="12" cy="12" rx="9.5" ry="6.2" transform="rotate(-25 12 12)" fill="#92400E" stroke="#F59E0B" stroke-width="1.4"/><path d="M8.5 13.6L15.5 10.4M10.4 10.7L11.7 13.5M12.3 9.8L13.6 12.6" stroke="#FFF" stroke-width="1.5" stroke-linecap="round"/></svg>`;
+  }
+  if (id === "NHL") {
+    return `<svg class="sp-logo-svg" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3L20 6.5V12.5C20 17 16.5 20 12 21.5C7.5 20 4 17 4 12.5V6.5L12 3Z" fill="#1E293B" stroke="#94A3B8" stroke-width="1.5"/><text x="12" y="14.5" text-anchor="middle" fill="#FFF" font-size="7.5" font-weight="800" font-family="Inter,sans-serif">NHL</text></svg>`;
+  }
+  if (id === "MCBB" || id === "NBA") {
+    return `<svg class="sp-logo-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.5" fill="#EA580C" stroke="#FDBA74" stroke-width="1.4"/><path d="M2.8 12H21.2M12 2.8V21.2M5.5 5.8C8.5 8.8 8.5 15.2 5.5 18.2M18.5 5.8C15.5 8.8 15.5 15.2 18.5 18.2" fill="none" stroke="#1E1B4B" stroke-width="1.3"/></svg>`;
+  }
+  return `<svg class="sp-logo-svg" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9" fill="#A855F7"/></svg>`;
+}
+
+function sportLogoHtml(sportId) {
+  const id = String(sportId || "").toUpperCase();
+  const spObj = (state.board?.sports || []).find((x) => x.id === id);
+  const url = spObj?.logo || OFFICIAL_SPORT_LOGOS[id] || "";
+  if (url && /^https:\/\//i.test(url)) {
+    const fb = sportFallbackSvg(id).replace(/"/g, "&quot;");
+    return `<span class="sp-logo-wrap"><img class="sp-logo-img" src="${esc(url)}" alt="${esc(id)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentElement.innerHTML='${fb}'" /></span>`;
+  }
+  return `<span class="sp-logo-wrap">${sportFallbackSvg(id)}</span>`;
 }
 
 function renderLockPill(s) {
@@ -343,13 +378,14 @@ function renderSportPills() {
     `<button class="sp-pill ${activeVal === "ALL" ? "active" : ""}" data-sport="ALL">All Sports</button>`,
     ...sports.map((sp) => `
       <button class="sp-pill ${activeVal === sp.id ? "active" : ""} ${sp.active ? "" : "soon"}" data-sport="${esc(sp.id)}" title="${esc(sp.modelDesc)}">
-        <span class="sp-dot" style="background:${esc(sp.color)}"></span>${esc(sp.name)}${sp.active ? "" : " · Next"}
+        ${sportLogoHtml(sp.id)}<span>${esc(sp.name)}</span>${sp.active ? "" : " · Next"}
       </button>
     `)
   ].join("");
 
   $("#boardSportPills").innerHTML = makePills(state.sportFilter);
   $("#matchupSportPills").innerHTML = makePills(state.matchupSportFilter);
+  if ($("#shocksSportPills")) $("#shocksSportPills").innerHTML = makePills(state.shocksSportFilter);
 
   $$("#boardSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
     state.sportFilter = btn.dataset.sport;
@@ -360,6 +396,11 @@ function renderSportPills() {
     state.matchupSportFilter = btn.dataset.sport;
     renderSportPills();
     renderMatchups();
+  }));
+  $$("#shocksSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
+    state.shocksSportFilter = btn.dataset.sport;
+    renderSportPills();
+    renderShocks();
   }));
 }
 
@@ -434,7 +475,7 @@ function renderBoard() {
     return `<article class="sig-card ${s.cardCls}">
       <div class="card-head">
         <div class="card-tags">
-          <span class="league-chip"><span class="sp-dot" style="background:${esc(sportColor(s.sport))}"></span>${esc(s.sport)}</span>
+          <span class="league-chip">${sportLogoHtml(s.sport)}<span>${esc(s.sport)}</span></span>
           <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? `PROP · ${s.statType}` : s.marketType)}</span>
           <span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span>
         </div>
@@ -567,7 +608,7 @@ function renderMatchups() {
     return `<div class="game-card ${best ? "has-edge" : ""}">
       <div class="game-summary" data-game-toggle="${esc(g.gameKey)}">
         <div class="gs-teams">
-          <span class="league-chip"><span class="sp-dot" style="background:${esc(sportColor(g.sport))}"></span>${esc(g.sport)}</span>
+          <span class="league-chip">${sportLogoHtml(g.sport)}<span>${esc(g.sport)}</span></span>
           <div class="gs-team">
             <div class="logo-box">${logoHtml(g.awayLogo, g.awayTeam)}</div>
             <div>
@@ -617,37 +658,42 @@ function renderMatchups() {
 /* ==================== TAB 3: VISUALS STUDIO ==================== */
 
 function renderVisuals() {
-  const slate = getPreGameSlate();
-  if (!slate.signals.length) {
-    $("#visPickSelect").innerHTML = `<option value="">No upcoming pre-game markets right now</option>`;
-    $("#visTitle").textContent = "No pre-game markets available (live & settled games hidden)";
+  const all = getPreGameSlate().signals.map(enrichSignal)
+    .sort((a, b) => (a.liveRank - b.liveRank) || (b.liveEdge - a.liveEdge));
+  const sel = $("#visPickSelect");
+
+  if (!all.length) {
+    sel.innerHTML = `<option value="">No picks loaded yet</option>`;
+    $("#visTitle").textContent = "Awaiting live pre-game data";
     $("#visPriceNumbers").innerHTML = "";
-    $("#visSimChart").innerHTML = `<div class="empty-card">All today's games have tipped off or finished. Check back when tomorrow's pre-game slate opens.</div>`;
+    $("#visSimChart").innerHTML = `<div class="empty-card">No pre-game markets available right now.</div>`;
+    if ($("#visDeepBody")) $("#visDeepBody").innerHTML = "";
     $("#visFactorsList").innerHTML = "";
     return;
   }
 
-  const all = slate.signals.map(enrichSignal).sort((a, b) => (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge));
-  const sel = $("#visPickSelect");
-  if (!state.selectedSigKey || !all.some((x) => x.sigKey === state.selectedSigKey)) {
+  if (!state.selectedSigKey || !all.some((s) => s.sigKey === state.selectedSigKey)) {
     state.selectedSigKey = all[0].sigKey;
+    state.simAskOverride = null;
+    state.whatIfActive = false;
   }
 
   sel.innerHTML = all.map((s) => {
-    const tag = s.pmAsk != null ? `${fmtSignedPct(s.liveEdge, 1)} · ${s.liveTier}` : "Model Only";
-    return `<option value="${esc(s.sigKey)}" ${s.sigKey === state.selectedSigKey ? "selected" : ""}>${esc(s.sport)} · ${esc(s.pickLabel)} (${esc(tag)})</option>`;
+    const tag = s.liveEdge > -5 ? `${fmtSignedPct(s.liveEdge, 1)} · ${s.liveTier}` : "No Ask";
+    return `<option value="${esc(s.sigKey)}" ${s.sigKey === state.selectedSigKey ? "selected" : ""}>[${esc(s.sport)}] ${esc(s.pickLabel)} (${tag})</option>`;
   }).join("");
 
-  $("#visExplorerPane").classList.toggle("hidden", state.visMode !== "EXPLORER");
-  $("#visMapPane").classList.toggle("hidden", state.visMode !== "MAP");
+  const isMap = state.visMode === "MAP";
+  $("#visExplorerPane").classList.toggle("hidden", isMap);
+  $("#visMapPane").classList.toggle("hidden", !isMap);
 
-  if (state.visMode === "MAP") {
+  if (isMap) {
     renderSlateMap(all);
     return;
   }
 
-  const sig = all.find((x) => x.sigKey === state.selectedSigKey) || all[0];
-  const baseAsk = (sig.pmAsk != null && isFinite(sig.pmAsk)) ? sig.pmAsk : Math.max(0.05, Math.min(0.95, sig.modelProb - 0.02));
+  const sig = all.find((s) => s.sigKey === state.selectedSigKey) || all[0];
+  const baseAsk = (sig.pmAsk != null && isFinite(sig.pmAsk)) ? sig.pmAsk : Math.max(0.10, Math.min(0.90, sig.modelProb));
   const activeAsk = state.simAskOverride != null ? state.simAskOverride : baseAsk;
 
   let adjProb = sig.modelProb;
@@ -663,6 +709,11 @@ function renderVisuals() {
   const netEdge = vCls.edge;
   const maxBuy = calcMaxBuy(adjProb, state.theta);
 
+  if ($("#visSportLogo")) $("#visSportLogo").innerHTML = sportLogoHtml(sig.sport);
+  if ($("#visMarketEyebrow")) {
+    const sub = sig.marketCat === "PROP" ? `PLAYER PROP · ${sig.statType || sig.marketType}` : `GAME LINE · ${sig.marketType}`;
+    $("#visMarketEyebrow").textContent = `1 · ${sig.sport} ${sub} · LIVE PRICE CHECK`;
+  }
   $("#visTitle").textContent = `${sig.pickLabel} · ${sig.matchup}`;
   const psEl = $("#visProjScorePill");
   const psText = getProjScoreDisplay(sig);
@@ -677,7 +728,7 @@ function renderVisuals() {
   $("#visPriceNumbers").innerHTML = `
     <div class="num-cell"><span class="num-lbl">Model Win %</span><span class="num-val mono">${fmtPct(adjProb, 1)}</span></div>
     <div class="num-cell"><span class="num-lbl">Ask + Fee (${(feeOnly * 100).toFixed(1)}%)</span><span class="num-val mono" style="color:var(--cyan)">${fmtPct(effCost, 1)}</span></div>
-    <div class="num-cell"><span class="num-lbl">Net Edge / ROI</span><span class="num-val mono ${vCls.playable ? "pos" : "neg"}">${fmtSignedPct(netEdge, 1)} <span style="font-size:13px;opacity:0.8">(${vCls.roi != null ? fmtSignedPct(vCls.roi, 0) : "-"})</span></span></div>
+    <div class="num-cell"><span class="num-lbl">Net Edge / ROI</span><span class="num-val mono ${vCls.playable ? "pos" : "neg"}">${fmtSignedPct(netEdge, 1)} <span style="font-size:12px;opacity:0.85">(${vCls.roi != null ? fmtSignedPct(vCls.roi, 0) : "-"})</span></span></div>
   `;
 
   $("#visAskSlider").value = String((activeAsk * 100).toFixed(1));
@@ -692,12 +743,458 @@ function renderVisuals() {
   `;
 
   $("#visPricePlain").textContent = vCls.playable
-    ? `[${vCls.catLabel}] Buying a ${fmtPct(adjProb, 1)} chance for ${fmtPct(effCost, 1)} (including ${(feeOnly * 100).toFixed(1)}% fee) yields ${fmtSignedPct(netEdge, 1)} Net Edge (${fmtSignedPct(vCls.roi, 1)} Est. ROI). Stop buying above ${fmtPct(maxBuy, 1)}.`
-    : `[${vCls.catLabel}] At ${fmtPct(activeAsk, 1)}, your fee-adjusted cost is ${fmtPct(effCost, 1)} vs model ${fmtPct(adjProb, 1)}. Wait for the ask to dip to ${fmtPct(maxBuy, 1)} or lower.`;
+    ? `Plain English: You are paying ${fmtPct(effCost, 1)} (including the ${(feeOnly * 100).toFixed(1)}% Polymarket fee) for a pick the model wins ${fmtPct(adjProb, 1)} of the time — a ${fmtSignedPct(netEdge, 1)} net edge (${fmtSignedPct(vCls.roi, 1)} est. ROI). Stop buying above ${fmtPct(maxBuy, 1)}.`
+    : `Plain English: At ${fmtPct(activeAsk, 1)}, your all-in cost is ${fmtPct(effCost, 1)} vs. model win chance of ${fmtPct(adjProb, 1)}. Pass unless the price dips to ${fmtPct(maxBuy, 1)} or better.`;
 
-  renderSimChart(sig, adjMu, adjProb);
+  renderBespokePrimaryVisual(sig, adjMu, adjProb, activeAsk);
+  renderBespokeDeepVisual(sig, adjMu, adjProb, activeAsk);
+  renderPlainEnglishFactors(sig, adjProb, activeAsk, effCost, vCls);
+}
 
-  // Factors + What-If
+/* ---------- Bespoke Primary Visual per Sport & Market Type ---------- */
+
+function exactPoissonPmf(lam, kMax) {
+  const l = Math.max(0.05, Number(lam) || 1);
+  const out = [];
+  let p = Math.exp(-l);
+  out.push(p);
+  for (let k = 1; k <= kMax; k++) { p *= l / k; out.push(p); }
+  return out;
+}
+
+function exactNegBinPmf(mu, r, kMax) {
+  const m = Math.max(0.1, Number(mu) || 1);
+  const rv = Math.max(1.0, Number(r) || 6.0);
+  const p = rv / (rv + m), q = 1 - p;
+  const out = [];
+  let pmf = Math.pow(p, rv);
+  out.push(pmf);
+  for (let k = 1; k <= kMax; k++) { pmf *= ((k + rv - 1) / k) * q; out.push(pmf); }
+  return out;
+}
+
+function renderDonutWinGauge(pHit, askPx, labelA, labelB, subtitle, formulaTxt) {
+  const pct = Math.max(0.02, Math.min(0.98, Number(pHit || 0.5)));
+  const ask = (askPx != null && isFinite(askPx)) ? Math.max(0.02, Math.min(0.98, askPx)) : null;
+  const r1 = 62, c1 = 2 * Math.PI * r1;
+  const r2 = 46, c2 = 2 * Math.PI * r2;
+  const W = 540, H = 200;
+  $("#visSimChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    <g transform="translate(132,102)">
+      <circle r="${r1}" fill="none" stroke="#1E293B" stroke-width="14"/>
+      <circle r="${r1}" fill="none" stroke="#34D399" stroke-width="14" stroke-linecap="round"
+        stroke-dasharray="${(pct * c1).toFixed(1)} ${c1.toFixed(1)}" transform="rotate(-90)"/>
+      ${ask != null ? `<circle r="${r2}" fill="none" stroke="#1E293B" stroke-width="8"/>
+      <circle r="${r2}" fill="none" stroke="#A855F7" stroke-width="8" stroke-linecap="round"
+        stroke-dasharray="${(ask * c2).toFixed(1)} ${c2.toFixed(1)}" transform="rotate(-90)"/>` : ""}
+      <text y="-2" text-anchor="middle" fill="#FFF" font-size="22" font-weight="800" font-family="IBM Plex Mono">${fmtPct(pct, 1)}</text>
+      <text y="16" text-anchor="middle" fill="#94A3B8" font-size="10.5" font-weight="700" font-family="Inter,sans-serif">MODEL WIN %</text>
+    </g>
+    <g transform="translate(242,46)">
+      <text y="0" fill="#A855F7" font-size="10.5" font-weight="800" font-family="IBM Plex Mono">HEAD-TO-HEAD PROBABILITY</text>
+      <text y="26" fill="#34D399" font-size="14" font-weight="800" font-family="Inter,sans-serif">● ${esc(labelA)}: ${fmtPct(pct, 1)}</text>
+      <text y="50" fill="#94A3B8" font-size="13.5" font-weight="700" font-family="Inter,sans-serif">● ${esc(labelB)}: ${fmtPct(1 - pct, 1)}</text>
+      ${ask != null ? `<text y="78" fill="#C084FC" font-size="12.5" font-weight="700" font-family="IBM Plex Mono">Inner Ring · PM-US Ask: ${fmtPct(ask, 1)}</text>` : ""}
+      <text y="106" fill="#94A3B8" font-size="11.5" font-family="Inter,sans-serif">${esc(subtitle)}</text>
+    </g>
+  </svg>`;
+  $("#visRangeText").textContent = subtitle;
+  $("#visMathFormula").classList.toggle("hidden", !state.showMath);
+  $("#visMathFormula").textContent = formulaTxt;
+}
+
+function renderBespokePrimaryVisual(sig, mu, prob, activeAsk) {
+  const sp = String(sig.sport || "NBA").toUpperCase();
+  const isProp = sig.marketCat === "PROP";
+  const eyebrow = $("#visSimEyebrow");
+
+  // 1) TENNIS ML OR BINARY MILESTONES (DD / TD) -> Precision Dual-Ring Donut Gauge
+  if (sig.distType === "elo_tennis" || sig.distType === "normal_prop") {
+    const pickName = sig.pickLabel;
+    const oppName = sig.distType === "elo_tennis"
+      ? (sig.side === "home" ? sig.awayTeam : sig.homeTeam)
+      : "Does Not Hit";
+    if (eyebrow) eyebrow.textContent = sig.distType === "elo_tennis" ? "2 · MATCH WINNER PROBABILITY GAUGE" : "2 · BINARY MILESTONE GAUGE";
+    $("#visSimHeadline").textContent = `${fmtPct(prob, 1)} Chance — ${pickName}`;
+    renderDonutWinGauge(
+      prob, activeAsk, pickName, oppName,
+      sig.distType === "elo_tennis" ? `${sig.shockTag || "Singles"} · Win Probability vs Market` : `${sig.statType} Compound Event Probability`,
+      sig.distType === "elo_tennis"
+        ? `Surface Elo + Markov Best-of-${sig.vis?.bestOf || 3} · P(Win) = ${fmtPct(prob, 2)} · Fee Curve C(p) = p + ${state.theta}·p·(1-p)`
+        : `Compound Binary Milestone (${sig.statType}) · P(Hit) = ${fmtPct(prob, 2)}`
+    );
+    return;
+  }
+
+  // 2) DISCRETE COUNT PROPS (3PM, SOG, Goals, Assists, Points, Receptions, Anytime TD, low-count REB/AST) -> Exact Integer Lollipop/Bar PMF!
+  const isSmallDiscreteProp = isProp && (sig.distType === "poisson" || (sig.distType === "negbin" && Number(mu) <= 13));
+  if (isSmallDiscreteProp) {
+    const lam = Math.max(0.12, Number(mu || 1));
+    const line = Number(sig.lineVal || 0.5);
+    const wholeTarget = Math.ceil(line);
+    const winOver = sig.side !== "under";
+    const kMax = Math.max(wholeTarget + 3, Math.min(18, Math.ceil(lam + 3.4 * Math.sqrt(lam) + 2)));
+    const pmf = sig.distType === "poisson" ? exactPoissonPmf(lam, kMax) : exactNegBinPmf(lam, 6.5, kMax);
+    const maxP = Math.max(0.08, ...pmf);
+
+    if (eyebrow) eyebrow.textContent = `2 · EXACT ${sig.statType.toUpperCase()} COUNT PROBABILITIES`;
+    $("#visSimHeadline").textContent = `${fmtPct(prob, 1)} Chance · Proj ${lam.toFixed(2)} ${sig.statType}`;
+
+    const W = 540, H = 205, padL = 22, padR = 22, padT = 26, padB = 34;
+    const stepW = (W - padL - padR) / (kMax + 1);
+    const bars = pmf.map((p, k) => {
+      const h = Math.max(4, (p / maxP) * (H - padT - padB));
+      const x = padL + k * stepW + stepW * 0.14;
+      const bw = Math.max(8, stepW * 0.72);
+      const y = H - padB - h;
+      const isHit = winOver ? (k >= wholeTarget) : (k < wholeTarget);
+      const pctTxt = p >= 0.045 ? `${Math.round(p * 100)}%` : "";
+      return `<g>
+        <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="5"
+          fill="${isHit ? "url(#hitGrad)" : "#263248"}" stroke="${isHit ? "#34D399" : "none"}" stroke-opacity="0.5"/>
+        ${pctTxt ? `<text x="${(x + bw / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" fill="${isHit ? "#34D399" : "#94A3B8"}" font-size="10" font-weight="700" font-family="IBM Plex Mono">${pctTxt}</text>` : ""}
+        <text x="${(x + bw / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="${isHit ? "#FFF" : "#7C8CA3"}" font-size="11" font-weight="700" font-family="IBM Plex Mono">${k}</text>
+      </g>`;
+    }).join("");
+
+    const cutX = padL + (wholeTarget - 0.5 + 0.5) * stepW;
+    $("#visSimChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+      <defs><linearGradient id="hitGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34D399"/><stop offset="100%" stop-color="#059669" stop-opacity="0.7"/></linearGradient></defs>
+      ${bars}
+      <line x1="${cutX.toFixed(1)}" y1="14" x2="${cutX.toFixed(1)}" y2="${H - padB + 4}" stroke="#FACC15" stroke-width="2" stroke-dasharray="4 3"/>
+      <text x="${Math.min(W - 65, Math.max(65, cutX)).toFixed(1)}" y="11" text-anchor="middle" fill="#FACC15" font-size="10.5" font-weight="800" font-family="IBM Plex Mono">${winOver ? `Needs ${wholeTarget}+` : `Needs 0–${wholeTarget - 1}`}</text>
+    </svg>`;
+    $("#visRangeText").textContent = `Exact ${sig.distType === "poisson" ? "Poisson" : "NegBin"} Count Model · Avg ${lam.toFixed(2)} ${sig.statType}`;
+    $("#visMathFormula").classList.toggle("hidden", !state.showMath);
+    $("#visMathFormula").textContent = `Exact Discrete ${sig.distType.toUpperCase()}(μ = ${lam.toFixed(2)}) · Target: ${winOver ? `>= ${wholeTarget}` : `<= ${wholeTarget - 1}`} ${sig.statType}`;
+    return;
+  }
+
+  // 3) SMOOTH AREA DENSITY CURVE (Spreads, Totals, ML Margins, High-Volume Props, NFL Gamma Yards)
+  const sigma = Math.max(1.5, Number(sig.projSigma || 11.8));
+  const center = isFinite(Number(mu)) ? Number(mu) : 0;
+  const line = isFinite(Number(sig.lineVal)) ? Number(sig.lineVal) : 0;
+  const isSpreadOrMl = sig.distType === "normal_margin";
+  const targetThreshold = isSpreadOrMl ? -line : line;
+  const winAbove = isSpreadOrMl ? true : (sig.side !== "under");
+  const isSkew = (sig.distType === "negbin" || sig.distType === "poisson" || sig.distType === "gamma") && center > 0;
+
+  if (eyebrow) {
+    if (sp === "NFL" && sig.marketType === "Spread") eyebrow.textContent = "2 · NFL KEY-NUMBER SPREAD CURVE (±3, ±7, ±6, ±10)";
+    else if (sig.distType === "gamma") eyebrow.textContent = `2 · GAMMA ${sig.statType.toUpperCase()} DISTRIBUTION (FLOOR / MEDIAN / CEILING)`;
+    else if (sig.marketType === "Total") eyebrow.textContent = `2 · ${sp} COMBINED SCORING DISTRIBUTION`;
+    else if (sig.marketType === "ML") eyebrow.textContent = `2 · ${sp} PROJECTED MARGIN CURVE`;
+    else eyebrow.textContent = `2 · ${sp} ${sig.marketType.toUpperCase()} OUTCOME CURVE`;
+  }
+
+  const N = 84;
+  const lo = isSkew ? Math.max(0, center - 2.2 * sigma) : (center - 2.7 * sigma);
+  const hi = isSkew ? (center + 3.0 * sigma) : (center + 2.7 * sigma);
+  const pts = [];
+  let maxD = 0;
+  for (let i = 0; i <= N; i++) {
+    const x = lo + (i / N) * (hi - lo);
+    let d = 0;
+    if (isSkew && x > 0.05) {
+      const kShape = Math.max(1.3, (center * center) / (sigma * sigma));
+      const thScale = (sigma * sigma) / Math.max(0.25, center);
+      const logD = (kShape - 1) * Math.log(x) - (x / thScale);
+      const modeX = Math.max(0.1, (kShape - 1) * thScale);
+      const peakLog = (kShape - 1) * Math.log(modeX) - (modeX / thScale);
+      d = Math.exp(Math.max(-35, Math.min(2, logD - peakLog)));
+    } else {
+      const z = (x - center) / sigma;
+      d = Math.exp(-0.5 * z * z);
+    }
+    if (d > maxD) maxD = d;
+    pts.push({ x, d });
+  }
+
+  const W = 540, H = 205, padL = 20, padR = 20, padT = 26, padB = 34;
+  const plotW = W - padL - padR, plotH = H - padT - padB;
+  const sx = (x) => padL + Math.max(0, Math.min(1, (x - lo) / (hi - lo))) * plotW;
+  const sy = (d) => padT + plotH - (d / (maxD || 1)) * plotH;
+  const baseY = padT + plotH;
+
+  const hitPts = pts.filter((p) => winAbove ? p.x >= targetThreshold : p.x <= targetThreshold);
+  const missPts = pts.filter((p) => winAbove ? p.x <= targetThreshold : p.x >= targetThreshold);
+
+  const areaPath = (arr) => {
+    if (arr.length < 2) return "";
+    const first = arr[0], last = arr[arr.length - 1];
+    return `M ${sx(first.x).toFixed(1)} ${baseY} ` +
+      arr.map((p) => `L ${sx(p.x).toFixed(1)} ${sy(p.d).toFixed(1)}`).join(" ") +
+      ` L ${sx(last.x).toFixed(1)} ${baseY} Z`;
+  };
+  const strokePath = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${sx(p.x).toFixed(1)} ${sy(p.d).toFixed(1)}`).join(" ");
+
+  // NFL Key-Number Spikes (±3, ±7, ±6, ±10) when inspecting NFL Spread/ML!
+  let keyMarkersSvg = "";
+  if (sp === "NFL" && isSpreadOrMl) {
+    for (const kn of [-10, -7, -6, -3, 3, 6, 7, 10]) {
+      if (kn > lo + 1 && kn < hi - 1) {
+        const kx = sx(kn);
+        const hSpike = (Math.abs(kn) === 3 || Math.abs(kn) === 7) ? 16 : 9;
+        keyMarkersSvg += `<line x1="${kx.toFixed(1)}" y1="${baseY}" x2="${kx.toFixed(1)}" y2="${baseY - hSpike}" stroke="#A855F7" stroke-width="2" opacity="0.75"/>
+          <text x="${kx.toFixed(1)}" y="${baseY + 12}" text-anchor="middle" fill="#C084FC" font-size="9" font-family="IBM Plex Mono">${kn > 0 ? `+${kn}` : kn}</text>`;
+      }
+    }
+  }
+
+  const tx = sx(targetThreshold);
+  const cx = sx(center);
+  const low80 = Math.max(isSkew ? 0 : -999, center - 1.28 * sigma).toFixed(1);
+  const high80 = (center + 1.28 * sigma).toFixed(1);
+  const targetLabel = isSpreadOrMl
+    ? (targetThreshold === 0 ? "Win by 1+" : `Need ${targetThreshold > 0 ? `+${targetThreshold.toFixed(1)}` : targetThreshold.toFixed(1)}`)
+    : `${winAbove ? "Over" : "Under"} ${targetThreshold.toFixed(1)}`;
+
+  $("#visSimHeadline").textContent = `${fmtPct(prob, 1)} Chance to Cash · Proj ${center >= 0 && isSpreadOrMl ? "+" : ""}${center.toFixed(1)}`;
+  $("#visRangeText").textContent = `80% Likely Range: ${low80} to ${high80}`;
+
+  $("#visSimChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    <defs>
+      <linearGradient id="areaHit" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34D399" stop-opacity="0.62"/><stop offset="100%" stop-color="#34D399" stop-opacity="0.06"/></linearGradient>
+      <linearGradient id="areaMiss" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#475569" stop-opacity="0.40"/><stop offset="100%" stop-color="#1E293B" stop-opacity="0.05"/></linearGradient>
+    </defs>
+    <path d="${areaPath(missPts)}" fill="url(#areaMiss)"/>
+    <path d="${areaPath(hitPts)}" fill="url(#areaHit)"/>
+    <path d="${strokePath}" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-opacity="0.82"/>
+    ${keyMarkersSvg}
+    <line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${baseY}" stroke="#A855F7" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.8"/>
+    <line x1="${tx.toFixed(1)}" y1="15" x2="${tx.toFixed(1)}" y2="${baseY + 3}" stroke="#FACC15" stroke-width="2.2" stroke-dasharray="4 3"/>
+    <text x="${Math.min(W - 60, Math.max(60, tx)).toFixed(1)}" y="11" text-anchor="middle" fill="#FACC15" font-size="10.5" font-weight="800" font-family="IBM Plex Mono">${esc(targetLabel)}</text>
+    <text x="${padL}" y="${H - 6}" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">${lo.toFixed(0)}</text>
+    <text x="${Math.min(W - 60, Math.max(60, cx)).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#C084FC" font-size="10.5" font-weight="700" font-family="IBM Plex Mono">Proj ${center.toFixed(1)}</text>
+    <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">${hi.toFixed(0)}</text>
+  </svg>`;
+
+  $("#visMathFormula").classList.toggle("hidden", !state.showMath);
+  $("#visMathFormula").textContent = `${sig.distType.toUpperCase()} (μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · P(Cash) = ${fmtPct(prob, 2)} · Fee Curve C(p) = p + ${state.theta}·p·(1-p)`;
+}
+
+/* ---------- Card 3: Sport-Native Deep Visual (NHL 7x7 Matrix, Tennis 3-Surface Court, Team Clash, Prop Yardage/Baseline) ---------- */
+
+function renderBespokeDeepVisual(sig, adjMu, adjProb) {
+  const box = $("#visDeepBody");
+  const ey = $("#visDeepEyebrow");
+  const ttl = $("#visDeepTitle");
+  const badge = $("#visDeepBadge");
+  if (!box) return;
+
+  const sp = String(sig.sport || "NBA").toUpperCase();
+  const v = sig.vis || {};
+
+  // A) NHL GAME LINES -> Live 7x7 Bivariate Poisson Scoreline Probability Heatmap + Reg/OT Split!
+  if (sp === "NHL" && sig.marketCat === "GAME_LINE" && v.lamHome && v.lamAway) {
+    ey.textContent = "3 · NHL EXACT BIVARIATE POISSON SCORELINE MATRIX";
+    ttl.textContent = `Exact Regulation Scoreline Heatmap (${v.awayAbbr || "AWY"} vs ${v.homeAbbr || "HME"})`;
+    badge.textContent = `λ ${v.awayAbbr} ${Number(v.lamAway).toFixed(2)} · ${v.homeAbbr} ${Number(v.lamHome).toFixed(2)}`;
+
+    const ph = exactPoissonPmf(v.lamHome, 6);
+    const pa = exactPoissonPmf(v.lamAway, 6);
+    let maxCell = 0;
+    const grid = [];
+    for (let h = 0; h <= 6; h++) {
+      for (let a = 0; a <= 6; a++) {
+        const pr = ph[h] * pa[a];
+        if (pr > maxCell) maxCell = pr;
+        let cashes = false;
+        if (sig.marketType === "ML") {
+          cashes = sig.side === "home" ? (h > a) : (a > h);
+        } else if (sig.marketType === "Spread") {
+          const margin = sig.side === "home" ? (h - a) : (a - h);
+          cashes = (h !== a) ? (margin + Number(sig.lineVal) > 0) : (Number(sig.lineVal) > 1.0);
+        } else {
+          const finalTot = h + a + (h === a ? 1 : 0);
+          cashes = sig.side === "over" ? (finalTot > Number(sig.lineVal)) : (finalTot < Number(sig.lineVal));
+        }
+        grid.push({ h, a, pr, cashes, isTie: h === a });
+      }
+    }
+
+    let cellsHtml = `<div class="nhl-cell nhl-hdr">${esc(v.homeAbbr)}↓ ${esc(v.awayAbbr)}→</div>`;
+    for (let a = 0; a <= 6; a++) cellsHtml += `<div class="nhl-cell nhl-hdr">${a}G</div>`;
+    for (let h = 0; h <= 6; h++) {
+      cellsHtml += `<div class="nhl-cell nhl-hdr">${h}G</div>`;
+      for (let a = 0; a <= 6; a++) {
+        const c = grid[h * 7 + a];
+        const intensity = Math.min(0.88, 0.14 + (c.pr / (maxCell || 0.1)) * 0.74);
+        const bg = c.cashes
+          ? `rgba(52, 211, 153, ${intensity.toFixed(2)})`
+          : (c.isTie && sig.marketType === "ML" ? `rgba(168, 85, 247, ${(intensity * 0.85).toFixed(2)})` : `rgba(30, 41, 59, ${(0.35 + intensity * 0.45).toFixed(2)})`);
+        const fg = intensity > 0.48 ? "#070911" : "#E2E8F0";
+        cellsHtml += `<div class="nhl-cell" style="background:${bg};color:${fg}" title="${v.homeAbbr} ${h} - ${v.awayAbbr} ${a}${c.isTie ? " (+1 OT/SO)" : ""}: ${(c.pr * 100).toFixed(1)}%">${(c.pr * 100).toFixed(1)}%</div>`;
+      }
+    }
+
+    const pTie = Number(v.pTieReg || 0.21);
+    const pHomeReg = Math.max(0.05, Math.min(0.90, grid.filter((x) => x.h > x.a).reduce((acc, x) => acc + x.pr, 0)));
+    const pAwayReg = Math.max(0.05, 1 - pHomeReg - pTie);
+
+    box.innerHTML = `
+      <div class="deep-panel">
+        <div class="deep-panel-title">Green Cells = Exact Scorelines That Cash "${esc(sig.pickLabel)}"</div>
+        <div class="nhl-grid">${cellsHtml}</div>
+      </div>
+      <div class="deep-panel">
+        <div class="deep-panel-title">60-Minute Regulation vs. OT/Shootout Breakdown</div>
+        <div class="num-cell"><span class="num-lbl">${esc(sig.awayTeam)} Win in Regulation</span><span class="num-val mono">${fmtPct(pAwayReg, 1)}</span></div>
+        <div class="num-cell"><span class="num-lbl">Tied After 60 Min (Goes to OT/SO · +1 Goal)</span><span class="num-val mono" style="color:var(--amethyst-hi)">${fmtPct(pTie, 1)}</span></div>
+        <div class="num-cell"><span class="num-lbl">${esc(sig.homeTeam)} Win in Regulation</span><span class="num-val mono">${fmtPct(pHomeReg, 1)}</span></div>
+        <p class="plain-note">Remember: NHL games tied after 3 periods ALWAYS end with a 1-goal margin (so -1.5 Puck Lines never cash in OT/SO, while Totals get +1 guaranteed goal).</p>
+      </div>`;
+    return;
+  }
+
+  // B) TENNIS ML -> 3-Surface Court Arena + Exact Markov Set-Score Probabilities!
+  if (sp === "TENNIS" && v.surface) {
+    ey.textContent = "3 · TENNIS 3-SURFACE COURT ADVANTAGE & SET MATRIX";
+    ttl.textContent = `${sig.awayTeam} vs. ${sig.homeTeam} (${String(v.surface).toUpperCase()} · Best of ${v.bestOf || 3})`;
+    badge.textContent = `${v.tour || "TOUR"} · ${String(v.surface).toUpperCase()}`;
+
+    const surfaces = [
+      { key: "hard", label: "HARD COURT", col: "#38BDF8", a: v.awayHard || v.awayElo, h: v.homeHard || v.homeElo },
+      { key: "clay", label: "CLAY COURT", col: "#F97316", a: v.awayClay || v.awayElo, h: v.homeClay || v.homeElo },
+      { key: "grass", label: "GRASS COURT", col: "#22C55E", a: v.awayGrass || v.awayElo, h: v.homeGrass || v.homeElo }
+    ];
+    const courtsHtml = surfaces.map((sf) => {
+      const act = sf.key === v.surface;
+      const diff = sf.h - sf.a;
+      const edgeHolder = diff >= 0 ? sig.homeTeam.split(" ").pop() : sig.awayTeam.split(" ").pop();
+      return `<div class="court-box ${act ? "is-active" : ""}">
+        <div class="court-name" style="color:${sf.col}">${sf.label}${act ? " ★ ACTIVE" : ""}</div>
+        <div class="mono" style="font-size:12.5px;">${esc(sig.awayTeam.split(" ").pop())}: <strong>${sf.a}</strong></div>
+        <div class="mono" style="font-size:12.5px;">${esc(sig.homeTeam.split(" ").pop())}: <strong>${sf.h}</strong></div>
+        <div class="muted" style="font-size:11px;">Edge: <strong style="color:#FFF">${esc(edgeHolder)} +${Math.abs(diff)} Elo</strong></div>
+      </div>`;
+    }).join("");
+
+    // Exact Markov set-score distribution from calibrated match win prob
+    const pMatch = Math.max(0.05, Math.min(0.95, Number(adjProb)));
+    const isBo5 = Number(v.bestOf || 3) >= 5;
+    let lo = 0.01, hi = 0.99;
+    for (let i = 0; i < 28; i++) {
+      const ps = 0.5 * (lo + hi);
+      const val = isBo5 ? (ps * ps * ps * (10 - 15 * ps + 6 * ps * ps)) : (ps * ps * (3 - 2 * ps));
+      if (val < pMatch) lo = ps; else hi = ps;
+    }
+    const ps = 0.5 * (lo + hi);
+    const qs = 1 - ps;
+    const setRows = isBo5
+      ? [
+          { lbl: `${sig.pickLabel.replace(" ML", "")} wins 3–0`, p: ps ** 3, hit: true },
+          { lbl: `${sig.pickLabel.replace(" ML", "")} wins 3–1`, p: 3 * (ps ** 3) * qs, hit: true },
+          { lbl: `${sig.pickLabel.replace(" ML", "")} wins 3–2`, p: 6 * (ps ** 3) * (qs ** 2), hit: true },
+          { lbl: `Opponent wins`, p: 1 - pMatch, hit: false }
+        ]
+      : [
+          { lbl: `${sig.pickLabel.replace(" ML", "")} wins 2–0 (Straight Sets)`, p: ps * ps, hit: true },
+          { lbl: `${sig.pickLabel.replace(" ML", "")} wins 2–1 (3-Set Thriller)`, p: 2 * ps * ps * qs, hit: true },
+          { lbl: `Opponent wins 2–1`, p: 2 * qs * qs * ps, hit: false },
+          { lbl: `Opponent wins 2–0`, p: qs * qs, hit: false }
+        ];
+
+    box.innerHTML = `
+      <div class="deep-panel">
+        <div class="deep-panel-title">Surface Elo Comparison Across All 3 Court Types</div>
+        <div class="court-grid">${courtsHtml}</div>
+      </div>
+      <div class="deep-panel">
+        <div class="deep-panel-title">Exact Markov Set-Score Probabilities (Best of ${v.bestOf || 3})</div>
+        ${setRows.map((r) => `
+          <div style="display:flex;flex-direction:column;gap:4px;">
+            <div style="display:flex;justify-content:space-between;font-size:12.5px;"><span>${esc(r.lbl)}</span><strong class="mono ${r.hit ? "pos" : "muted"}">${fmtPct(r.p, 1)}</strong></div>
+            <div class="sp-perf-bar-bg"><div class="sp-perf-bar-fill" style="width:${(r.p * 100).toFixed(1)}%;background:${r.hit ? "var(--mint)" : "#475569"}"></div></div>
+          </div>`).join("")}
+      </div>`;
+    return;
+  }
+
+  // C) PLAYER PROPS (NBA, NHL, NFL) -> Baseline vs Adjusted Target + Floor/Median/Ceiling Yardage/Stat Card!
+  if (sig.marketCat === "PROP") {
+    ey.textContent = `3 · ${sp} PLAYER PROP MATCHUP & RANGE PROFILE`;
+    ttl.textContent = `${sig.playerName} — ${sig.statType} Projection vs. Target`;
+    badge.textContent = `${v.sampleGames || "Rolling"}g SAMPLE`;
+
+    const avg = Number(v.playerAvg ?? adjMu ?? 0);
+    const proj = Number(adjMu ?? avg);
+    const sigVal = Math.max(0.4, Number(sig.projSigma || 1));
+    const floor25 = Math.max(0, proj - 0.67 * sigVal);
+    const ceil85 = proj + 1.04 * sigVal;
+    const wholeT = v.wholeTarget || Math.ceil(Number(sig.lineVal || 0.5));
+
+    box.innerHTML = `
+      <div class="deep-panel">
+        <div class="deep-panel-title">Recent Average → Matchup-Adjusted Projection</div>
+        <div class="nums-4" style="grid-template-columns:repeat(3,1fr);">
+          <div class="num-cell"><span class="num-lbl">Rolling Avg</span><span class="num-val mono">${avg.toFixed(1)}</span></div>
+          <div class="num-cell"><span class="num-lbl">Model Proj</span><span class="num-val mono" style="color:var(--amethyst-hi)">${proj.toFixed(1)}</span></div>
+          <div class="num-cell"><span class="num-lbl">Target Line</span><span class="num-val mono" style="color:var(--gold)">${sig.side === "over" ? `${wholeT}+` : `< ${wholeT}`}</span></div>
+        </div>
+        <p class="plain-note">Facing <strong>${esc(v.oppName || "opponent")}</strong>${v.injBoost ? ` with an extra <strong>+${v.injBoost} ${esc(sig.statType)}</strong> teammate-out usage boost` : ""}. The model compares this adjusted expectation against the Polymarket ask with a 56%–84% market anchor.</p>
+      </div>
+      <div class="deep-panel">
+        <div class="deep-panel-title">Expected Stat Percentiles (Floor · Median · Ceiling)</div>
+        <div class="nums-4" style="grid-template-columns:repeat(3,1fr);">
+          <div class="num-cell"><span class="num-lbl">25th Floor</span><span class="num-val mono muted">${floor25.toFixed(1)}</span></div>
+          <div class="num-cell"><span class="num-lbl">Expected</span><span class="num-val mono pos">${proj.toFixed(1)}</span></div>
+          <div class="num-cell"><span class="num-lbl">85th Ceiling</span><span class="num-val mono" style="color:var(--cyan)">${ceil85.toFixed(1)}</span></div>
+        </div>
+        <p class="plain-note">At a <strong>${fmtPct(adjProb, 1)}</strong> win chance, this prop cashes roughly <strong>${Math.round(adjProb * 10)} out of every 10</strong> times under identical conditions.</p>
+      </div>`;
+    return;
+  }
+
+  // D) TEAM GAME LINES (NBA, MCBB, CFB, NFL) -> Head-to-Head Offense vs Defense Clash + Scoreboard Duel!
+  ey.textContent = `3 · ${sp} HEAD-TO-HEAD TEAM STRENGTH & SCORING CLASH`;
+  ttl.textContent = `${sig.awayTeam} @ ${sig.homeTeam} — Offense vs. Defense Matchup`;
+  badge.textContent = sig.projScore?.display || `${sp} ${sig.marketType}`;
+
+  const aOff = Number(v.awayOff || 0), hOff = Number(v.homeOff || 0);
+  const aDef = Number(v.awayDef || 0), hDef = Number(v.homeDef || 0);
+  const aNet = Number(v.awayNet || 0), hNet = Number(v.homeNet || 0);
+  const maxStat = Math.max(10, aOff, hOff, aDef, hDef);
+
+  const statBar = (lbl, val, col) => `
+    <div style="display:flex;flex-direction:column;gap:3px;">
+      <div style="display:flex;justify-content:space-between;font-size:12px;"><span>${esc(lbl)}</span><strong class="mono">${val.toFixed(1)}</strong></div>
+      <div class="sp-perf-bar-bg"><div class="sp-perf-bar-fill" style="width:${Math.min(100, (val / maxStat) * 100).toFixed(1)}%;background:${col}"></div></div>
+    </div>`;
+
+  box.innerHTML = `
+    <div class="deep-panel">
+      <div class="deep-panel-title">Offense vs. Defense Scoring Profile (PPG)</div>
+      ${aOff > 0 ? statBar(`${sig.awayTeam} Offense`, aOff, "var(--cyan)") : ""}
+      ${hDef > 0 ? statBar(`${sig.homeTeam} Defense Allowed`, hDef, "rgba(148,163,184,0.65)") : ""}
+      ${hOff > 0 ? statBar(`${sig.homeTeam} Offense`, hOff, "var(--amethyst)") : ""}
+      ${aDef > 0 ? statBar(`${sig.awayTeam} Defense Allowed`, aDef, "rgba(148,163,184,0.65)") : ""}
+    </div>
+    <div class="deep-panel">
+      <div class="deep-panel-title">SOS Net Rating &amp; Projected Final Score</div>
+      <div class="nums-4" style="grid-template-columns:repeat(2,1fr);">
+        <div class="num-cell"><span class="num-lbl">${esc(v.awayAbbr || "Away")} SOS Net</span><span class="num-val mono ${aNet >= 0 ? "pos" : "neg"}">${aNet >= 0 ? "+" : ""}${aNet.toFixed(1)}</span></div>
+        <div class="num-cell"><span class="num-lbl">${esc(v.homeAbbr || "Home")} SOS Net</span><span class="num-val mono ${hNet >= 0 ? "pos" : "neg"}">${hNet >= 0 ? "+" : ""}${hNet.toFixed(1)}</span></div>
+      </div>
+      <div class="num-cell" style="align-items:center;text-align:center;padding:12px;">
+        <span class="num-lbl">CALIBRATED SCOREBOARD PROJECTION</span>
+        <span class="num-val mono" style="font-size:17px;color:var(--cyan);margin-top:3px;">${esc(sig.projScore?.display || `${sig.awayTeam} @ ${sig.homeTeam}`)}</span>
+      </div>
+    </div>`;
+}
+
+/* ---------- Card 4: Plain-English Tug-of-War Factor Breakdown ---------- */
+
+function factorUnitForSignal(sig, label) {
+  const lbl = String(label || "").toLowerCase();
+  if (lbl.includes("market anchor")) return "% pull";
+  if (sig.marketCat === "PROP") return ` ${sig.statType || ""}`;
+  if (sig.sport === "NHL") return " goals";
+  if (sig.sport === "TENNIS") return " Elo pts";
+  return " pts";
+}
+
+function renderPlainEnglishFactors(sig, adjProb, activeAsk, effCost, vCls) {
   const hasWhatIf = Boolean(sig.whatIf && sig.whatIf.label);
   $("#visWhatIfWrap").classList.toggle("hidden", !hasWhatIf);
   if (hasWhatIf) {
@@ -706,117 +1203,49 @@ function renderVisuals() {
   }
 
   const facs = Array.isArray(sig.factors) ? sig.factors : [];
-  const maxAbs = Math.max(2.5, ...facs.map((f) => Math.abs(Number(f.impactPts || 0))));
+  const helpers = facs.filter((f) => Number(f.impactPts || 0) > 0.05).sort((a, b) => b.impactPts - a.impactPts);
+  const hurters = facs.filter((f) => Number(f.impactPts || 0) < -0.05).sort((a, b) => a.impactPts - b.impactPts);
+
+  const storyEl = $("#visEdgeStory");
+  if (storyEl) {
+    const mainPro = helpers[0] ? `<strong>${esc(helpers[0].label)}</strong> (${esc(helpers[0].detail || "")})` : "balanced matchup numbers";
+    const mainCon = hurters[0] ? ` The main counter-force is <strong>${esc(hurters[0].label)}</strong> (${esc(hurters[0].detail || "")}).` : "";
+    storyEl.innerHTML = vCls.playable
+      ? `<strong>Why ${esc(sig.pickLabel)} is a ${esc(vCls.tier)}:</strong> The model prices this at <strong>${fmtPct(adjProb, 1)}</strong> vs. Polymarket's <strong>${fmtPct(activeAsk, 1)}</strong> ask (${fmtSignedPct(vCls.edge, 1)} after fees), driven primarily by ${mainPro}.${mainCon}`
+      : `<strong>Why ${esc(sig.pickLabel)} is a PASS right now:</strong> Even though ${mainPro} leans this way, the model's <strong>${fmtPct(adjProb, 1)}</strong> win chance isn't high enough to beat the <strong>${fmtPct(effCost, 1)}</strong> fee-adjusted cost.${mainCon}`;
+  }
+
+  if ($("#visEdgeHeadline")) {
+    $("#visEdgeHeadline").textContent = `What Helps vs. Hurts "${sig.pickLabel}"`;
+  }
+
+  const maxAbs = Math.max(1.5, ...facs.map((f) => Math.abs(Number(f.impactPts || 0))));
   $("#visFactorsList").innerHTML = facs.map((f) => {
     const v = Number(f.impactPts || 0);
-    const w = Math.min(100, Math.max(6, (Math.abs(v) / maxAbs) * 100));
+    const halfPct = Math.min(50, Math.max(3, (Math.abs(v) / maxAbs) * 50));
+    const isPos = v > 0.04;
+    const isNeg = v < -0.04;
+    const dirCls = isPos ? "help" : (isNeg ? "hurt" : "flat");
+    const dirTxt = isPos ? "HELPS YOUR PICK" : (isNeg ? "HURTS YOUR PICK" : "NEUTRAL");
+    const unit = factorUnitForSignal(sig, f.label);
+    const magStr = Math.abs(v) < 0.05 ? "0.0" : `${v > 0 ? "+" : ""}${v.toFixed(2)}${unit}`;
+
     return `<div class="fac-row">
       <div class="fac-top">
-        <span><strong style="color:var(--text)">${esc(f.label)}</strong> <span class="muted">· ${esc(f.detail || "")}</span></span>
-        <span class="mono ${v >= 0 ? "pos" : "neg"}">${v >= 0 ? "+" : ""}${v.toFixed(2)} pts</span>
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <span class="fac-dir-pill ${dirCls}">${dirTxt}</span>
+          <strong style="color:#FFF">${esc(f.label)}</strong>
+          <span class="muted">· ${esc(f.detail || "")}</span>
+        </div>
+        <span class="mono ${isPos ? "pos" : (isNeg ? "neg" : "muted")}" style="font-weight:800;">${esc(magStr)}</span>
       </div>
-      <div class="fac-bar-bg"><div class="fac-bar-fill" style="width:${w.toFixed(1)}%;background:${v >= 0 ? "var(--mint)" : "var(--rose)"}"></div></div>
+      <div class="tug-track">
+        <div class="tug-center"></div>
+        ${isPos ? `<div class="tug-fill-pos" style="width:${halfPct.toFixed(1)}%"></div>` : ""}
+        ${isNeg ? `<div class="tug-fill-neg" style="width:${halfPct.toFixed(1)}%"></div>` : ""}
+      </div>
     </div>`;
   }).join("");
-}
-
-function renderSimChart(sig, mu, prob) {
-  // Clean 2-bar Probability Split SVG for binary Yes/No props (Double-Double / Triple-Double)
-  if (sig.distType === "normal_prop" || sig.distType === "elo_tennis") {
-    const pHit = Math.max(0.02, Math.min(0.98, Number(prob || 0.5)));
-    const pMiss = 1 - pHit;
-    const W = 540, H = 190, barY1 = 42, barY2 = 104, barH = 38, padL = 92, maxW = 390;
-    const wHit = Math.max(14, pHit * maxW);
-    const wMiss = Math.max(14, pMiss * maxW);
-    const askPx = (sig.pmAsk != null && isFinite(Number(sig.pmAsk))) ? Number(sig.pmAsk) : null;
-    const askX = askPx != null ? (padL + Math.max(0.02, Math.min(0.98, askPx)) * maxW) : null;
-
-    $("#visSimHeadline").textContent = `${fmtPct(pHit, 1)} Chance to Cash (${sig.pickLabel})`;
-    $("#visRangeText").textContent = `Binary Outcome · Hit ${fmtPct(pHit, 1)} vs Miss ${fmtPct(pMiss, 1)}`;
-    $("#visSimChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}">
-      <text x="${padL - 10}" y="${barY1 + 24}" text-anchor="end" fill="#F4F7FB" font-size="12" font-family="IBM Plex Mono">HIT</text>
-      <rect x="${padL}" y="${barY1}" width="${wHit.toFixed(1)}" height="${barH}" rx="6" fill="#34D399" opacity="0.9"/>
-      <text x="${(padL + wHit + 8).toFixed(1)}" y="${barY1 + 24}" fill="#34D399" font-size="12" font-weight="700" font-family="IBM Plex Mono">${fmtPct(pHit, 1)}</text>
-
-      <text x="${padL - 10}" y="${barY2 + 24}" text-anchor="end" fill="#94A3B8" font-size="12" font-family="IBM Plex Mono">MISS</text>
-      <rect x="${padL}" y="${barY2}" width="${wMiss.toFixed(1)}" height="${barH}" rx="6" fill="#253145" opacity="0.85"/>
-      <text x="${(padL + wMiss + 8).toFixed(1)}" y="${barY2 + 24}" fill="#94A3B8" font-size="12" font-family="IBM Plex Mono">${fmtPct(pMiss, 1)}</text>
-
-      ${askX != null ? `<line x1="${askX.toFixed(1)}" y1="22" x2="${askX.toFixed(1)}" y2="156" stroke="#FACC15" stroke-width="2" stroke-dasharray="4 3"/>
-      <text x="${askX.toFixed(1)}" y="15" text-anchor="middle" fill="#FACC15" font-size="11" font-family="IBM Plex Mono">PM Ask ${fmtPct(askPx, 1)}</text>` : ""}
-    </svg>`;
-    $("#visMathFormula").classList.toggle("hidden", !state.showMath);
-    $("#visMathFormula").textContent = sig.distType === "elo_tennis" ? `Distribution: Surface Elo + Markov Set Model (${sig.shockTag || "ML"}) · P(Win) = ${fmtPct(pHit, 2)} · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)` : `Distribution: Binary Compound Event (${sig.statType}) · P(Hit) = ${fmtPct(pHit, 2)} · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`;
-    return;
-  }
-
-  const sigma = Math.max(1.5, Number(sig.projSigma || 11.8));
-  const center = isFinite(Number(mu)) ? Number(mu) : 0;
-  const line = isFinite(Number(sig.lineVal)) ? Number(sig.lineVal) : 0;
-  const isSpreadOrMl = sig.distType === "normal_margin";
-  const targetThreshold = isSpreadOrMl ? -line : line;
-  const winAbove = isSpreadOrMl ? true : (sig.side !== "under");
-
-  const isDiscreteSkew = (sig.distType === "negbin" || sig.distType === "poisson" || sig.distType === "gamma") && center > 0;
-  const bins = 28;
-  const lo = isDiscreteSkew ? Math.max(0, center - (2.1 * sigma)) : (center - (2.6 * sigma));
-  const hi = isDiscreteSkew ? (center + (3.1 * sigma)) : (center + (2.6 * sigma));
-  const step = Math.max(0.15, (hi - lo) / bins);
-  const bars = [];
-  let maxD = 0;
-
-  for (let i = 0; i < bins; i++) {
-    const x = lo + (i + 0.5) * step;
-    let d = 0;
-    if (isDiscreteSkew && x >= 0) {
-      // Smooth Gamma/Negative-Binomial right-skewed density matching mean=center, variance=sigma^2
-      const shape = Math.max(1.2, (center * center) / (sigma * sigma));
-      const scale = (sigma * sigma) / Math.max(0.25, center);
-      const logD = (shape - 1) * Math.log(Math.max(0.05, x)) - (x / scale);
-      d = Math.exp(Math.max(-40, Math.min(40, logD - ((shape - 1) * Math.log(Math.max(0.05, center)) - (center / scale)))));
-    } else {
-      const z = (x - center) / sigma;
-      d = Math.exp(-0.5 * z * z);
-    }
-    if (d > maxD) maxD = d;
-    const isHit = winAbove ? (x >= targetThreshold) : (x <= targetThreshold);
-    bars.push({ x, d, isHit });
-  }
-
-  const W = 540, H = 190, padL = 16, padR = 16, padT = 18, padB = 28;
-  const bw = (W - padL - padR) / bins;
-  const barSvg = bars.map((b, i) => {
-    const h = Math.max(4, (b.d / maxD) * (H - padT - padB));
-    const x = padL + i * bw + 1.5;
-    const y = H - padB - h;
-    return `<rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${Math.max(2, bw - 3).toFixed(1)}" height="${h.toFixed(1)}" rx="3" fill="${b.isHit ? "#34D399" : "#253145"}" opacity="${b.isHit ? "0.9" : "0.75"}"/>`;
-  }).join("");
-
-  const threshPct = Math.max(0.03, Math.min(0.97, (targetThreshold - lo) / (hi - lo)));
-  const tx = padL + threshPct * (W - padL - padR);
-  const low80 = (center - 1.28 * sigma).toFixed(1);
-  const high80 = (center + 1.28 * sigma).toFixed(1);
-
-  $("#visSimHeadline").textContent = `${fmtPct(prob, 1)} Chance to Cash (Proj ${center >= 0 && isSpreadOrMl ? "+" : ""}${center.toFixed(1)})`;
-  $("#visRangeText").textContent = `80% Likely Range: ${low80} to ${high80}`;
-
-  $("#visSimChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}">
-    ${barSvg}
-    <line x1="${tx.toFixed(1)}" y1="${padT - 6}" x2="${tx.toFixed(1)}" y2="${H - padB + 4}" stroke="#FACC15" stroke-width="2" stroke-dasharray="4 3"/>
-    <text x="${tx.toFixed(1)}" y="11" text-anchor="middle" fill="#FACC15" font-size="11" font-family="IBM Plex Mono">Target ${targetThreshold.toFixed(1)}</text>
-    <text x="${padL}" y="${H - 8}" fill="#7C8CA3" font-size="11" font-family="IBM Plex Mono">${lo.toFixed(0)}</text>
-    <text x="${(W / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#F4F7FB" font-size="11" font-family="IBM Plex Mono">Proj ${center.toFixed(1)}</text>
-    <text x="${W - padR}" y="${H - 8}" text-anchor="end" fill="#7C8CA3" font-size="11" font-family="IBM Plex Mono">${hi.toFixed(0)}</text>
-  </svg>`;
-
-  $("#visMathFormula").classList.toggle("hidden", !state.showMath);
-  $("#visMathFormula").textContent = sig.distType === "poisson"
-    ? `Distribution: Poisson(λ = ${center.toFixed(2)}) · Right-Skewed Count Model · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`
-    : (sig.distType === "negbin"
-      ? `Distribution: Negative Binomial (μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · Right-Skewed Stat Model · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`
-      : (sig.distType === "gamma"
-        ? `Distribution: Gamma Yards Model (μ = ${center.toFixed(1)}, σ = ${sigma.toFixed(1)}) · Right-Skewed Yardage · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`
-        : `Distribution: Normal(μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · P(Hit) = ${fmtPct(prob, 2)} · Fee Curve: C(p) = p + ${state.theta}·p·(1-p)`));
 }
 
 function renderSlateMap(signals) {
@@ -828,7 +1257,7 @@ function renderSlateMap(signals) {
     return;
   }
 
-  const W = 760, H = 300, padL = 56, padR = 24, padT = 20, padB = 34;
+  const W = 760, H = 310, padL = 56, padR = 24, padT = 20, padB = 36;
   const maxE = Math.max(0.12, ...plotted.map((s) => Math.abs(s.liveEdge)));
   const minE = -Math.min(0.08, maxE);
   const sx = (p) => padL + ((Math.max(0.05, Math.min(0.95, p)) - 0.05) / 0.9) * (W - padL - padR);
@@ -837,16 +1266,16 @@ function renderSlateMap(signals) {
   const yPlay = sy(0.015);
 
   const dots = plotted.map((s) => {
-    const col = s.liveTier === "ABSOLUTELY MENTAL" ? "#FACC15" : (s.liveTier === "MENTAL" ? "#A78BFA" : (s.liveTier === "REASONABLE EDGE" ? "#34D399" : (s.liveTier === "SMALL EDGE" ? "#38BDF8" : "#64748B")));
+    const col = s.liveTier === "ABSOLUTELY MENTAL" ? "#FACC15" : (s.liveTier === "MENTAL" ? "#A855F7" : (s.liveTier === "REASONABLE EDGE" ? "#34D399" : (s.liveTier === "SMALL EDGE" ? "#38BDF8" : "#64748B")));
     return `<g class="map-dot" data-map-pick="${esc(s.sigKey)}" style="cursor:pointer">
-      <circle cx="${sx(s.modelProb).toFixed(1)}" cy="${sy(s.liveEdge).toFixed(1)}" r="${s.liveTier === "PASS" ? 5 : 7.5}" fill="${col}" stroke="#07090D" stroke-width="1.5"/>
-      <title>${esc(`${s.pickLabel} · Win ${fmtPct(s.modelProb, 1)} · Edge ${fmtSignedPct(s.liveEdge, 1)} (${s.liveTier})`)}</title>
+      <circle cx="${sx(s.modelProb).toFixed(1)}" cy="${sy(s.liveEdge).toFixed(1)}" r="${s.liveTier === "PASS" ? 4.5 : 7.5}" fill="${col}" stroke="#070911" stroke-width="1.5"/>
+      <title>${esc(`[${s.sport}] ${s.pickLabel} · Win ${fmtPct(s.modelProb, 1)} · Edge ${fmtSignedPct(s.liveEdge, 1)} (${s.liveTier})`)}</title>
     </g>`;
   }).join("");
 
   box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
-    <rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${Math.max(0, yPlay - padT).toFixed(1)}" fill="rgba(52,211,153,0.06)"/>
-    <line x1="${padL}" y1="${yPlay.toFixed(1)}" x2="${W - padR}" y2="${yPlay.toFixed(1)}" stroke="#34D399" stroke-width="1" stroke-dasharray="5 4"/>
+    <rect x="${padL}" y="${padT}" width="${W - padL - padR}" height="${Math.max(0, yPlay - padT).toFixed(1)}" fill="rgba(52,211,153,0.07)"/>
+    <line x1="${padL}" y1="${yPlay.toFixed(1)}" x2="${W - padR}" y2="${yPlay.toFixed(1)}" stroke="#34D399" stroke-width="1.2" stroke-dasharray="5 4"/>
     <line x1="${padL}" y1="${yZero.toFixed(1)}" x2="${W - padR}" y2="${yZero.toFixed(1)}" stroke="#28354D" stroke-width="1"/>
     <text x="${padL - 8}" y="${(yPlay + 4).toFixed(1)}" text-anchor="end" fill="#34D399" font-size="11" font-family="IBM Plex Mono">+1.5%</text>
     <text x="${padL - 8}" y="${(yZero + 4).toFixed(1)}" text-anchor="end" fill="#7C8CA3" font-size="11" font-family="IBM Plex Mono">0.0%</text>
@@ -859,36 +1288,82 @@ function renderSlateMap(signals) {
   );
 }
 
-/* ==================== TAB 4: SHOCKS ==================== */
+/* ==================== TAB 4: CATEGORIZED & SORTABLE SHOCKS ==================== */
 
 function renderShocks() {
-  const list = getPreGameSlate().shocks;
+  const allShocks = getPreGameSlate().shocks;
+  const statusRank = (st) => st === "OUT" ? 1 : (st === "DOUBTFUL" ? 2 : 3);
+  const normImpact = (sh) => {
+    const raw = Math.abs(Number(sh.impactMag ?? sh.spreadDelta ?? 0));
+    return sh.sport === "NHL" ? raw * 7.5 : raw; // Normalize NHL goals vs NBA/NFL points for cross-sport sorting!
+  };
+
+  const filtered = allShocks
+    .filter((sh) => {
+      if (state.shocksSportFilter !== "ALL" && sh.sport !== state.shocksSportFilter) return false;
+      if (state.shocksStatusFilter !== "ALL" && sh.status !== state.shocksStatusFilter) return false;
+      return true;
+    })
+    .sort((a, b) => {
+      if (state.shocksSortBy === "OUT_FIRST") {
+        return (statusRank(a.status) - statusRank(b.status)) || (normImpact(b) - normImpact(a));
+      }
+      if (state.shocksSortBy === "TIME") {
+        return (Number(a.startMs || 9e15) - Number(b.startMs || 9e15)) || (normImpact(b) - normImpact(a));
+      }
+      if (state.shocksSortBy === "SPORT") {
+        return String(a.sport).localeCompare(String(b.sport)) || (normImpact(b) - normImpact(a));
+      }
+      return (normImpact(b) - normImpact(a)) || (statusRank(a.status) - statusRank(b.status));
+    });
+
+  if ($("#shocksCountPill")) {
+    $("#shocksCountPill").textContent = `${filtered.length} of ${allShocks.length} shocks`;
+  }
+
   const box = $("#shocksContainer");
-  if (!list.length) {
-    box.innerHTML = `<div class="empty-card">No high-impact pre-game injury or rotation shocks flagged across active sports right now.</div>`;
+  if (!filtered.length) {
+    box.innerHTML = `<div class="empty-card">${allShocks.length ? "No shocks match your current sport/status filter." : "No high-impact pre-game injury or rotation shocks flagged across active sports right now."}</div>`;
     return;
   }
 
-  box.innerHTML = list.map((sh) => {
+  box.innerHTML = filtered.map((sh) => {
     const sevCls = sh.status === "OUT" ? "tp-abs" : (sh.status === "DOUBTFUL" ? "tp-mental" : "tp-small");
+    const mag = Math.abs(Number(sh.impactMag ?? sh.spreadDelta ?? 0));
+    const unit = sh.impactUnit || (sh.sport === "NHL" ? "goals" : "pts");
+    const winPct = Math.abs(Number(sh.winShiftPct ?? sh.mlDelta ?? 0)) * 100;
+    const oppName = sh.oppTeam || String(sh.matchup || "").replace(sh.team || "", "").replace(/\s*(at|vs\.?|@)\s*/i, "").trim() || "Opponent";
     const tmHtml = (sh.teammates || []).map((t) => `<span class="tm-chip">${esc(t.player)} ${esc(t.boostLabel)}</span>`).join("");
+
     return `<article class="sig-card ${sh.severity === "HIGH" ? "is-mental" : ""}">
       <div class="card-head">
         <div class="card-tags">
-          <span class="league-chip"><span class="sp-dot" style="background:${esc(sportColor(sh.sport))}"></span>${esc(sh.sport)}</span>
+          <span class="league-chip">${sportLogoHtml(sh.sport)}<span>${esc(sh.sport)}</span></span>
           <span class="cat-chip">${esc(sh.team)}</span>
+          ${sh.timeStr ? `<span class="time-chip">${esc(sh.timeStr)}</span>` : ""}
         </div>
         <span class="tier-pill ${sevCls}">${esc(sh.status)}</span>
       </div>
 
       <div class="pick-row">
-        <div class="pick-title">${esc(sh.playerName)} <span class="muted" style="font-size:14px;">${esc(sh.position)}</span></div>
-        <span class="mono ${sh.spreadDelta < 0 ? "neg" : "pos"}" style="font-weight:700;">${sh.spreadDelta > 0 ? "+" : ""}${sh.spreadDelta} pts</span>
+        <div class="pick-title">${esc(sh.playerName)} <span class="muted" style="font-size:13.5px;">${esc(sh.position)}</span></div>
+        <span class="mono neg" style="font-weight:800;font-size:13.5px;">-${mag.toFixed(unit === "goals" ? 2 : 1)} ${esc(unit)}</span>
+      </div>
+
+      <div class="shock-impact-box">
+        <div class="shock-side hurt">
+          <span class="shock-side-lbl neg">TEAM HURT</span>
+          <span class="shock-side-val">${esc(sh.team)} (-${mag.toFixed(unit === "goals" ? 2 : 1)} ${esc(unit)})</span>
+        </div>
+        <div class="shock-side help">
+          <span class="shock-side-lbl pos">OPPONENT BOOST</span>
+          <span class="shock-side-val">${esc(oppName)} (+${winPct.toFixed(1)}% win)</span>
+        </div>
       </div>
 
       <p class="plain-note">${esc(sh.summary)}</p>
 
-      ${tmHtml ? `<div><div class="mini-lbl" style="margin-bottom:6px;">EXPECTED TEAMMATE BOOSTS</div><div class="teammate-list">${tmHtml}</div></div>` : ""}
+      ${tmHtml ? `<div><div class="mini-lbl" style="margin-bottom:6px;">TEAMMATES EXPECTED TO GAIN USAGE</div><div class="teammate-list">${tmHtml}</div></div>` : ""}
 
       <div class="card-foot">
         <span class="muted" style="font-size:12.5px;">${esc(sh.matchup)}</span>
@@ -900,6 +1375,98 @@ function renderShocks() {
   box.querySelectorAll("[data-inspect]").forEach((btn) =>
     btn.addEventListener("click", () => openSignalInVisuals(btn.dataset.inspect))
   );
+}
+
+/* ==================== RESULTS TAB VISUALS SUITE ==================== */
+
+function renderLabVisuals(r) {
+  // 1) Cumulative Flat-Unit Equity Curve
+  const eqBox = $("#labEquitySvg");
+  const eqMeta = $("#labEquityMeta");
+  const curve = Array.isArray(r.equityCurve) ? r.equityCurve : [];
+  if (eqBox) {
+    if (curve.length < 2) {
+      if (eqMeta) eqMeta.textContent = `${curve.length} settled · Builds automatically overnight`;
+      eqBox.innerHTML = `<div style="padding:26px 12px;text-align:center;color:var(--muted);font-size:13px;">
+        Your cumulative flat-unit P&amp;L curve will plot here automatically as locked picks grade overnight (<strong>${r.pending || 0}</strong> pending).
+      </div>`;
+    } else {
+      const lastU = curve[curve.length - 1].cumUnits;
+      if (eqMeta) eqMeta.innerHTML = `<strong class="${lastU >= 0 ? "pos" : "neg"}">${lastU >= 0 ? "+" : ""}${lastU.toFixed(2)}u</strong> across ${curve.length} settled`;
+      const W = 540, H = 195, padL = 44, padR = 16, padT = 18, padB = 26;
+      const ys = [0, ...curve.map((p) => p.cumUnits)];
+      const minY = Math.min(-0.5, ...ys), maxY = Math.max(0.5, ...ys);
+      const sx = (i) => padL + (i / curve.length) * (W - padL - padR);
+      const sy = (v) => padT + (1 - (v - minY) / (maxY - minY || 1)) * (H - padT - padB);
+      const y0 = sy(0);
+      const pts = [{ n: 0, cumUnits: 0 }, ...curve];
+      const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${sx(i).toFixed(1)} ${sy(p.cumUnits).toFixed(1)}`).join(" ");
+      const fillPath = `${linePath} L ${sx(curve.length).toFixed(1)} ${y0.toFixed(1)} L ${sx(0).toFixed(1)} ${y0.toFixed(1)} Z`;
+      const col = lastU >= 0 ? "#34D399" : "#F43F5E";
+      eqBox.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+        <line x1="${padL}" y1="${y0.toFixed(1)}" x2="${W - padR}" y2="${y0.toFixed(1)}" stroke="#334155" stroke-dasharray="4 3"/>
+        <path d="${fillPath}" fill="${col}" opacity="0.16"/>
+        <path d="${linePath}" fill="none" stroke="${col}" stroke-width="2.4"/>
+        <circle cx="${sx(curve.length).toFixed(1)}" cy="${sy(lastU).toFixed(1)}" r="4.5" fill="${col}"/>
+        <text x="${padL - 6}" y="${(y0 + 4).toFixed(1)}" text-anchor="end" fill="#94A3B8" font-size="10.5" font-family="IBM Plex Mono">0u</text>
+        <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" fill="#34D399" font-size="10.5" font-family="IBM Plex Mono">+${maxY.toFixed(1)}u</text>
+        <text x="${padL - 6}" y="${H - padB + 4}" text-anchor="end" fill="#F43F5E" font-size="10.5" font-family="IBM Plex Mono">${minY.toFixed(1)}u</text>
+        <text x="${(W / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">Settled Picks (1 → ${curve.length})</text>
+      </svg>`;
+    }
+  }
+
+  // 2) Sport-by-Sport Performance Bars (with Official League Logos!)
+  const spBox = $("#labSportPerfSvg");
+  if (spBox) {
+    const list = r.sportSummary || [];
+    spBox.innerHTML = list.map((s) => {
+      const tot = Number(s.wins || 0) + Number(s.losses || 0);
+      const wp = tot ? (s.wins / tot) : null;
+      const barW = wp != null ? Math.max(8, wp * 100) : 0;
+      const barCol = wp == null ? "#334155" : (wp >= 0.54 ? "var(--mint)" : (wp >= 0.48 ? "var(--amethyst)" : "var(--rose)"));
+      const roiStr = s.flatRoi != null ? fmtSignedPct(s.flatRoi, 1) : "—";
+      return `<div class="sp-perf-row">
+        <div style="display:flex;align-items:center;gap:7px;font-weight:700;">${sportLogoHtml(s.sport || s.id)}<span>${esc(s.sport || s.id)}</span></div>
+        <div class="sp-perf-bar-bg"><div class="sp-perf-bar-fill" style="width:${barW.toFixed(1)}%;background:${barCol}"></div></div>
+        <div class="mono" style="font-size:11.5px;text-align:right;">
+          ${tot ? `${s.wins}-${s.losses} · <strong class="${(s.flatRoi || 0) >= 0 ? "pos" : "neg"}">${roiStr}</strong>` : `<span class="muted">0-0 (${s.pending || 0}p)</span>`}
+        </div>
+      </div>`;
+    }).join("");
+  }
+
+  // 3) Model Calibration Reliability Curve (Predicted Win % vs Actual Win %)
+  const calBox = $("#labCalSvg");
+  const buckets = Array.isArray(r.calibrationBuckets) ? r.calibrationBuckets : [];
+  if (calBox) {
+    const populated = buckets.filter((b) => b.n >= 1);
+    const W = 760, H = 205, padL = 54, padR = 26, padT = 18, padB = 34;
+    const sx = (p) => padL + ((Math.max(0.20, Math.min(0.90, p)) - 0.20) / 0.70) * (W - padL - padR);
+    const sy = (p) => padT + (1 - (Math.max(0.0, Math.min(1.0, p)))) * (H - padT - padB);
+    const ptsSvg = populated.map((b) => {
+      const cx = sx(b.avgPred), cy = sy(b.actualWin);
+      const rDot = Math.min(11, 5 + Math.sqrt(b.n));
+      return `<g>
+        <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rDot.toFixed(1)}" fill="#A855F7" stroke="#FFF" stroke-width="1.5"/>
+        <text x="${cx.toFixed(1)}" y="${(cy - rDot - 5).toFixed(1)}" text-anchor="middle" fill="#E2E8F0" font-size="10.5" font-weight="700" font-family="IBM Plex Mono">${fmtPct(b.actualWin, 0)} (n=${b.n})</text>
+      </g>`;
+    }).join("");
+    const connectPath = populated.length >= 2
+      ? `<path d="${populated.map((b, i) => `${i === 0 ? "M" : "L"} ${sx(b.avgPred).toFixed(1)} ${sy(b.actualWin).toFixed(1)}`).join(" ")}" fill="none" stroke="#C084FC" stroke-width="2"/>`
+      : "";
+
+    calBox.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+      <line x1="${sx(0.20).toFixed(1)}" y1="${sy(0.20).toFixed(1)}" x2="${sx(0.90).toFixed(1)}" y2="${sy(0.90).toFixed(1)}" stroke="#34D399" stroke-width="1.5" stroke-dasharray="6 4" opacity="0.7"/>
+      <text x="${(W - padR - 4).toFixed(1)}" y="${(sy(0.90) + 14).toFixed(1)}" text-anchor="end" fill="#34D399" font-size="10.5" font-family="IBM Plex Mono">Perfect 45° Calibration</text>
+      ${connectPath}${ptsSvg}
+      ${!populated.length ? `<text x="${(W / 2).toFixed(1)}" y="${(H / 2).toFixed(1)}" text-anchor="middle" fill="#8492A8" font-size="13" font-family="Inter,sans-serif">Calibration dots appear automatically once locked picks settle across probability tiers.</text>` : ""}
+      <text x="${padL - 8}" y="${padT + 4}" text-anchor="end" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">100%</text>
+      <text x="${padL - 8}" y="${sy(0.50).toFixed(1)}" text-anchor="end" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">50%</text>
+      <text x="${padL - 8}" y="${H - padB + 4}" text-anchor="end" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">0%</text>
+      <text x="${(W / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#7C8CA3" font-size="11" font-family="IBM Plex Mono">Model Predicted Win Probability (20% → 90%)</text>
+    </svg>`;
+  }
 }
 
 /* ==================== TAB 5: RECORD & SELF-LEARNING LAB ==================== */
@@ -927,6 +1494,8 @@ function renderLab() {
     $("#labBrierSub").textContent = `${r.settled} / 5 graded picks needed`;
   }
 
+  renderLabVisuals(r);
+
   // 1) Granular Per-Sport Category & Subcategory Breakdown (strictly separated by sport!)
   const reg = state.board?.sports || [];
   const breakdownMap = r.sportBreakdown || {};
@@ -935,7 +1504,7 @@ function renderLab() {
   if (!breakdownMap[state.labBreakdownSport]) state.labBreakdownSport = "NBA";
   $("#labBreakdownSports").innerHTML = sportList.map((sp) => `
     <button class="sp-pill ${state.labBreakdownSport === sp.id ? "active" : ""} ${sp.active ? "" : "soon"}" data-lab-sport="${esc(sp.id)}">
-      <span class="sp-dot" style="background:${esc(sp.color || "#64748B")}"></span>${esc(sp.name)}${sp.active ? "" : " · Soon"}
+      ${sportLogoHtml(sp.id)}<span>${esc(sp.name)}</span>${sp.active ? "" : " · Soon"}
     </button>
   `).join("");
 
@@ -1135,7 +1704,7 @@ function renderLab() {
     return `<div class="roster-row">
       <div>
         <div style="display:flex;align-items:center;gap:8px;">
-          <span class="sp-dot" style="background:${esc(meta.color)}"></span>
+          ${sportLogoHtml(s.sport)}
           <strong>${esc(meta.name)}</strong>
           <span class="cat-chip">${esc((meta.markets || []).join(" · "))}</span>
         </div>
@@ -1346,6 +1915,18 @@ function bindEvents() {
   $("#visWhatIfToggle").addEventListener("change", (e) => {
     state.whatIfActive = e.target.checked;
     renderVisuals();
+  });
+
+  $$("#shocksStatusCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    $$("#shocksStatusCtrl .seg").forEach((x) => x.classList.remove("active"));
+    btn.classList.add("active");
+    state.shocksStatusFilter = btn.dataset.shstatus;
+    renderShocks();
+  }));
+
+  $("#shocksSortSelect")?.addEventListener("change", (e) => {
+    state.shocksSortBy = e.target.value;
+    renderShocks();
   });
 
   $("#mathToggleBtn").addEventListener("click", () => {

@@ -260,7 +260,8 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
       pmAsk: isFinite(mlAsk) ? mlAsk : null, pmBid: mlBid, pmSpread: mlSpread,
       baseEdge: mlCls.netEdge, expRoi: mlCls.expRoi, tier: mlCls.tier,
       signalCategory: mlCls.category, categoryLabel: mlCls.categoryLabel,
-      projScore, distType: "normal_margin", projMu: pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
+      projScore, vis: { homeAbbr, awayAbbr, homeNet: hNet, awayNet: aNet, homeOff: hOff, awayOff: aOff, homeDef: hDef, awayDef: aDef, rawMargin: projHomeMargin, rawTotal: projTotal, neutral: isNeutral },
+      distType: "normal_margin", projMu: pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
       factors: buildGameFactors(pickH, { ...shrinkH, rawProb: mlRawP, prob: mlModelP }),
       whatIf: buildGameWhatIf(),
       shockTag: isNeutral ? "NEUTRAL BOWL" : "", featureVec, startMs, timeStr, isStarted: false
@@ -318,7 +319,8 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
             pmAsk: isFinite(ask) ? ask : null, pmBid: sp.bid0, pmSpread: sp.bboSpread,
             baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
             signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-            projScore, distType: "normal_margin", projMu: pH ? projHomeMargin : -projHomeMargin, projSigma: blowoutSigma,
+            projScore, vis: { homeAbbr, awayAbbr, homeNet: hNet, awayNet: aNet, homeOff: hOff, awayOff: aOff, homeDef: hDef, awayDef: aDef, rawMargin: projHomeMargin, rawTotal: projTotal, neutral: isNeutral },
+            distType: "normal_margin", projMu: pH ? projHomeMargin : -projHomeMargin, projSigma: blowoutSigma,
             factors: buildGameFactors(pH, { ...shH, rawProb: rawP, prob: modelP }),
             whatIf: buildGameWhatIf(),
             shockTag: isNeutral ? "NEUTRAL BOWL" : "", featureVec, startMs, timeStr, isStarted: false
@@ -379,7 +381,8 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
           pmAsk: isFinite(ask) ? ask : null, pmBid: tot.bid0, pmSpread: tot.bboSpread,
           baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
           signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-          projScore, distType: "normal_total", projMu: projTotal, projSigma: sigmaTotal,
+          projScore, vis: { homeAbbr, awayAbbr, homeNet: hNet, awayNet: aNet, homeOff: hOff, awayOff: aOff, homeDef: hDef, awayDef: aDef, rawMargin: projHomeMargin, rawTotal: projTotal, neutral: isNeutral },
+          distType: "normal_total", projMu: calTotSynced, projSigma: sigmaTotal,
           factors: [
             { label: "SOS Combined Scoring", impactPts: r2((projTotal - tot.totalLine) * s), detail: `Model projects ${projTotal} pts vs ${tot.totalLine}` },
             { label: "Defense Allowed", impactPts: r2(((hDef + aDef) / 2 - lgPpg) * s), detail: `${homeAbbr} allows ${hDef} · ${awayAbbr} allows ${aDef}` },

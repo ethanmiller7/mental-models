@@ -9,7 +9,7 @@
  */
 
 import { getActiveGeneration, getDefaultWeights } from "./db.js";
-import { SubrequestBudget, norm, playerMatch, prevYmd, r3, r4, tokMatch } from "./math.js";
+import { SubrequestBudget, nextYmd, norm, playerMatch, prevYmd, r3, r4, tokMatch } from "./math.js";
 
 const ESPN_ENDPOINTS = {
   NBA:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${ymd}`,
@@ -286,8 +286,9 @@ function gradeNflPlayerProp(p, boxMap) {
 
 async function fetchFinishedTennisMatches(ymds, budget) {
   const fin = {};
+  const ymdList = Array.from(new Set([...ymds.slice(0, 2), nextYmd(ymds[0])])).slice(0, 3);
   const urls = [];
-  for (const ymd of ymds.slice(0, 2)) {
+  for (const ymd of ymdList) {
     urls.push(`${ESPN_TENNIS}/atp/scoreboard?dates=${ymd}`);
     urls.push(`${ESPN_TENNIS}/wta/scoreboard?dates=${ymd}`);
   }
@@ -401,14 +402,29 @@ async function maybeAdvanceGenerationForSport(db, sport) {
   const sp = String(sport).toUpperCase();
   const minBatch = sp === "MCBB" ? 25 : (sp === "TENNIS" ? 20 : ((sp === "CFB" || sp === "NFL") ? 12 : 15));
   const cur = await getActiveGeneration(db, sp);
-  const rows = (await db.prepare(
-    `SELECT * FROM training_games
-     WHERE sport = ? AND graded_at IS NOT NULL AND home_won IS NOT NULL
-     ORDER BY graded_at DESC LIMIT 350`
-  ).bind(sp).all()).results || [];
+  const [cntRow, rowsRes, clvRow] = await Promise.all([
+    db.prepare(
+      `SELECT COUNT(*) AS total_n FROM training_games
+       WHERE sport = ? AND graded_at IS NOT NULL AND home_won IS NOT NULL`
+    ).bind(sp).first(),
+    db.prepare(
+      `SELECT * FROM training_games
+       WHERE sport = ? AND graded_at IS NOT NULL AND home_won IS NOT NULL
+       ORDER BY graded_at DESC LIMIT 350`
+    ).bind(sp).all(),
+    db.prepare(
+      `SELECT AVG(close_ask - entry_ask) AS avg_clv FROM public_record
+       WHERE sport = ? AND result IN ('Win', 'Loss') AND close_ask IS NOT NULL`
+    ).bind(sp).first()
+  ]);
 
+  const totalSettled = Number(cntRow?.total_n || 0);
+  const rows = rowsRes.results || [];
   const n = rows.length;
-  if (n < minBatch || (n - cur.settledN) < minBatch) return { advanced: false, sport: sp, genNum: cur.genNum, settledN: n };
+  const sportAvgClv = (clvRow && clvRow.avg_clv != null && isFinite(Number(clvRow.avg_clv))) ? r4(Number(clvRow.avg_clv)) : null;
+  if (totalSettled < minBatch || (totalSettled - cur.settledN) < minBatch || n < 1) {
+    return { advanced: false, sport: sp, genNum: cur.genNum, settledN: totalSettled };
+  }
 
   let mBrierSum = 0, pBrierSum = 0, pBrierCnt = 0;
   const grads = { w_net_rating: 0, w_home_court: 0, w_recent_form: 0, w_rest_fatigue: 0, w_injury_shock: 0 };
@@ -427,7 +443,7 @@ async function maybeAdvanceGenerationForSport(db, sport) {
     try { fv = JSON.parse(r.features_json || "{}"); } catch {}
     const err = y - pRaw;
     if (isFinite(Number(fv.netDiff)))  grads.w_net_rating   += err * clip(Number(fv.netDiff) / 6.0);
-    if (isFinite(Number(fv.hca)))      grads.w_home_court   += err * Number(fv.hca);
+    if (isFinite(Number(fv.hca)))      grads.w_home_court   += err * clip(Number(fv.hca));
     if (isFinite(Number(fv.formDiff))) grads.w_recent_form  += err * clip(Number(fv.formDiff) / 3.0);
     if (isFinite(Number(fv.restDiff))) grads.w_rest_fatigue += err * clip(Number(fv.restDiff));
     if (isFinite(Number(fv.injDiff)))  grads.w_injury_shock += err * clip(Number(fv.injDiff) / 2.5);
@@ -473,15 +489,15 @@ async function maybeAdvanceGenerationForSport(db, sport) {
   const nextGen = cur.genNum + 1;
   const mBrier = r4(mBrierSum / n);
   const pBrier = pBrierCnt ? r4(pBrierSum / pBrierCnt) : null;
-  const summary = `Unbiased retrain on ${n} full-slate ${sp} games · Model Brier ${mBrier}${pBrier != null ? ` vs PM-US Close ${pBrier}` : ""}`;
+  const summary = `Unbiased retrain on ${totalSettled} full-slate ${sp} games (rolling ${n}g window) · Model Brier ${mBrier}${pBrier != null ? ` vs PM-US Close ${pBrier}` : ""}`;
 
   await db.prepare(
     `INSERT INTO model_generations
      (sport, gen_num, created_at, settled_n, model_brier, poly_brier, avg_clv, weights_json, deltas_json, summary)
-     VALUES (?, ?, ?, ?, ?, ?, NULL, ?, ?, ?)`
-  ).bind(sp, nextGen, Date.now(), n, mBrier, pBrier, JSON.stringify(nextWeights), JSON.stringify(deltas), summary).run();
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).bind(sp, nextGen, Date.now(), totalSettled, mBrier, pBrier, sportAvgClv, JSON.stringify(nextWeights), JSON.stringify(deltas), summary).run();
 
-  return { advanced: true, sport: sp, genNum: nextGen, settledN: n, mBrier, pBrier };
+  return { advanced: true, sport: sp, genNum: nextGen, settledN: totalSettled, mBrier, pBrier, avgClv: sportAvgClv };
 }
 
 /**

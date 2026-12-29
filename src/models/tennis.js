@@ -277,7 +277,8 @@ export async function runTennisModel(db, dateIso, ymd, prevDateYmd, weights, bud
       pmAsk: isFinite(mlAsk) ? mlAsk : null, pmBid: pmMl.bid0, pmSpread: pmMl.bboSpread,
       baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
       signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-      projScore, distType: "elo_tennis", projMu: r2((eloDiff * s) / 25), projSigma: 4.0,
+      projScore, vis: { tour: m.tour, surface: m.surface, bestOf: m.bestOf, homeRank: profH?.rank || 0, awayRank: profA?.rank || 0, homeElo: Math.round(hOv), awayElo: Math.round(aOv), homeHard: Math.round(profH?.hardElo ?? hOv), awayHard: Math.round(profA?.hardElo ?? aOv), homeClay: Math.round(profH?.clayElo ?? hOv), awayClay: Math.round(profA?.clayElo ?? aOv), homeGrass: Math.round(profH?.grassElo ?? hOv), awayGrass: Math.round(profA?.grassElo ?? aOv), homeL10: profH?.l10Pct ?? 0.5, awayL10: profA?.l10Pct ?? 0.5 },
+      distType: "elo_tennis", projMu: r2((eloDiff * s) / 25), projSigma: 4.0,
       factors: [
         { label: `${surfLabel} Surface Elo`, impactPts: r2(((hSf - aSf) / 25) * s), detail: `${m.homeTeam} ${Math.round(hSf)} vs ${m.awayTeam} ${Math.round(aSf)} (${m.tour})` },
         { label: "Overall Tour Elo", impactPts: r2(((hOv - aOv) / 25) * s), detail: `Rank #${profH?.rank || "—"} (${Math.round(hOv)}) vs #${profA?.rank || "—"} (${Math.round(aOv)})` },

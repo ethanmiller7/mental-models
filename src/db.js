@@ -645,6 +645,48 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
     };
   }
 
+  const settledChrono = [...rows]
+    .filter((r) => r.result === "Win" || r.result === "Loss")
+    .sort((a, b) => Number(a.graded_at || a.locked_at || 0) - Number(b.graded_at || b.locked_at || 0));
+
+  let cumUnits = 0;
+  const equityCurve = [];
+  const calBucketDefs = [
+    { label: "22–38%", lo: 0, hi: 0.38, predSum: 0, winSum: 0, n: 0 },
+    { label: "38–50%", lo: 0.38, hi: 0.50, predSum: 0, winSum: 0, n: 0 },
+    { label: "50–60%", lo: 0.50, hi: 0.60, predSum: 0, winSum: 0, n: 0 },
+    { label: "60–72%", lo: 0.60, hi: 0.72, predSum: 0, winSum: 0, n: 0 },
+    { label: "72%+",   lo: 0.72, hi: 1.01, predSum: 0, winSum: 0, n: 0 }
+  ];
+
+  for (let idx = 0; idx < settledChrono.length; idx++) {
+    const r = settledChrono[idx];
+    const eff = effectiveCost(Number(r.entry_ask), theta);
+    const unitDelta = isFinite(eff) && eff > 0 ? (r.result === "Win" ? ((1 / eff) - 1) : -1) : 0;
+    cumUnits += unitDelta;
+    equityCurve.push({
+      n: idx + 1,
+      dateIso: r.date_iso,
+      sport: String(r.sport || "NBA").toUpperCase(),
+      pickLabel: r.pick_label,
+      result: r.result,
+      unitDelta: r4(unitDelta),
+      cumUnits: r4(cumUnits)
+    });
+    const mp = Number(r.model_prob || 0.5);
+    const bk = calBucketDefs.find((b) => mp >= b.lo && mp < b.hi) || calBucketDefs[2];
+    bk.predSum += mp;
+    bk.winSum += (r.result === "Win" ? 1 : 0);
+    bk.n++;
+  }
+
+  const calibrationBuckets = calBucketDefs.map((b) => ({
+    label: b.label,
+    n: b.n,
+    avgPred: b.n ? r4(b.predSum / b.n) : null,
+    actualWin: b.n ? r4(b.winSum / b.n) : null
+  }));
+
   return {
     wins, losses, voids, pending, settled,
     winPct: settled ? r4(wins / settled) : null,
@@ -653,6 +695,7 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
     modelBrier: settled ? r4(modelBrierSum / settled) : null,
     polyBrier: settled ? r4(polyBrierSum / settled) : null,
     sportSummary, tierSummary, sportBreakdown,
+    equityCurve, calibrationBuckets,
     fullSlateBySport,
     fullSlateTraining: {
       totalTracked: totalTrackedAll,

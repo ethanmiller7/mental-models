@@ -6,6 +6,7 @@
 export const SPORT_REGISTRY = [
   {
     id: "NBA",
+    logo: "https://a.espncdn.com/i/teamlogos/leagues/500/nba.png",
     name: "NBA",
     active: true,
     markets: ["ML", "Spread", "Total", "Player Props"],
@@ -18,6 +19,7 @@ export const SPORT_REGISTRY = [
   },
   {
     id: "MCBB",
+    logo: "https://a.espncdn.com/i/teamlogos/ncaa/500/ncaa.png",
     name: "MCBB",
     active: true,
     markets: ["ML", "Spread", "Total"],
@@ -30,6 +32,7 @@ export const SPORT_REGISTRY = [
   },
   {
     id: "NHL",
+    logo: "https://a.espncdn.com/i/teamlogos/leagues/500/nhl.png",
     name: "NHL",
     active: true,
     markets: ["ML", "Spread", "Total", "Player Props"],
@@ -42,6 +45,7 @@ export const SPORT_REGISTRY = [
   },
   {
     id: "NFL",
+    logo: "https://a.espncdn.com/i/teamlogos/leagues/500/nfl.png",
     name: "NFL",
     active: true,
     markets: ["ML", "Spread", "Total", "Player Props"],
@@ -54,6 +58,7 @@ export const SPORT_REGISTRY = [
   },
   {
     id: "CFB",
+    logo: "https://a.espncdn.com/redesign/assets/img/icons/NCAASports_Football.png",
     name: "CFB",
     active: true,
     markets: ["ML", "Spread", "Total"],
@@ -66,6 +71,7 @@ export const SPORT_REGISTRY = [
   },
   {
     id: "TENNIS",
+    logo: "",
     name: "Tennis",
     active: true,
     markets: ["ML"],

@@ -202,13 +202,17 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
         ptsLoss += impact;
 
         if (impact >= 1.0) {
+          const oppTeamName = isHome ? awayTeam : homeTeam;
+          const winShift = r3(impact * 0.026);
           gameShocks.push({
-            shockKey: `${gameKey}|${nk}`, sport: "NFL", gameKey, matchup: matchupStr, team: sideTeam,
+            shockKey: `${gameKey}|${nk}`, sport: "NFL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
             teamLogo: sideLogo, oppLogo, playerName: inj.playerName, position: pos,
             status: inj.status, severity: impact >= 2.2 ? "HIGH" : "MEDIUM",
+            startMs, timeStr, impactMag: r2(impact), impactUnit: "pts", winShiftPct: winShift,
             spreadDelta: isHome ? r2(-impact) : r2(impact),
-            mlDelta: r3((isHome ? -impact : impact) * 0.026),
-            summary: `${pos || "Starter"} ${inj.playerName} (${inj.status}) shifts ${sideTeam} by -${impact.toFixed(1)} pts${inj.detail ? ` · ${inj.detail}` : ""}`,
+            mlDelta: isHome ? -winShift : winShift,
+            plainImpact: `Weakens ${sideTeam} by ~${impact.toFixed(1)} pts · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`,
+            summary: `${pos || "Starter"} ${inj.playerName} (${inj.status}) lowers ${sideTeam} expected margin by ~${impact.toFixed(1)} pts${inj.detail ? ` · ${inj.detail}` : ""}`,
             teammates: [], linkedSigKey: ""
           });
         }
@@ -361,7 +365,8 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
       pmAsk: isFinite(mlAsk) ? mlAsk : null, pmBid: mlBid, pmSpread: mlSpread,
       baseEdge: mlCls.netEdge, expRoi: mlCls.expRoi, tier: mlCls.tier,
       signalCategory: mlCls.category, categoryLabel: mlCls.categoryLabel,
-      projScore, distType: "normal_margin", projMu: pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
+      projScore, vis: { homeAbbr, awayAbbr, homeNet: hBase.sosNet, awayNet: aBase.sosNet, homeOff: hBase.sosOff, awayOff: aBase.sosOff, homeDef: hBase.sosDef, awayDef: aBase.sosDef, rawMargin: projHomeMargin, rawTotal: projTotal, calTotal: calTotalVal, isKeyNum: true },
+      distType: "normal_margin", projMu: pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
       factors: buildNflFactors(pickH, { ...shrinkH, rawProb: mlRawP, prob: mlModelP }),
       whatIf: buildGameWhatIf(), shockTag, featureVec, startMs, timeStr, isStarted: false
     });
@@ -417,7 +422,8 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
             pmAsk: isFinite(ask) ? ask : null, pmBid: sp.bid0, pmSpread: sp.bboSpread,
             baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
             signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-            projScore, distType: "normal_margin", projMu: pSpH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
+            projScore, vis: { homeAbbr, awayAbbr, homeNet: hBase.sosNet, awayNet: aBase.sosNet, homeOff: hBase.sosOff, awayOff: aBase.sosOff, homeDef: hBase.sosDef, awayDef: aBase.sosDef, rawMargin: projHomeMargin, rawTotal: projTotal, calTotal: calTotalVal, isKeyNum: true },
+            distType: "normal_margin", projMu: pSpH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
             factors: buildNflFactors(pSpH, { ...shH, rawProb: rawP, prob: modelP }),
             whatIf: buildGameWhatIf(), shockTag, featureVec, startMs, timeStr, isStarted: false
           });
@@ -453,7 +459,8 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
         pmAsk: isFinite(ask) ? ask : null, pmBid: tot.bid0, pmSpread: tot.bboSpread,
         baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
         signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-        projScore, distType: "normal_total", projMu: calTotalVal, projSigma: sigmaTotal,
+        projScore, vis: { homeAbbr, awayAbbr, homeNet: hBase.sosNet, awayNet: aBase.sosNet, homeOff: hBase.sosOff, awayOff: aBase.sosOff, homeDef: hBase.sosDef, awayDef: aBase.sosDef, rawMargin: projHomeMargin, rawTotal: projTotal, calTotal: calTotalVal, isKeyNum: true },
+        distType: "normal_total", projMu: calTotalVal, projSigma: sigmaTotal,
         factors: [
           { label: "SOS Combined Scoring", impactPts: r2((projTotal - tot.totalLine) * s), detail: `Raw ${projTotal} · Calibrated ${calTotalVal} vs ${tot.totalLine}` },
           { label: "Defense Allowed", impactPts: r2(((hBase.sosDef + aBase.sosDef) / 2 - lgPpg) * s), detail: `${homeAbbr} ${hBase.sosDef} PA · ${awayAbbr} ${aBase.sosDef} PA` },
@@ -571,6 +578,7 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
         pmAsk: chosenAsk, pmBid: pm.bid0, pmSpread: pm.bboSpread,
         baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
         signalCategory: cls.category, categoryLabel: cls.categoryLabel,
+        vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wholeN, sampleGames: sampleN, oppName: pl.oppName, shapeK },
         distType, projMu: mu, projSigma: sigma,
         factors: [
           { label: "Rolling Baseline", impactPts: r2((baseVal - pm.line) * sDir), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} over ${sampleN}g (line ${pm.line})` },

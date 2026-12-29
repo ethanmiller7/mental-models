@@ -245,13 +245,17 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
           const gDelta = r3(Math.min(0.45, Math.max(0.10, (go.gsaaPerStart - (isHome ? (hBase.backupGsaa ?? -0.20) : (aBase.backupGsaa ?? -0.20)))) * statusMult * freshness));
           defLoss += gDelta;
           if (gDelta >= 0.14) {
+            const oppTeamName = isHome ? awayTeam : homeTeam;
+            const winShift = r3(gDelta * 0.14);
             gameShocks.push({
-              shockKey: `${gameKey}|${nk}`, sport: "NHL", gameKey, matchup: matchupStr, team: sideTeam,
+              shockKey: `${gameKey}|${nk}`, sport: "NHL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
               teamLogo: sideLogo, oppLogo, playerName: inj.playerName, position: "G",
               status: inj.status, severity: gDelta >= 0.24 ? "HIGH" : "MEDIUM",
+              startMs, timeStr, impactMag: r2(gDelta), impactUnit: "goals", winShiftPct: winShift,
               spreadDelta: isHome ? r2(-gDelta) : r2(gDelta),
-              mlDelta: r3((isHome ? -gDelta : gDelta) * 0.14),
-              summary: `Goalie ${inj.playerName} (${inj.status}) adds +${gDelta.toFixed(2)} xGA to ${sideTeam}${inj.detail ? ` · ${inj.detail}` : ""}`,
+              mlDelta: isHome ? -winShift : winShift,
+              plainImpact: `Weakens ${sideTeam} defense by +${gDelta.toFixed(2)} goals allowed · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`,
+              summary: `Goalie ${inj.playerName} (${inj.status}) downgrades ${sideTeam} goaltending by ~${gDelta.toFixed(2)} expected goals${inj.detail ? ` · ${inj.detail}` : ""}`,
               teammates: [], linkedSigKey: ""
             });
           }
@@ -259,13 +263,17 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
           const sDelta = r3(Math.min(0.32, (sk.points * 0.22 + (sk.toi >= 21 ? 0.05 : 0)) * statusMult * freshness));
           offLoss += sDelta;
           if (sDelta >= 0.12) {
+            const oppTeamName = isHome ? awayTeam : homeTeam;
+            const winShift = r3(sDelta * 0.14);
             gameShocks.push({
-              shockKey: `${gameKey}|${nk}`, sport: "NHL", gameKey, matchup: matchupStr, team: sideTeam,
+              shockKey: `${gameKey}|${nk}`, sport: "NHL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
               teamLogo: sideLogo, oppLogo, playerName: inj.playerName, position: sk.pos || inj.position,
               status: inj.status, severity: sDelta >= 0.20 ? "HIGH" : "MEDIUM",
+              startMs, timeStr, impactMag: r2(sDelta), impactUnit: "goals", winShiftPct: winShift,
               spreadDelta: isHome ? r2(-sDelta) : r2(sDelta),
-              mlDelta: r3((isHome ? -sDelta : sDelta) * 0.14),
-              summary: `${inj.playerName} (${inj.status}) shifts ${sideTeam} offense by -${sDelta.toFixed(2)} xGF${inj.detail ? ` · ${inj.detail}` : ""}`,
+              mlDelta: isHome ? -winShift : winShift,
+              plainImpact: `Weakens ${sideTeam} offense by -${sDelta.toFixed(2)} goals · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`,
+              summary: `Key skater ${inj.playerName} (${inj.status}) lowers ${sideTeam} expected scoring by ~${sDelta.toFixed(2)} goals${inj.detail ? ` · ${inj.detail}` : ""}`,
               teammates: [], linkedSigKey: ""
             });
           }
@@ -412,7 +420,8 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
       pmAsk: isFinite(mlAsk) ? mlAsk : null, pmBid: mlBid, pmSpread: mlSpread,
       baseEdge: mlCls.netEdge, expRoi: mlCls.expRoi, tier: mlCls.tier,
       signalCategory: mlCls.category, categoryLabel: mlCls.categoryLabel,
-      projScore, distType: "normal_margin", projMu: pickHomeMl ? projGoalDiff : -projGoalDiff, projSigma: 2.35,
+      projScore, vis: { lamHome, lamAway, pTieReg: pois.pTieReg, homeAbbr, awayAbbr, homeOff: hBase.sosOff, homeDef: hBase.sosDef, awayOff: aBase.sosOff, awayDef: aBase.sosDef },
+      distType: "normal_margin", projMu: pickHomeMl ? projGoalDiff : -projGoalDiff, projSigma: 2.35,
       factors: buildNhlFactors(pickHomeMl, { ...shrinkH, rawProb: mlRawP, prob: mlModelP }),
       whatIf: gameWhatIf(pickHomeMl), shockTag, featureVec, startMs, timeStr, isStarted: false
     });
@@ -466,7 +475,8 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
             pmAsk: isFinite(ask) ? ask : null, pmBid: sp.bid0, pmSpread: sp.bboSpread,
             baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
             signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-            projScore, distType: "normal_margin", projMu: pickH ? projGoalDiff : -projGoalDiff, projSigma: 2.35,
+            projScore, vis: { lamHome, lamAway, pTieReg: pois.pTieReg, homeAbbr, awayAbbr, homeOff: hBase.sosOff, homeDef: hBase.sosDef, awayOff: aBase.sosOff, awayDef: aBase.sosDef },
+            distType: "normal_margin", projMu: pickH ? projGoalDiff : -projGoalDiff, projSigma: 2.35,
             factors: buildNhlFactors(pickH, { ...shH, rawProb: rawP, prob: modelP }),
             whatIf: gameWhatIf(pickH), shockTag, featureVec, startMs, timeStr, isStarted: false
           });
@@ -526,7 +536,8 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
           pmAsk: isFinite(ask) ? ask : null, pmBid: tot.bid0, pmSpread: tot.bboSpread,
           baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
           signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-          projScore, distType: "poisson", projMu: projFinalTotal, projSigma: r2(Math.sqrt(projFinalTotal)),
+          projScore, vis: { lamHome, lamAway, pTieReg: pois.pTieReg, homeAbbr, awayAbbr, homeOff: hBase.sosOff, homeDef: hBase.sosDef, awayOff: aBase.sosOff, awayDef: aBase.sosDef },
+          distType: "poisson", projMu: calTotSynced, projSigma: r2(Math.sqrt(Math.max(2, calTotSynced))),
           factors: [
             { label: "Poisson Expected Goals", impactPts: r2((projFinalTotal - tot.totalLine) * s), detail: `Model projects ${projFinalTotal.toFixed(2)} goals (incl. OT) vs ${tot.totalLine}` },
             { label: "Team Defense & Goalies", impactPts: r2(((hBase.sosDef + aBase.sosDef) / 2 - lgGpg) * s), detail: `${homeAbbr} ${hBase.sosDef.toFixed(2)} GA · ${awayAbbr} ${aBase.sosDef.toFixed(2)} GA` },
@@ -658,6 +669,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
         pmAsk: chosenAsk, pmBid: pm.bid0, pmSpread: pm.bboSpread,
         baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
         signalCategory: cls.category, categoryLabel: cls.categoryLabel,
+        vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wholeN, sampleGames: sampleN, oppName: pl.oppName },
         distType, projMu: mu, projSigma: sigma,
         factors: [
           { label: "Rolling Baseline", impactPts: r2((baseVal - pm.line) * sDir), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} over ${sampleN}g (line ${pm.line})` },

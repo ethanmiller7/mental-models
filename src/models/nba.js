@@ -472,14 +472,18 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
               ? `+${r2(imp.expectedImpact * 1.1)} PTS · +${r2(imp.expectedImpact * 1.3)}% USG`
               : (tm.cat === "rebounds" ? `+${r2(imp.expectedImpact * 0.5)} REB` : `+${r2(imp.expectedImpact * 0.45)} AST`)
           }));
+          const oppTeamName = isHome ? awayTeam : homeTeam;
           gameShocks.push({
             shockKey: `${gameKey}|${norm(inj.playerName)}`,
-            sport: "NBA", gameKey, matchup: matchupStr, team: sideTeam,
+            sport: "NBA", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
             teamLogo: sideLogo, oppLogo, playerName: inj.playerName, position: inj.position,
             status: inj.status, severity: imp.expectedImpact >= 1.65 ? "HIGH" : "MEDIUM",
+            startMs, timeStr,
+            impactMag: r2(imp.expectedImpact), impactUnit: "pts", winShiftPct: r3(mlDelta),
             spreadDelta: isHome ? r2(-imp.expectedImpact) : r2(imp.expectedImpact),
             mlDelta: isHome ? -mlDelta : mlDelta,
-            summary: `${inj.playerName} (${inj.status}) shifts ${sideTeam} by -${imp.expectedImpact} pts${inj.detail ? ` · ${inj.detail}` : ""}`,
+            plainImpact: `Weakens ${sideTeam} by ~${imp.expectedImpact.toFixed(1)} pts · Helps ${oppTeamName} (+${(mlDelta * 100).toFixed(1)}% win chance)`,
+            summary: `${inj.playerName} (${inj.status}) lowers ${sideTeam} expected scoring margin by ~${imp.expectedImpact.toFixed(1)} pts${inj.detail ? ` · ${inj.detail}` : ""}`,
             teammates: boosts, linkedSigKey: ""
           });
         }
@@ -635,6 +639,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       baseEdge: mlCls.netEdge, expRoi: mlCls.expRoi, tier: mlCls.tier,
       signalCategory: mlCls.category, categoryLabel: mlCls.categoryLabel,
       projScore,
+      vis: { homeAbbr, awayAbbr, homeNet: hSt.netRating, awayNet: aSt.netRating, homeOff: hSt.ppg, awayOff: aSt.ppg, homeDef: hSt.oppg, awayDef: aSt.oppg, rawMargin: projHomeMargin, rawTotal: projTotal },
       distType: "normal_margin", projMu: pickHomeMl ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
       factors: buildGameFactors(pickHomeMl, { ...shrinkH, rawProb: mlRawP, prob: mlModelP }),
       whatIf: buildGameWhatIf(pickHomeMl), shockTag, featureVec, startMs, timeStr, isStarted
@@ -694,6 +699,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           baseEdge: bestSp.cls.netEdge, expRoi: bestSp.cls.expRoi, tier: bestSp.cls.tier,
           signalCategory: bestSp.cls.category, categoryLabel: bestSp.cls.categoryLabel,
           projScore,
+          vis: { homeAbbr, awayAbbr, homeNet: hSt.netRating, awayNet: aSt.netRating, homeOff: hSt.ppg, awayOff: aSt.ppg, homeDef: hSt.oppg, awayDef: aSt.oppg, rawMargin: projHomeMargin, rawTotal: projTotal },
           distType: "normal_margin", projMu: bestSp.pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
           factors: buildGameFactors(bestSp.pickH, { ...bestSp.shInfo, rawProb: bestSp.rawP, prob: bestSp.modelP }),
           whatIf: buildGameWhatIf(bestSp.pickH), shockTag, featureVec, startMs, timeStr, isStarted
@@ -756,7 +762,8 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           baseEdge: bestTot.cls.netEdge, expRoi: bestTot.cls.expRoi, tier: bestTot.cls.tier,
           signalCategory: bestTot.cls.category, categoryLabel: bestTot.cls.categoryLabel,
           projScore,
-          distType: "normal_total", projMu: projTotal, projSigma: sigmaTotal,
+          vis: { homeAbbr, awayAbbr, homeNet: hSt.netRating, awayNet: aSt.netRating, homeOff: hSt.ppg, awayOff: aSt.ppg, homeDef: hSt.oppg, awayDef: aSt.oppg, rawMargin: projHomeMargin, rawTotal: projTotal, calTotal: calTotSynced },
+          distType: "normal_total", projMu: calTotSynced, projSigma: sigmaTotal,
           factors: [
             { label: "Combined Team Scoring", impactPts: r2((projTotal - bestTot.line) * s), detail: `Model projects ${projTotal} pts vs ${bestTot.line}` },
             { label: "Defense Allowed", impactPts: r2(((hSt.oppg + aSt.oppg) / 2 - lgPpg) * s), detail: `${homeAbbr} allows ${hSt.oppg} · ${awayAbbr} allows ${aSt.oppg}` },
@@ -926,6 +933,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           pmAsk: chosenAsk, pmBid: pm.bid0, pmSpread: pm.bboSpread,
           baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
           signalCategory: cls.category, categoryLabel: cls.categoryLabel,
+          vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wholeN, sampleGames: sampleN, oppName: pl.oppName, injBoost: r2(pl.injBoost || 0) },
           distType, projMu: mu, projSigma: sigma,
           factors: [
             { label: "Player Baseline", impactPts: r2((baseVal - pm.line) * sDir), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} (line ${pm.line})` },
