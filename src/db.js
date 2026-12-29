@@ -8,7 +8,7 @@
  */
 
 import { LOCK_POLICIES, evaluateSignalLock, runUniversalLockEngine } from "./lockEngine.js";
-import { DEFAULT_THETA, effectiveCost, r4 } from "./math.js";
+import { DEFAULT_THETA, effectiveCost, isPreGame, r4 } from "./math.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
 export const DEFAULT_NBA_WEIGHTS = {
@@ -235,23 +235,30 @@ export async function getBoardPayload(db, dateIso) {
     ...activeSports.map((sp) => kvGetJson(db, `SLATE_${sp}`, null))
   ]);
 
+  const nowMs = Date.now();
   const matchups = [];
-  const signals = [];
-  const shocks = [];
+  const rawSignals = [];
+  const rawShocks = [];
   let hasTodaySnap = false;
 
   for (const snap of snaps) {
     if (snap && snap.dateIso === dateIso) {
       hasTodaySnap = true;
-      matchups.push(...(snap.matchups || []));
-      signals.push(...(snap.signals || []));
-      shocks.push(...(snap.shocks || []));
+      for (const m of (snap.matchups || [])) {
+        // STRICT PRE-GAME ONLY: drop any game the instant tip-off arrives (even between cron scans!)
+        if (isPreGame(m.startMs, m.status, nowMs)) matchups.push(m);
+      }
+      rawSignals.push(...(snap.signals || []));
+      rawShocks.push(...(snap.shocks || []));
     }
   }
 
+  const preGameKeys = new Set(matchups.map((m) => m.gameKey));
+  const signals = rawSignals.filter((s) => !s.isStarted && isPreGame(s.startMs, "pre", nowMs) && preGameKeys.has(s.gameKey));
+  const shocks = rawShocks.filter((sh) => preGameKeys.has(sh.gameKey));
+
   const lockedMap = new Map((lockedRes.results || []).map((r) => [r.rec_key, r.lock_reason || "LINEUP_WINDOW"]));
   const watchItems = (watchRaw && watchRaw.dateIso === dateIso && watchRaw.items) ? watchRaw.items : {};
-  const nowMs = Date.now();
 
   const shocksByGame = new Map();
   for (const sh of shocks) {

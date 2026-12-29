@@ -12,7 +12,7 @@
 
 import { kvGetJson, kvSetJson } from "../db.js";
 import {
-  DEFAULT_THETA, clampP, classifySignalFull, formatCstTime,
+  DEFAULT_THETA, clampP, classifySignalFull, formatCstTime, isPreGame,
   negBinOverProb, norm, poissonOverProb, probOverNormal, probSpreadCover,
   r2, r3, r4, sgn, shrinkTowardMarket, tokMatch
 } from "../math.js";
@@ -278,14 +278,29 @@ function lookupPlayerStats(name, playerPool, teamLeaders) {
   return found ? { name, pts, reb, ast, tpm: 0, min: 32, fullStats: false } : null;
 }
 
-function estimateInjuryImpact(inj, playerPool, teamLeaders) {
+function estimateInjuryImpact(inj, playerPool, teamLeaders, brainTeamGp = 0) {
   const st = lookupPlayerStats(inj.playerName, playerPool, teamLeaders);
   const isRotationStar = Boolean(st && (st.pts >= 13.5 || st.min >= 26 || (st.pts >= 10 && st.ast >= 5)));
   const fullImpact = st
     ? Math.min(4.2, Math.max(0.35, (st.pts * 0.11) + (st.ast * 0.14) + (st.reb * 0.06)))
     : 0.35;
   const statusMult = inj.status === "OUT" ? 1.0 : (inj.status === "DOUBTFUL" ? 0.75 : 0.40);
-  const incremental = fullImpact * statusMult * (isRotationStar ? 0.60 : 0.65);
+
+  // Anti-Double-Counting using Rolling Boxscore History:
+  // If Quant Brain shows this player already missed most of their team's recent games,
+  // their absence is ALREADY priced into the team's recency-weighted SOS rating!
+  let freshnessFactor = isRotationStar ? 0.60 : 0.65;
+  if (st && st.gpRecent != null && st.teamGpRecent >= 4) {
+    const playRate = st.gpRecent / Math.max(1, st.teamGpRecent);
+    if (playRate >= 0.70) freshnessFactor = 0.80;       // Fresh injury -> major real shock!
+    else if (playRate >= 0.35) freshnessFactor = 0.45;  // Missed half of recent games -> partial shock
+    else freshnessFactor = 0.15;                        // Long-term IR -> already baked into team SOS
+  } else if (brainTeamGp >= 5 && !st) {
+    // Not in recent 110-game boxscore pool at all -> either deep bench or long-term IR
+    freshnessFactor = 0.20;
+  }
+
+  const incremental = fullImpact * statusMult * freshnessFactor;
   return { fullImpact: r2(fullImpact), expectedImpact: r2(incremental), isRotationStar };
 }
 
@@ -315,22 +330,26 @@ function marketFairMid(askSide, askOpp) {
   return r4(askSide / sum);
 }
 
-export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget) {
-  // Check for optional GitHub Actions Python Quant Brain snapshot in D1 (Step 2 plug-in hook)
-  const brain = await kvGetJson(db, "NBA_QUANT_BRAIN", null);
-  const brainTeams = (brain && brain.teams) ? brain.teams : null;
-  const brainPlayers = (brain && brain.players) ? brain.players : null;
+export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget, brainAsset = null) {
+  const nowMs = Date.now();
+  // Prefer fresh GitHub Actions Python Quant Brain from bundled static assets (0 subrequests), else D1 fallback
+  const brain = (brainAsset && brainAsset.gamesAnalyzed > 0)
+    ? brainAsset
+    : await kvGetJson(db, "NBA_QUANT_BRAIN", null);
+  const hasBrain = Boolean(brain && brain.gamesAnalyzed > 0 && brain.teams && Object.keys(brain.teams).length >= 20);
+  const brainTeams = hasBrain ? brain.teams : null;
+  const brainPlayers = (hasBrain && brain.players && Object.keys(brain.players).length >= 30) ? brain.players : null;
 
   const [sbToday, sbPrev, standingsJson, injuriesJson, poolRes] = await Promise.all([
     fetchJsonSafe(`${ESPN_NBA}/scoreboard?dates=${ymd}`, budget),
     fetchJsonSafe(`${ESPN_NBA}/scoreboard?dates=${prevDateYmd}`, budget),
     fetchJsonSafe(ESPN_STANDINGS, budget),
     fetchJsonSafe(`${ESPN_NBA}/injuries`, budget),
-    getNbaPlayerPool(db, budget)
+    brainPlayers ? Promise.resolve({ players: {}, diag: "brain" }) : getNbaPlayerPool(db, budget)
   ]);
 
-  const playerPool = brainPlayers ? { ...(poolRes?.players || {}), ...brainPlayers } : (poolRes?.players || {});
-  const poolDiag = brainPlayers ? "brain+espn" : (poolRes?.diag || "");
+  const playerPool = brainPlayers ? brainPlayers : (poolRes?.players || {});
+  const poolDiag = brainPlayers ? `brain:${brain.gamesAnalyzed}g` : (poolRes?.diag || "");
   const { map: standings, count: standingsCount } = parseStandingsMap(standingsJson);
   const injMap = parseInjuriesMap(injuriesJson);
 
@@ -344,21 +363,31 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
   const events = sbToday?.events || [];
   const todayGamesMeta = [];
+  let skippedLiveOrFinal = 0;
   for (const ev of events) {
     const comp = ev.competitions?.[0];
     const awayC = comp?.competitors?.find((c) => c.homeAway === "away");
     const homeC = comp?.competitors?.find((c) => c.homeAway === "home");
     if (!awayC || !homeC) continue;
+    const stType = String(comp.status?.type?.state || ev.status?.type?.state || "pre").toLowerCase();
+    const startMs = Date.parse(ev.date || comp.date || "") || 0;
+    // STRICT PRE-GAME ONLY: never hydrate or surface live ("in") or settled ("post") games
+    if (!isPreGame(startMs, stType, nowMs)) {
+      skippedLiveOrFinal++;
+      continue;
+    }
     todayGamesMeta.push({
       awayTeam: awayC.team?.displayName || awayC.team?.name || "",
       homeTeam: homeC.team?.displayName || homeC.team?.name || "",
       awayAbbr: canonAbbr(awayC.team?.abbreviation),
       homeAbbr: canonAbbr(homeC.team?.abbreviation),
-      startMs: Date.parse(ev.date || comp.date || "") || 0
+      startMs
     });
   }
 
-  const pmRes = await fetchPolymarketNba(budget, todayGamesMeta);
+  const pmRes = todayGamesMeta.length
+    ? await fetchPolymarketNba(budget, todayGamesMeta)
+    : { ok: true, maintenance: false, markets: [], summary: "0 pre-game slates remaining" };
   const pmMarkets = pmRes.markets || [];
 
   const matchups = [];
@@ -386,13 +415,30 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     const startMs = Date.parse(ev.date || comp.date || "") || 0;
     const timeStr = formatCstTime(startMs);
     const stType = String(comp.status?.type?.state || ev.status?.type?.state || "pre").toLowerCase();
-    const isStarted = stType === "in" || stType === "post";
+    // STRICT PRE-GAME ONLY: live and settled games NEVER enter matchups, signals, or shocks!
+    if (!isPreGame(startMs, stType, nowMs)) continue;
+    const isStarted = false;
 
     const aRaw = standings[awayAbbr] || standings[norm(awayTeam)] || { ppg: 113.5, oppg: 113.5, netRating: 0, winPct: 0.5, l10Pct: 0.5, record: "" };
     const hRaw = standings[homeAbbr] || standings[norm(homeTeam)] || { ppg: 113.5, oppg: 113.5, netRating: 0, winPct: 0.5, l10Pct: 0.5, record: "" };
-    // Upgrade to SOS-adjusted ratings automatically whenever GitHub Quant Brain is present
-    const aSt = brainTeams?.[awayAbbr] ? { ...aRaw, netRating: r2(brainTeams[awayAbbr].sosNet ?? aRaw.netRating) } : aRaw;
-    const hSt = brainTeams?.[homeAbbr] ? { ...hRaw, netRating: r2(brainTeams[homeAbbr].sosNet ?? hRaw.netRating) } : hRaw;
+    const bA = brainTeams?.[awayAbbr] || null;
+    const bH = brainTeams?.[homeAbbr] || null;
+    const aSt = bA ? {
+      ...aRaw,
+      netRating: r2(bA.sosNet ?? aRaw.netRating),
+      ppg: r2(bA.sosOff ?? aRaw.ppg),
+      oppg: r2(bA.sosDef ?? aRaw.oppg),
+      l10Pct: bA.l10Pct != null ? r3(bA.l10Pct) : aRaw.l10Pct,
+      gamesLast4d: Number(bA.gamesLast4d || 0)
+    } : { ...aRaw, gamesLast4d: 0 };
+    const hSt = bH ? {
+      ...hRaw,
+      netRating: r2(bH.sosNet ?? hRaw.netRating),
+      ppg: r2(bH.sosOff ?? hRaw.ppg),
+      oppg: r2(bH.sosDef ?? hRaw.oppg),
+      l10Pct: bH.l10Pct != null ? r3(bH.l10Pct) : hRaw.l10Pct,
+      gamesLast4d: Number(bH.gamesLast4d || 0)
+    } : { ...hRaw, gamesLast4d: 0 };
 
     const awayRecord = awayC.records?.[0]?.summary || aSt.record || "";
     const homeRecord = homeC.records?.[0]?.summary || hSt.record || "";
@@ -415,7 +461,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         : sideLeaders.filter((ld) => !list.some((inj) => inj.status === "OUT" && tokMatch(ld.name, inj.playerName))).slice(0, 2);
 
       for (const inj of list) {
-        const imp = estimateInjuryImpact(inj, playerPool, sideLeaders);
+        const imp = estimateInjuryImpact(inj, playerPool, sideLeaders, Number(brain?.teamRecentGp?.[sideAbbr] || 0));
         totalLoss += imp.expectedImpact;
 
         if (imp.isRotationStar && imp.expectedImpact >= 0.90) {
@@ -447,24 +493,37 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
     const netDiff = (hSt.netRating - aSt.netRating);
     const formDiff = ((hSt.l10Pct - aSt.l10Pct) * 6.0);
-    const restDiff = (b2bTeams.has(awayAbbr) ? 1 : 0) - (b2bTeams.has(homeAbbr) ? 1 : 0);
+    const b2bDiff = (b2bTeams.has(awayAbbr) ? 1 : 0) - (b2bTeams.has(homeAbbr) ? 1 : 0);
+    // Add 3-in-4 schedule density fatigue from Python Quant Brain
+    const densityDiff = ((aSt.gamesLast4d >= 3 ? 0.5 : 0) - (hSt.gamesLast4d >= 3 ? 0.5 : 0));
+    const restDiff = r2(b2bDiff + densityDiff);
     const injDiff = (awayInjLoss - homeInjLoss);
 
-    const fNet = netDiff * (weights.w_net_rating ?? 0.72);
-    const fHca = (weights.w_home_court ?? 2.20);
+    // SOS-adjusted ratings are already Ridge-shrunk, so scale cleanly (0.95 vs raw 0.72)
+    const effNetWeight = hasBrain ? Math.min(1.02, (weights.w_net_rating ?? 0.72) * 1.28) : (weights.w_net_rating ?? 0.72);
+    const effHca = hasBrain && isFinite(Number(brain.empHca))
+      ? r2(((weights.w_home_court ?? 2.20) * 0.4) + (Number(brain.empHca) * 0.6))
+      : (weights.w_home_court ?? 2.20);
+
+    const fNet = netDiff * effNetWeight;
+    const fHca = effHca;
     const fForm = formDiff * (weights.w_recent_form ?? 0.30);
     const fRest = restDiff * (weights.w_rest_fatigue ?? 1.40);
     const fInj = injDiff * (weights.w_injury_shock ?? 1.00);
 
     const projHomeMargin = r2(fNet + fHca + fForm + fRest + fInj);
-    const sigmaMargin = Number(weights.sigma_margin || 12.2);
+    const sigmaMargin = hasBrain && isFinite(Number(brain.empSigmaMargin))
+      ? Number(brain.empSigmaMargin)
+      : Number(weights.sigma_margin || 12.2);
 
     const rawHomePts = ((hSt.ppg + aSt.oppg) / 2) + (projHomeMargin / 2) - (homeInjLoss * 0.45);
     const rawAwayPts = ((aSt.ppg + hSt.oppg) / 2) - (projHomeMargin / 2) - (awayInjLoss * 0.45);
     const projTotal = r2(Math.max(192, Math.min(258, (rawHomePts + rawAwayPts) * (weights.w_total_pace ?? 1.0))));
     const projHomeScore = Math.round((projTotal + projHomeMargin) / 2);
     const projAwayScore = Math.round((projTotal - projHomeMargin) / 2);
-    const sigmaTotal = Number(weights.sigma_total || 14.8);
+    const sigmaTotal = hasBrain && isFinite(Number(brain.empSigmaTotal))
+      ? Number(brain.empSigmaTotal)
+      : Number(weights.sigma_total || 14.8);
 
     const rawHomeWin = probSpreadCover(0, projHomeMargin, sigmaMargin);
     const rawAwayWin = r4(1 - rawHomeWin);
@@ -775,7 +834,13 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         rawOver = poissonOverProb(pm.line, mu);
         sigma = r2(Math.sqrt(Math.max(0.5, mu))); distType = "poisson";
       } else {
-        const dispR = pm.stat === "PRA" ? 14.0 : (pm.stat === "PTS" ? 11.0 : (pm.stat === "REB" ? 7.5 : 6.0));
+        let dispR = pm.stat === "PRA" ? 14.0 : (pm.stat === "PTS" ? 11.0 : (pm.stat === "REB" ? 7.5 : 6.0));
+        const empS = pm.stat === "PTS" ? pl.ptsStd : (pm.stat === "REB" ? pl.rebStd : (pm.stat === "AST" ? pl.astStd : null));
+        if (empS && isFinite(empS) && empS > 0.5 && (empS * empS) > (mu * 1.05)) {
+          // Fit NegBin dispersion r directly from player's empirical recent variance (blended with prior)
+          const empR = (mu * mu) / ((empS * empS) - mu);
+          dispR = r2(Math.max(2.5, Math.min(28.0, (dispR * 0.45) + (empR * 0.55))));
+        }
         rawOver = negBinOverProb(pm.line, mu, dispR);
         sigma = r2(Math.sqrt(mu + (mu * mu / dispR))); distType = "negbin";
       }
@@ -866,7 +931,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     signals,
     shocks,
     trainingGames,
-    pmSummary: `${pmRes.summary} · ${standingsCount} teams · ${poolCount} players (${poolDiag})`,
+    pmSummary: `${pmRes.summary} · ${standingsCount} teams · ${poolCount} players (${poolDiag})${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
     maintenance: pmRes.maintenance
   };
 }

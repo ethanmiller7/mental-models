@@ -6,7 +6,7 @@
  * - Requires verified live BBO spread, >=4m scan persistence gap, and pre-tip shock check.
  */
 
-import { DEFAULT_THETA, classifySignalFull, r4 } from "./math.js";
+import { DEFAULT_THETA, classifySignalFull, isPreGame, r4 } from "./math.js";
 
 export const LOCK_POLICIES = {
   NBA: {
@@ -101,7 +101,7 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
       label: "LOCKED FOR RECORD", detail: `Locked via ${alreadyLockedReason.replace(/_/g, " ").toLowerCase()}`
     };
   }
-  if (signal.isStarted) {
+  if (signal.isStarted || !isPreGame(signal.startMs, "pre", nowMs)) {
     return { state: "STARTED", shouldLock: false, lockReason: "", label: "IN PLAY", detail: "Game already started" };
   }
 
@@ -229,7 +229,7 @@ export async function runUniversalLockEngine(db, { dateIso, signals, shocks, gen
   for (const s of (signals || [])) {
     const recKey = `${dateIso}|${s.sigKey}`;
     const ask = Number(s.pmAsk);
-    const hasValidAsk = !s.isStarted && isFinite(ask) && ask > 0.02 && ask < 0.98;
+    const hasValidAsk = !s.isStarted && isPreGame(s.startMs, "pre", nowMs) && isFinite(ask) && ask > 0.02 && ask < 0.98;
     const pol = getLockPolicy(s.sport);
     const minsToTip = s.startMs ? ((Number(s.startMs) - nowMs) / 60000) : 999;
 

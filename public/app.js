@@ -135,6 +135,23 @@ function toast(msg, type = "ok") {
   setTimeout(() => el.remove(), 3400);
 }
 
+function isClientPreGame(startMs, status = "pre") {
+  if (String(status || "pre").toLowerCase() !== "pre") return false;
+  const sm = Number(startMs || 0);
+  if (sm > 0 && Date.now() >= sm) return false;
+  return true;
+}
+
+function getPreGameSlate() {
+  const b = state.board;
+  if (!b) return { matchups: [], signals: [], shocks: [] };
+  const matchups = (b.matchups || []).filter((g) => isClientPreGame(g.startMs, g.status));
+  const preKeys = new Set(matchups.map((g) => g.gameKey));
+  const signals = (b.signals || []).filter((s) => !s.isStarted && isClientPreGame(s.startMs, "pre") && preKeys.has(s.gameKey));
+  const shocks = (b.shocks || []).filter((sh) => preKeys.has(sh.gameKey));
+  return { matchups, signals, shocks };
+}
+
 function sportColor(sportId) {
   const sp = (state.board?.sports || []).find((x) => x.id === sportId);
   return sp?.color || "#F97316";
@@ -234,11 +251,12 @@ function renderChrome() {
   $("#liveDot").classList.toggle("idle", !b.ready);
   $("#maintBanner").classList.toggle("hidden", !b.maintenance);
 
-  const preSignals = (b.signals || []).filter((s) => !s.isStarted).map(enrichSignal);
-  const edges = preSignals.filter((s) => s.liveTier !== "PASS");
+  const slate = getPreGameSlate();
+  const preSignals = slate.signals.map(enrichSignal);
+  const edges = preSignals.filter((s) => s.livePlayable);
   $("#navCountBoard").textContent = String(edges.length);
-  $("#navCountMatchups").textContent = String((b.matchups || []).length);
-  $("#navCountShocks").textContent = String((b.shocks || []).length);
+  $("#navCountMatchups").textContent = String(slate.matchups.length);
+  $("#navCountShocks").textContent = String(slate.shocks.length);
 }
 
 function renderSportPills() {
@@ -272,8 +290,9 @@ function renderSportPills() {
 function renderBoard() {
   const b = state.board;
   if (!b) return;
-  const allPre = (b.signals || []).filter((s) => !s.isStarted).map(enrichSignal);
-  const actionable = allPre.filter((s) => s.liveTier !== "PASS");
+  const slate = getPreGameSlate();
+  const allPre = slate.signals.map(enrichSignal);
+  const actionable = allPre.filter((s) => s.livePlayable);
 
   const cMental = actionable.filter((s) => s.liveTier === "ABSOLUTELY MENTAL" || s.liveTier === "MENTAL").length;
   const cReas = actionable.filter((s) => s.liveTier === "REASONABLE EDGE").length;
@@ -281,10 +300,9 @@ function renderBoard() {
 
   $("#kpiEdgeTotal").textContent = String(actionable.length);
   $("#kpiEdgeBreakdown").textContent = `${cMental} Mental+ · ${cReas} Reasonable · ${cSmall} Small`;
-  $("#kpiGamesToday").textContent = String((b.matchups || []).length);
-  const preGames = (b.matchups || []).filter((m) => m.status === "pre").length;
-  $("#kpiGamesMeta").textContent = `${preGames} upcoming · ${(b.matchups || []).length - preGames} started/final`;
-  $("#kpiShockCount").textContent = String((b.shocks || []).length);
+  $("#kpiGamesToday").textContent = String(slate.matchups.length);
+  $("#kpiGamesMeta").textContent = "Pre-game only · Live & final hidden";
+  $("#kpiShockCount").textContent = String(slate.shocks.length);
 
   if (state.record) {
     $("#kpiPublicRec").textContent = `${state.record.wins}-${state.record.losses}`;
@@ -390,9 +408,10 @@ function renderBoard() {
 function renderMatchups() {
   const b = state.board;
   if (!b) return;
-  const games = (b.matchups || []).filter((g) => state.matchupSportFilter === "ALL" || g.sport === state.matchupSportFilter);
+  const slate = getPreGameSlate();
+  const games = slate.matchups.filter((g) => state.matchupSportFilter === "ALL" || g.sport === state.matchupSportFilter);
   const sigByGame = new Map();
-  for (const raw of (b.signals || [])) {
+  for (const raw of slate.signals) {
     const s = enrichSignal(raw);
     if (!sigByGame.has(s.gameKey)) sigByGame.set(s.gameKey, []);
     sigByGame.get(s.gameKey).push(s);
@@ -400,7 +419,7 @@ function renderMatchups() {
 
   const box = $("#matchupsContainer");
   if (!games.length) {
-    box.innerHTML = `<div class="empty-card">No scheduled games for this sport filter today.</div>`;
+    box.innerHTML = `<div class="empty-card">No upcoming pre-game matchups left today. Live &amp; settled games are hidden — check <strong>Record &amp; Lab</strong> for any verified locked picks.</div>`;
     return;
   }
 
@@ -493,13 +512,17 @@ function renderMatchups() {
 /* ==================== TAB 3: VISUALS STUDIO ==================== */
 
 function renderVisuals() {
-  const b = state.board;
-  if (!b || !(b.signals || []).length) {
-    $("#visTitle").textContent = "No live markets loaded yet";
+  const slate = getPreGameSlate();
+  if (!slate.signals.length) {
+    $("#visPickSelect").innerHTML = `<option value="">No upcoming pre-game markets right now</option>`;
+    $("#visTitle").textContent = "No pre-game markets available (live & settled games hidden)";
+    $("#visPriceNumbers").innerHTML = "";
+    $("#visSimChart").innerHTML = `<div class="empty-card">All today's games have tipped off or finished. Check back when tomorrow's pre-game slate opens.</div>`;
+    $("#visFactorsList").innerHTML = "";
     return;
   }
 
-  const all = b.signals.map(enrichSignal).sort((a, b) => (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge));
+  const all = slate.signals.map(enrichSignal).sort((a, b) => (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge));
   const sel = $("#visPickSelect");
   if (!state.selectedSigKey || !all.some((x) => x.sigKey === state.selectedSigKey)) {
     state.selectedSigKey = all[0].sigKey;
@@ -697,7 +720,7 @@ function renderSlateMap(signals) {
 /* ==================== TAB 4: SHOCKS ==================== */
 
 function renderShocks() {
-  const list = state.board?.shocks || [];
+  const list = getPreGameSlate().shocks;
   const box = $("#shocksContainer");
   if (!list.length) {
     box.innerHTML = `<div class="empty-card">No high-impact NBA injury or rotation shocks flagged on today's slate right now.</div>`;
@@ -828,6 +851,12 @@ function renderLab() {
     <div class="roster-row">
       <span>Full-Slate Brier (Model vs PM Close)</span>
       <span class="mono">${ft.modelBrier != null ? `${ft.modelBrier.toFixed(4)} vs ${ft.polyBrier != null ? ft.polyBrier.toFixed(4) : "-"}` : "Collecting completed games"}</span>
+    </div>
+    <div class="roster-row">
+      <span>Python Quant Brain (SOS + Rolling Logs)</span>
+      <span class="mono ${r.quantBrain?.active ? "pos" : "muted"}">${r.quantBrain?.active
+        ? `ACTIVE · ${r.quantBrain.gamesAnalyzed}g · ${r.quantBrain.playerCount} players · Backtest ${r.quantBrain.backtest?.accuracy != null ? fmtPct(r.quantBrain.backtest.accuracy, 1) : "-"} (Brier ${r.quantBrain.backtest?.brier != null ? r.quantBrain.backtest.brier.toFixed(4) : "-"})`
+        : "READY · Run GitHub Actions once to activate"}</span>
     </div>
   `;
 
@@ -990,3 +1019,4 @@ function bindEvents() {
 bindEvents();
 loadAllData();
 setInterval(loadAllData, 90000);
+setInterval(() => { if (state.board) renderAll(); }, 30000);

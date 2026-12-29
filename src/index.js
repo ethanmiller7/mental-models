@@ -13,7 +13,7 @@ import { DEFAULT_THETA, SubrequestBudget, getCstParts, prevYmd } from "./math.js
 import { runNbaModel } from "./models/nba.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "3.3.0";
+const VERSION = "3.4.0";
 
 function jsonResp(data, status = 200) {
   return new Response(JSON.stringify(data), {
@@ -25,7 +25,38 @@ function jsonResp(data, status = 200) {
   });
 }
 
-async function runSlateScan(db) {
+
+async function loadBundledNbaBrain(env) {
+  if (!env || !env.ASSETS) return null;
+  try {
+    const resp = await env.ASSETS.fetch(new Request("https://assets.local/data/nba_brain.json"));
+    if (!resp.ok) return null;
+    const j = await resp.json();
+    return (j && typeof j === "object") ? j : null;
+  } catch {
+    return null;
+  }
+}
+
+function summarizeBrain(brain) {
+  if (!brain || !brain.gamesAnalyzed) {
+    return { active: false, gamesAnalyzed: 0, generatedAt: null, playerCount: 0, backtest: null };
+  }
+  return {
+    active: true,
+    version: brain.version || "3.4.0",
+    generatedAt: brain.generatedAt || null,
+    dateIso: brain.dateIso || null,
+    gamesAnalyzed: Number(brain.gamesAnalyzed || 0),
+    teamCount: Number(brain.teamCount || 0),
+    playerCount: Number(brain.playerCount || 0),
+    empHca: brain.empHca ?? null,
+    backtest: brain.backtest || null
+  };
+}
+
+async function runSlateScan(env) {
+  const db = env.DB;
   const t0 = Date.now();
   await ensureSchema(db);
   const cst = getCstParts();
@@ -33,7 +64,8 @@ async function runSlateScan(db) {
   const budget = new SubrequestBudget(44);
   const gen = await getActiveGeneration(db, "NBA");
 
-  const nbaRes = await runNbaModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget);
+  const brainAsset = await loadBundledNbaBrain(env);
+  const nbaRes = await runNbaModel(db, cst.dateIso, cst.ymd, prev, gen.weights, budget, brainAsset);
 
   const saveStats = await saveSportSlateSnapshot(db, "NBA", cst.dateIso, {
     matchups: nbaRes.matchups,
@@ -88,7 +120,7 @@ export default {
         if (path === "/api/board" && request.method === "GET") {
           let payload = await getBoardPayload(env.DB, cst.dateIso);
           if (!payload.ready) {
-            await runSlateScan(env.DB);
+            await runSlateScan(env);
             payload = await getBoardPayload(env.DB, cst.dateIso);
           }
           return jsonResp(payload);
@@ -97,21 +129,26 @@ export default {
         if (path === "/api/record" && request.method === "GET") {
           const thetaParam = Number(url.searchParams.get("theta"));
           const theta = (isFinite(thetaParam) && thetaParam >= 0 && thetaParam <= 0.25) ? thetaParam : DEFAULT_THETA;
-          const payload = await getRecordAndLabPayload(env.DB, theta);
+          const [payload, brain] = await Promise.all([
+            getRecordAndLabPayload(env.DB, theta),
+            loadBundledNbaBrain(env)
+          ]);
+          payload.quantBrain = summarizeBrain(brain);
           return jsonResp(payload);
         }
 
         if (path === "/api/refresh" && request.method === "POST") {
-          const scan = await runSlateScan(env.DB);
+          const scan = await runSlateScan(env);
           const grade = await runGradingAndLearning(env.DB, cst.ymd);
           return jsonResp({ ok: true, scan, grade });
         }
 
         if (path === "/api/health" && request.method === "GET") {
-          const [meta, gen, quota] = await Promise.all([
+          const [meta, gen, quota, brain] = await Promise.all([
             kvGetJson(env.DB, "LAST_SCAN_META", null),
             getActiveGeneration(env.DB, "NBA"),
-            kvGetJson(env.DB, "D1_QUOTA_DAY", null)
+            kvGetJson(env.DB, "D1_QUOTA_DAY", null),
+            loadBundledNbaBrain(env)
           ]);
           return jsonResp({
             ok: true,
@@ -120,6 +157,7 @@ export default {
             cstTime: cst.timeStr,
             activeGeneration: gen.genNum,
             activeSports: SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id),
+            quantBrain: summarizeBrain(brain),
             quota,
             lastScan: meta
           });
@@ -152,7 +190,7 @@ export default {
       const noGamesCachedYet = sched.matchups.length === 0;
 
       if (hot || isQuarterHour || noGamesCachedYet) {
-        await runSlateScan(env.DB);
+        await runSlateScan(env);
       }
     })());
   }

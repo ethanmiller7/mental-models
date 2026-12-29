@@ -256,6 +256,20 @@ export function getCstParts(dateObj = new Date()) {
   return { dateIso, ymd, hour, min, timeStr, weekday: parts.weekday };
 }
 
+
+/**
+ * Strict Pre-Game Guard:
+ * Returns true ONLY when status is "pre" AND tip-off timestamp has NOT been reached.
+ * Guarantees live ("in") and settled ("post") games NEVER leak onto Board, Matchups, Visuals, or Shocks.
+ */
+export function isPreGame(startMs, status = "pre", nowMs = Date.now()) {
+  const st = String(status || "pre").toLowerCase();
+  if (st !== "pre") return false;
+  const sm = Number(startMs || 0);
+  if (sm > 0 && nowMs >= sm) return false;
+  return true;
+}
+
 export function formatCstTime(ms) {
   if (!ms || !isFinite(Number(ms))) return "TBD";
   const d = new Date(Number(ms));
