@@ -1,0 +1,37 @@
+name: MCBB Quant Brain ($0 Autopilot)
+
+on:
+  schedule:
+    - cron: "45 13 * * *"
+    - cron: "45 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-mcbb-brain:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Python 3.13
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+
+      - name: Run MCBB D1 SOS Brain
+        run: python engine/mcbb_brain.py
+
+      - name: Commit updated MCBB brain snapshot
+        run: |
+          git config user.name "mental-models-bot"
+          git config user.email "mental-models-bot@users.noreply.github.com"
+          git add public/data/mcbb_brain.json
+          if git diff --cached --quiet; then
+            echo "No MCBB brain changes to commit."
+          else
+            git commit -m "chore(brain): refresh MCBB D1 SOS ratings"
+            git push
+          fi
