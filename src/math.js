@@ -681,3 +681,37 @@ export class SubrequestBudget {
     return `${this.used}/${this.max}`;
   }
 }
+
+/**
+ * Bulletproof ESPN athlete ID & headshot extractor across /injuries, /scoreboard leaders & /summary boxscores.
+ * ESPN's /injuries endpoint frequently omits top-level `athlete.id` while supplying `athlete.headshot.href`,
+ * `athlete.links[].href` (`.../id/3975/...`), or `athlete.uid` (`s:40~l:46~a:3975`).
+ */
+export function extractEspnAthleteMeta(ath, sport = "") {
+  if (!ath || typeof ath !== "object") return { playerId: "", headshotUrl: "" };
+  const sp = String(sport || "").toLowerCase();
+  let headshotUrl = "";
+  const rawHs = typeof ath.headshot === "string" ? ath.headshot : (ath.headshot?.href || "");
+  if (rawHs && /^https:\/\//i.test(rawHs)) headshotUrl = rawHs.trim();
+
+  let playerId = String(ath.id || "").replace(/[^0-9]/g, "");
+  if (!playerId && headshotUrl) {
+    const hm = headshotUrl.match(/\/(?:full|500)\/(\d+)\.(?:png|jpg|webp)/i) || headshotUrl.match(/\/(\d{3,10})\.png/i);
+    if (hm) playerId = hm[1];
+  }
+  if (!playerId && Array.isArray(ath.links)) {
+    for (const lk of ath.links) {
+      const href = String(lk?.href || "");
+      const lm = href.match(/\/id\/(\d{3,10})\b/i);
+      if (lm) { playerId = lm[1]; break; }
+    }
+  }
+  if (!playerId && ath.uid) {
+    const um = String(ath.uid).match(/~a:(\d{3,10})\b/i);
+    if (um) playerId = um[1];
+  }
+  if (!headshotUrl && playerId && (sp === "nba" || sp === "nhl" || sp === "nfl")) {
+    headshotUrl = `https://a.espncdn.com/i/headshots/${sp}/players/full/${playerId}.png`;
+  }
+  return { playerId, headshotUrl };
+}

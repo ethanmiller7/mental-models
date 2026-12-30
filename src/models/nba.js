@@ -12,7 +12,7 @@
 
 import { kvGetJson, kvSetJson } from "../db.js";
 import {
-  DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, formatCstTime, invNormCdf, isPreGame,
+  DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, extractEspnAthleteMeta, formatCstTime, invNormCdf, isPreGame,
   negBinOverProb, norm, playerMatch, poissonOverProb, probOverNormal, probSpreadCover,
   r2, r3, r4, sgn, shrinkTowardMarket, tokMatch
 } from "../math.js";
@@ -235,7 +235,10 @@ function ingestByAthletePayload(json, players) {
       ath.teamShortName || ath.team?.abbreviation || (Array.isArray(ath.teams) && ath.teams[0]?.abbreviation) || prev.team || ""
     );
 
+    const athMeta = extractEspnAthleteMeta(ath, "nba");
     players[k] = {
+      id: athMeta.playerId || prev.id || "",
+      headshotUrl: athMeta.headshotUrl || prev.headshotUrl || "",
       name,
       pos: String(ath.position?.abbreviation || prev.pos || ""),
       team: teamAb,
@@ -309,8 +312,10 @@ function parseInjuriesMap(json) {
       const ath = item.athlete || {};
       const pName = String(ath.displayName || ath.fullName || "").trim();
       if (!pName) continue;
+      const athMeta = extractEspnAthleteMeta(ath, "nba");
       list.push({
-        playerId: String(ath.id || ""),
+        playerId: athMeta.playerId,
+        headshotUrl: athMeta.headshotUrl,
         playerName: pName,
         position: String(ath.position?.abbreviation || ""),
         status: (stLow.includes("out") || stLow.includes("suspend") || stLow.includes("ir")) ? "OUT" : (stLow.includes("doubtful") ? "DOUBTFUL" : "QUESTIONABLE"),
@@ -325,17 +330,24 @@ function parseInjuriesMap(json) {
 
 function lookupPlayerStats(name, playerPool, teamLeaders) {
   const n = norm(name);
-  if (playerPool && playerPool[n]) return playerPool[n];
-  let pts = 0, reb = 0, ast = 0, found = false;
+  if (playerPool) {
+    if (playerPool[n]) return playerPool[n];
+    for (const st of Object.values(playerPool)) {
+      if (st && st.name && playerMatch(st.name, n)) return st;
+    }
+  }
+  let pts = 0, reb = 0, ast = 0, found = false, ldId = "", ldHs = "";
   for (const ld of (teamLeaders || [])) {
     if (playerMatch(ld.name, n)) {
       found = true;
+      if (!ldId && ld.id) ldId = ld.id;
+      if (!ldHs && ld.headshotUrl) ldHs = ld.headshotUrl;
       if (ld.cat === "points") pts = Math.max(pts, ld.val);
       if (ld.cat === "rebounds") reb = Math.max(reb, ld.val);
       if (ld.cat === "assists") ast = Math.max(ast, ld.val);
     }
   }
-  return found ? { name, pts, reb, ast, tpm: 0, min: 32, fullStats: false } : null;
+  return found ? { id: ldId, headshotUrl: ldHs, name, pts, reb, ast, tpm: 0, min: 32, fullStats: false } : null;
 }
 
 function estimateInjuryImpact(inj, playerPool, teamLeaders, brainTeamGp = 0) {
@@ -361,7 +373,7 @@ function estimateInjuryImpact(inj, playerPool, teamLeaders, brainTeamGp = 0) {
   }
 
   const incremental = fullImpact * statusMult * freshnessFactor;
-  return { fullImpact: r2(fullImpact), expectedImpact: r2(incremental), freshnessFactor, isRotationStar, playerId: String(st?.id || inj.playerId || "") };
+  return { fullImpact: r2(fullImpact), expectedImpact: r2(incremental), freshnessFactor, isRotationStar, playerId: String(inj.playerId || st?.id || ""), headshotUrl: String(inj.headshotUrl || st?.headshotUrl || "") };
 }
 
 function extractLeadersFromComp(comp) {
@@ -372,7 +384,9 @@ function extractLeadersFromComp(comp) {
       const nm = l.athlete?.displayName || l.athlete?.shortName || "";
       const val = Number(l.value);
       if (nm && isFinite(val)) {
+        const lm = extractEspnAthleteMeta(l.athlete, "nba");
         out.push({
+          id: lm.playerId, headshotUrl: lm.headshotUrl,
           name: nm, pos: l.athlete?.position?.abbreviation || "",
           cat: cat.includes("point") ? "points" : (cat.includes("rebound") ? "rebounds" : (cat.includes("assist") ? "assists" : cat)),
           val: r2(val)
@@ -538,7 +552,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           gameShocks.push({
             shockKey: `${gameKey}|${norm(inj.playerName)}`,
             sport: "NBA", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
-            teamLogo: sideLogo, oppLogo, playerId: imp.playerId || inj.playerId || "",
+            teamLogo: sideLogo, oppLogo, playerId: imp.playerId || inj.playerId || "", headshotUrl: imp.headshotUrl || inj.headshotUrl || "",
             playerName: inj.playerName, position: inj.position,
             status: inj.status, severity: imp.expectedImpact >= 1.50 ? "HIGH" : "MEDIUM",
             isFreshShock,
@@ -994,6 +1008,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       const pushPf = (isOv, sLen) => {
         if (sLen < 3) return;
         const pAsk = isOv ? askOver : askUnder;
+        if (!isFinite(pAsk)) return;
         const pMod = isOv ? calOver : calUnder;
         const pCls = isOv ? cOver : cUnder;
         const pLbl = (pm.stat === "DD" || pm.stat === "TD")

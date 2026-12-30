@@ -1,5 +1,5 @@
 /**
- * public/app.js - Mental Models V4.6.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V4.6.1 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
@@ -321,9 +321,9 @@ function renderLockPill(s) {
 }
 
 function logoHtml(url, name) {
-  const init = String(name || "MM").split(/\s+/).map((w) => w[0]).join("").slice(0, 3).toUpperCase();
+  const init = String(name || "MM").split(/\s+/).map((w) => w[0] || "").join("").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3) || "MM";
   if (url && /^https:\/\//i.test(url)) {
-    return `<img src="${esc(url)}" alt="${esc(name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode('${esc(init)}'))" />`;
+    return `<img src="${esc(url)}" alt="${esc(name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode('${init}'))" />`;
   }
   return esc(init);
 }
@@ -338,12 +338,13 @@ function playerHeadshotUrl(sport, playerId) {
 
 function playerAvatarHtml(sig, sizeCls = "") {
   const name = String(sig?.playerName || "Player");
-  const init = name.split(/\s+/).filter(Boolean).map((w) => w[0]).join("").slice(0, 2).toUpperCase() || "PL";
-  const url = playerHeadshotUrl(sig?.sport, sig?.playerId);
+  const init = name.split(/\s+/).filter(Boolean).map((w) => w[0] || "").join("").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 2) || "PL";
+  const directHs = (sig?.headshotUrl && /^https:\/\//i.test(sig.headshotUrl)) ? sig.headshotUrl : "";
+  const url = directHs || playerHeadshotUrl(sig?.sport, sig?.playerId);
   const teamLogo = sig?.playerTeamLogo || (sig?.playerIsHome ? sig?.homeLogo : sig?.awayLogo) || "";
   const teamAbbr = sig?.playerTeam || "";
   const inner = url
-    ? `<img class="player-avatar-img" src="${esc(url)}" alt="${esc(name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'player-avatar-fb',textContent:'${esc(init)}'}))" />`
+    ? `<img class="player-avatar-img" src="${esc(url)}" alt="${esc(name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'player-avatar-fb',textContent:'${init}'}))" />`
     : `<span class="player-avatar-fb">${esc(init)}</span>`;
   const pin = teamLogo
     ? `<span class="player-team-pin" title="${esc(teamAbbr)}">${logoHtml(teamLogo, teamAbbr)}</span>`
@@ -2097,7 +2098,7 @@ function renderShocks() {
       </div>
 
       <div class="prop-hero">
-        ${playerAvatarHtml({ sport: sh.sport, playerId: sh.playerId, playerName: sh.playerName, playerTeamLogo: sh.teamLogo, playerTeam: sh.team }, "sm")}
+        ${playerAvatarHtml({ sport: sh.sport, playerId: sh.playerId, headshotUrl: sh.headshotUrl, playerName: sh.playerName, playerTeamLogo: sh.teamLogo, playerTeam: sh.team }, "sm")}
         <div class="prop-identity">
           <div class="prop-player-name">${esc(sh.playerName)}</div>
           <div class="prop-meta-line">

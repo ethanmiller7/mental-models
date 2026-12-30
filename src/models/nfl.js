@@ -12,7 +12,7 @@
  */
 
 import {
-  DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, formatCstTime,
+  DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, extractEspnAthleteMeta, formatCstTime,
   gammaOverProb, invNormCdf, isPreGame, negBinOverProb, norm, playerMatch,
   poissonOverProb, probNflSpreadCover, probOverNormal, r2, r3, r4, sgn,
   shrinkTowardMarket
@@ -109,8 +109,10 @@ function parseNflInjuries(json) {
       const ath = item.athlete || {};
       const pName = String(ath.displayName || ath.fullName || "").trim();
       if (!pName) continue;
+      const athMeta = extractEspnAthleteMeta(ath, "nfl");
       list.push({
-        playerId: String(ath.id || ""),
+        playerId: athMeta.playerId,
+        headshotUrl: athMeta.headshotUrl,
         playerName: pName,
         position: String(ath.position?.abbreviation || "").toUpperCase(),
         status: (low.includes("out") || low.includes("ir") || low.includes("suspend")) ? "OUT" : (low.includes("doubtful") ? "DOUBTFUL" : "QUESTIONABLE"),
@@ -121,6 +123,19 @@ function parseNflInjuries(json) {
     if (tAbbr) byTeam[tAbbr] = list;
   }
   return byTeam;
+}
+
+function extractNflLeaders(compSide) {
+  const out = [];
+  for (const grp of (compSide?.leaders || [])) {
+    for (const l of (grp.leaders || [])) {
+      const nm = l.athlete?.displayName || l.athlete?.shortName || "";
+      if (!nm) continue;
+      const lm = extractEspnAthleteMeta(l.athlete, "nfl");
+      out.push({ name: nm, id: lm.playerId, headshotUrl: lm.headshotUrl, pos: String(l.athlete?.position?.abbreviation || "").toUpperCase() });
+    }
+  }
+  return out;
 }
 
 function marketFairMid(askSide, askOpp) {
@@ -165,7 +180,7 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
   if (!todayGamesMeta.length) {
     return {
-      matchups: [], signals: [], shocks: [], trainingGames: [],
+      matchups: [], signals: [], shocks: [], perfectForm: [], trainingGames: [],
       pmSummary: `NFL: 0 pre-game slates today · ${hasBrain ? `brain:${brainAsset.gamesAnalyzed}g/${Object.keys(playerPool).length}p` : "no brain yet"}${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
       maintenance: false
     };
@@ -217,17 +232,22 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
     const aBase = brainTeams[awayAbbr] || { sosNet: 0, sosOff: lgPpg, sosDef: lgPpg, l5Pct: 0.5, daysRest: 7 };
     const hBase = brainTeams[homeAbbr] || { sosNet: 0, sosOff: lgPpg, sosDef: lgPpg, l5Pct: 0.5, daysRest: 7 };
 
+    const aLeaders = extractNflLeaders(awayC);
+    const hLeaders = extractNflLeaders(homeC);
     const aInjList = injMap[awayAbbr] || injMap[norm(awayTeam)] || [];
     const hInjList = injMap[homeAbbr] || injMap[norm(homeTeam)] || [];
 
     const gameShocks = [];
-    const evalNflSideInj = (list, sideTeam, sideAbbr, sideLogo, oppLogo, isHome) => {
+    const evalNflSideInj = (list, sideTeam, sideAbbr, sideLogo, oppLogo, sideLeaders, isHome) => {
       let ptsLoss = 0;
       const teamGp = Number(brainAsset?.teamRecentGp?.[sideAbbr] || 0);
+      const sideCands = [];
+
       for (const inj of list) {
         const nk = norm(inj.playerName);
-        const prof = playerPool[nk] || null;
-        const pos = prof?.pos || inj.position || "";
+        const prof = playerPool[nk] || Object.values(playerPool).find((x) => x && x.name && playerMatch(x.name, nk)) || null;
+        const ld = (sideLeaders || []).find((x) => playerMatch(x.name, nk)) || null;
+        const pos = String(prof?.pos || inj.position || ld?.pos || "").toUpperCase();
         const statusMult = inj.status === "OUT" ? 1.0 : (inj.status === "DOUBTFUL" ? 0.72 : 0.30);
 
         let freshness = 0.55;
@@ -238,6 +258,7 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
           freshness = 0.12;
         }
 
+        // Strict calibrated spread impact ONLY from verified brain stats (keeps model math untouched!)
         let baseVal = 0;
         if (pos === "QB" && prof && prof.passAtt >= 18) baseVal = 4.6;
         else if (prof && prof.recYds >= 62) baseVal = 1.8;
@@ -247,32 +268,53 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
         const impact = r2(baseVal * statusMult * freshness);
         if (impact >= 0.4) ptsLoss += impact;
 
-        if (baseVal >= 0.8 && (impact >= 0.45 || baseVal >= 1.4)) {
+        // Guaranteed game-day injury radar visibility for NFL starters, leaders & key skill positions!
+        const isSkillPos = pos === "QB" || pos === "RB" || pos === "WR" || pos === "TE";
+        const isKeyDefense = pos === "DE" || pos === "EDGE" || pos === "CB" || pos === "LB" || pos === "S" || pos === "DT";
+        const showOnRadar =
+          (baseVal >= 0.8) ||
+          Boolean(ld) ||
+          (pos === "QB") ||
+          (isSkillPos && (Boolean(prof) || inj.status === "OUT" || inj.status === "DOUBTFUL")) ||
+          (isKeyDefense && inj.status === "OUT" && Boolean(inj.headshotUrl || inj.playerId));
+
+        if (showOnRadar) {
           const isFreshShock = impact >= 0.90 && freshness >= 0.40;
+          const displayMag = impact > 0 ? impact : r2((pos === "QB" ? 1.5 : (isSkillPos ? 0.6 : 0.4)) * statusMult * freshness);
           const oppTeamName = isHome ? awayTeam : homeTeam;
-          const winShift = r3(impact * 0.026);
-          gameShocks.push({
-            shockKey: `${gameKey}|${nk}`, sport: "NFL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
-            teamLogo: sideLogo, oppLogo, playerId: String(prof?.id || inj.playerId || ""),
-            playerName: inj.playerName, position: pos,
-            status: inj.status, severity: impact >= 2.0 ? "HIGH" : "MEDIUM",
-            isFreshShock,
-            startMs, timeStr, impactMag: r2(impact), impactUnit: "pts", winShiftPct: winShift,
-            spreadDelta: isHome ? r2(-impact) : r2(impact),
-            mlDelta: isHome ? -winShift : winShift,
-            plainImpact: isFreshShock
-              ? `Weakens ${sideTeam} by ~${impact.toFixed(1)} pts · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`
-              : `Mostly priced into recent ratings (${impact.toFixed(1)} pts residual · full value ~${baseVal.toFixed(1)} pts)`,
-            summary: `${pos || "Starter"} ${inj.playerName} (${inj.status}) ${isFreshShock ? `lowers ${sideTeam} expected margin by ~${impact.toFixed(1)} pts` : `listed on ${sideTeam} report (-${impact.toFixed(1)} pts residual)`}${inj.detail ? ` · ${inj.detail}` : ""}`,
-            teammates: [], linkedSigKey: ""
+          const winShift = r3(displayMag * 0.026);
+          const rankScore = (isFreshShock ? 100 : 0) + (baseVal * 15) + (ld ? 12 : 0) + (pos === "QB" ? 10 : (isSkillPos ? 5 : 1)) + (inj.status === "OUT" ? 3 : 1);
+          sideCands.push({
+            rankScore,
+            shock: {
+              shockKey: `${gameKey}|${nk}`, sport: "NFL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
+              teamLogo: sideLogo, oppLogo,
+              playerId: String(inj.playerId || prof?.id || ld?.id || ""),
+              headshotUrl: String(inj.headshotUrl || ld?.headshotUrl || ""),
+              playerName: inj.playerName, position: pos,
+              status: inj.status, severity: displayMag >= 2.0 ? "HIGH" : "MEDIUM",
+              isFreshShock,
+              startMs, timeStr, impactMag: displayMag, impactUnit: "pts", winShiftPct: winShift,
+              spreadDelta: isHome ? r2(-displayMag) : r2(displayMag),
+              mlDelta: isHome ? -winShift : winShift,
+              plainImpact: isFreshShock
+                ? `Weakens ${sideTeam} by ~${displayMag.toFixed(1)} pts · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`
+                : `Listed on ${sideTeam} game-day report (${displayMag.toFixed(1)} pts residual · mostly priced into ratings)`,
+              summary: `${pos || "Starter"} ${inj.playerName} (${inj.status}) ${isFreshShock ? `lowers ${sideTeam} expected margin by ~${displayMag.toFixed(1)} pts` : `listed on ${sideTeam} injury report`}${inj.detail ? ` · ${inj.detail}` : ""}`,
+              teammates: [], linkedSigKey: ""
+            }
           });
         }
       }
+
+      // Keep top 6 highest-impact injuries per NFL team so every game day populates cleanly without practice-squad clutter
+      sideCands.sort((a, b) => b.rankScore - a.rankScore);
+      for (const c of sideCands.slice(0, 6)) gameShocks.push(c.shock);
       return Math.min(6.5, r2(ptsLoss));
     };
 
-    const aInjLoss = evalNflSideInj(aInjList, awayTeam, awayAbbr, awayLogo, homeLogo, false);
-    const hInjLoss = evalNflSideInj(hInjList, homeTeam, homeAbbr, homeLogo, awayLogo, true);
+    const aInjLoss = evalNflSideInj(aInjList, awayTeam, awayAbbr, awayLogo, homeLogo, aLeaders, false);
+    const hInjLoss = evalNflSideInj(hInjList, homeTeam, homeAbbr, homeLogo, awayLogo, hLeaders, true);
     const hasOutShock = gameShocks.some((sh) => sh.status === "OUT" && sh.isFreshShock !== false);
 
     const restScore = (d) => (d >= 10 ? 0.9 : (d <= 5 ? -0.7 : 0));

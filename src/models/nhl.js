@@ -9,7 +9,7 @@
  */
 
 import {
-  DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, formatCstTime,
+  DEFAULT_THETA, buildProjectedScore, clampP, classifySignalFull, extractEspnAthleteMeta, formatCstTime,
   invNormCdf, isPreGame, negBinOverProb, norm, playerMatch, poissonMatchProbs, poissonOverProb,
   r2, r3, r4, sgn, shrinkTowardMarket
 } from "../math.js";
@@ -154,8 +154,10 @@ function parseNhlInjuries(json) {
       const ath = item.athlete || {};
       const pName = String(ath.displayName || ath.fullName || "").trim();
       if (!pName) continue;
+      const athMeta = extractEspnAthleteMeta(ath, "nhl");
       list.push({
-        playerId: String(ath.id || ""),
+        playerId: athMeta.playerId,
+        headshotUrl: athMeta.headshotUrl,
         playerName: pName,
         position: String(ath.position?.abbreviation || ""),
         status: (low.includes("out") || low.includes("ir") || low.includes("suspend")) ? "OUT" : (low.includes("doubtful") ? "DOUBTFUL" : "QUESTIONABLE"),
@@ -279,8 +281,8 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
       const teamGp = Number(brainAsset?.teamRecentGp?.[sideAbbr] || 0);
       for (const inj of list) {
         const nk = norm(inj.playerName);
-        const sk = skaterPool[nk] || null;
-        const go = goaliePool[nk] || null;
+        const sk = skaterPool[nk] || Object.values(skaterPool).find((x) => x && x.name && playerMatch(x.name, nk)) || null;
+        const go = goaliePool[nk] || Object.values(goaliePool).find((x) => x && x.name && playerMatch(x.name, nk)) || null;
         const statusMult = inj.status === "OUT" ? 1.0 : (inj.status === "DOUBTFUL" ? 0.70 : 0.35);
 
         let freshness = 0.50;
@@ -301,7 +303,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
           const winShift = r3(gDelta * 0.14);
           gameShocks.push({
             shockKey: `${gameKey}|${nk}`, sport: "NHL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
-            teamLogo: sideLogo, oppLogo, playerId: String(go.id || inj.playerId || ""),
+            teamLogo: sideLogo, oppLogo, playerId: String(inj.playerId || go.id || ""), headshotUrl: String(inj.headshotUrl || ""),
             playerName: inj.playerName, position: "G",
             status: inj.status, severity: gDelta >= 0.22 ? "HIGH" : "MEDIUM",
             isFreshShock,
@@ -323,7 +325,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
             const winShift = r3(sDelta * 0.14);
             gameShocks.push({
               shockKey: `${gameKey}|${nk}`, sport: "NHL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
-              teamLogo: sideLogo, oppLogo, playerId: String(sk.id || inj.playerId || ""),
+              teamLogo: sideLogo, oppLogo, playerId: String(inj.playerId || sk.id || ""), headshotUrl: String(inj.headshotUrl || ""),
               playerName: inj.playerName, position: sk.pos || inj.position,
               status: inj.status, severity: sDelta >= 0.18 ? "HIGH" : "MEDIUM",
               isFreshShock,
