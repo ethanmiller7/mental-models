@@ -29,7 +29,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_NFL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl"
-USER_AGENT = "MentalModels-QuantBrain/4.5.0"
+USER_AGENT = "MentalModels-QuantBrain/4.6.0"
 OUT_PATH = Path("public/data/nfl_brain.json")
 
 ABBR_ALIAS = {
@@ -473,6 +473,10 @@ def fetch_recent_players(games: list[dict], max_games: int = 160) -> tuple[dict,
             }
             for x in logs[-10:]
         ]
+        hist = [
+            [int(round(x["pass_yds"])), int(round(x["rush_yds"])), int(round(x["rec_yds"])), int(round(x["receptions"])), int(round(x["rush_td"] + x["rec_td"]))]
+            for x in logs
+        ]
         profiles[pk] = {
             "id": last.get("id", ""),
             "name": last["name"],
@@ -489,6 +493,7 @@ def fetch_recent_players(games: list[dict], max_games: int = 160) -> tuple[dict,
             "gpRecent": gp_ir,
             "teamGpRecent": team_gp,
             "last10": last10,
+            "hist": hist,
         }
 
     return profiles, dict(team_recent_gp)
@@ -556,7 +561,7 @@ def main() -> int:
     team_map = build_team_summary(games, teams, sos_raw, sos_off, sos_def, m_scale, today_cst)
 
     payload = {
-        "version": "4.5.0",
+        "version": "4.6.0",
         "sport": "NFL",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

@@ -26,7 +26,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_NHL = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl"
-USER_AGENT = "MentalModels-QuantBrain/4.5"
+USER_AGENT = "MentalModels-QuantBrain/4.6"
 OUT_PATH = Path("public/data/nhl_brain.json")
 
 ABBR_ALIAS = {
@@ -443,11 +443,12 @@ def fetch_recent_players_and_goalies(games: list[dict], max_games: int = 240) ->
             {"d": x["date_iso"][5:], "o": x["opp"], "sog": int(round(x["sog"])), "g": int(round(x["g"])), "a": int(round(x["a"])), "p": int(round(x["p"]))}
             for x in logs[-10:]
         ]
+        hist = [[int(round(x["sog"])), int(round(x["g"])), int(round(x["a"])), int(round(x["p"]))] for x in logs]
         skaters[pk] = {
             "id": last.get("id", ""), "name": last["name"], "pos": last["pos"], "team": last["team"],
             "sog": sog, "goals": gls, "assists": ast, "points": pts, "toi": toi,
             "gpTotal": gp, "gpRecent": gp_ir, "teamGpRecent": team_gp,
-            "last10": last10,
+            "last10": last10, "hist": hist,
         }
 
     # League save % for GSAA/start
@@ -470,11 +471,12 @@ def fetch_recent_players_and_goalies(games: list[dict], max_games: int = 240) ->
         # Empirical Bayes shrinkage toward 0
         gsaa_ps = round((gsaa_tot / (gp + 5.0)), 3)
         last10 = [{"d": x["date_iso"][5:], "o": x["opp"], "sv": int(round(x["sv"])), "ga": int(round(x["ga"]))} for x in logs[-10:]]
+        hist = [int(round(x["sv"])) for x in logs]
         rec = {
             "id": last.get("id", ""), "name": last["name"], "pos": "G", "team": last["team"],
             "avgSaves": avg_sv, "gsaaPerStart": gsaa_ps,
             "gpTotal": gp, "gpRecent": gp_ir, "teamGpRecent": team_gp,
-            "last10": last10,
+            "last10": last10, "hist": hist,
         }
         goalies[pk] = rec
         team_goalies[last["team"]].append(rec)
@@ -540,7 +542,7 @@ def main() -> int:
         }
 
     payload = {
-        "version": "4.5.0",
+        "version": "4.6.0",
         "sport": "NHL",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

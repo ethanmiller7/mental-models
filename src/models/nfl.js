@@ -20,6 +20,25 @@ import {
 import { fetchPolymarketNfl, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
 import { buildTeamBroadcastNuggets } from "../nuggets.js";
 
+
+function computeNflStreaks(pl, stat, line) {
+  const hist = Array.isArray(pl?.hist) ? pl.hist : null;
+  let vals = [];
+  if (hist && hist.length) {
+    const idx = stat === "Pass Yds" ? 0 : (stat === "Rush Yds" ? 1 : (stat === "Rec Yds" ? 2 : (stat === "Receptions" ? 3 : 4)));
+    vals = hist.map((h) => Number(Array.isArray(h) ? (h[idx] ?? 0) : 0));
+  } else {
+    const raw = Array.isArray(pl?.last10) ? pl.last10 : [];
+    const keyMap = { "Pass Yds": "py", "Rush Yds": "ry", "Rec Yds": "cy", Receptions: "rec", "Anytime TD": "td" };
+    const k = keyMap[stat] || "ry";
+    vals = raw.map((g) => Number(g[k] ?? 0));
+  }
+  let overStreak = 0, underStreak = 0;
+  for (let i = vals.length - 1; i >= 0; i--) { if (vals[i] > line) overStreak++; else break; }
+  for (let i = vals.length - 1; i >= 0; i--) { if (vals[i] < line) underStreak++; else break; }
+  return { overStreak, underStreak, totalGames: vals.length };
+}
+
 function extractNflPropLast10(pl, stat, line, pickOver) {
   const raw = Array.isArray(pl?.last10) ? pl.last10 : [];
   if (!raw.length) return [];
@@ -64,24 +83,37 @@ async function fetchJsonSafe(url, budget) {
   }
 }
 
+const NFL_NAME_TO_ABBR = {
+  "arizona cardinals": "ARI", "atlanta falcons": "ATL", "baltimore ravens": "BAL", "buffalo bills": "BUF",
+  "carolina panthers": "CAR", "chicago bears": "CHI", "cincinnati bengals": "CIN", "cleveland browns": "CLE",
+  "dallas cowboys": "DAL", "denver broncos": "DEN", "detroit lions": "DET", "green bay packers": "GB",
+  "houston texans": "HOU", "indianapolis colts": "IND", "jacksonville jaguars": "JAX", "kansas city chiefs": "KC",
+  "las vegas raiders": "LV", "los angeles chargers": "LAC", "la chargers": "LAC", "los angeles rams": "LAR", "la rams": "LAR",
+  "miami dolphins": "MIA", "minnesota vikings": "MIN", "new england patriots": "NE", "new orleans saints": "NO",
+  "new york giants": "NYG", "ny giants": "NYG", "new york jets": "NYJ", "ny jets": "NYJ",
+  "philadelphia eagles": "PHI", "pittsburgh steelers": "PIT", "san francisco 49ers": "SF", "seattle seahawks": "SEA",
+  "tampa bay buccaneers": "TB", "tennessee titans": "TEN", "washington commanders": "WAS"
+};
+
 function parseNflInjuries(json) {
   const byTeam = {};
   if (!json || !Array.isArray(json.injuries)) return byTeam;
   for (const grp of json.injuries) {
     const tName = norm(grp.displayName || grp.team?.displayName || "");
-    const tAbbr = canonNflAbbr(grp.team?.abbreviation);
+    const tAbbr = canonNflAbbr(grp.team?.abbreviation || NFL_NAME_TO_ABBR[tName] || "");
     const list = [];
     for (const item of (grp.injuries || [])) {
       const statusRaw = String(item.status || "").trim();
       const low = statusRaw.toLowerCase();
-      if (!low.includes("out") && !low.includes("ir") && !low.includes("doubtful") && !low.includes("questionable")) continue;
+      if (!low.includes("out") && !low.includes("ir") && !low.includes("doubtful") && !low.includes("questionable") && !low.includes("suspend")) continue;
       const ath = item.athlete || {};
       const pName = String(ath.displayName || ath.fullName || "").trim();
       if (!pName) continue;
       list.push({
+        playerId: String(ath.id || ""),
         playerName: pName,
         position: String(ath.position?.abbreviation || "").toUpperCase(),
-        status: (low.includes("out") || low.includes("ir")) ? "OUT" : (low.includes("doubtful") ? "DOUBTFUL" : "QUESTIONABLE"),
+        status: (low.includes("out") || low.includes("ir") || low.includes("suspend")) ? "OUT" : (low.includes("doubtful") ? "DOUBTFUL" : "QUESTIONABLE"),
         detail: String(item.shortComment || item.longComment || item.details?.type || statusRaw).slice(0, 140)
       });
     }
@@ -150,6 +182,7 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
   const matchups = [];
   const signals = [];
   const shocks = [];
+  const perfectForm = [];
   const trainingGames = [];
 
   const calMl = catCalMap["NFL|GAME_LINE|ML"] || null;
@@ -212,21 +245,25 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
         else if (prof && (prof.recYds >= 40 || prof.rushYds >= 35)) baseVal = 0.8;
 
         const impact = r2(baseVal * statusMult * freshness);
-        if (impact < 0.4) continue;
-        ptsLoss += impact;
+        if (impact >= 0.4) ptsLoss += impact;
 
-        if (impact >= 1.0) {
+        if (baseVal >= 0.8 && (impact >= 0.45 || baseVal >= 1.4)) {
+          const isFreshShock = impact >= 0.90 && freshness >= 0.40;
           const oppTeamName = isHome ? awayTeam : homeTeam;
           const winShift = r3(impact * 0.026);
           gameShocks.push({
             shockKey: `${gameKey}|${nk}`, sport: "NFL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
-            teamLogo: sideLogo, oppLogo, playerName: inj.playerName, position: pos,
-            status: inj.status, severity: impact >= 2.2 ? "HIGH" : "MEDIUM",
+            teamLogo: sideLogo, oppLogo, playerId: String(prof?.id || inj.playerId || ""),
+            playerName: inj.playerName, position: pos,
+            status: inj.status, severity: impact >= 2.0 ? "HIGH" : "MEDIUM",
+            isFreshShock,
             startMs, timeStr, impactMag: r2(impact), impactUnit: "pts", winShiftPct: winShift,
             spreadDelta: isHome ? r2(-impact) : r2(impact),
             mlDelta: isHome ? -winShift : winShift,
-            plainImpact: `Weakens ${sideTeam} by ~${impact.toFixed(1)} pts · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`,
-            summary: `${pos || "Starter"} ${inj.playerName} (${inj.status}) lowers ${sideTeam} expected margin by ~${impact.toFixed(1)} pts${inj.detail ? ` · ${inj.detail}` : ""}`,
+            plainImpact: isFreshShock
+              ? `Weakens ${sideTeam} by ~${impact.toFixed(1)} pts · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`
+              : `Mostly priced into recent ratings (${impact.toFixed(1)} pts residual · full value ~${baseVal.toFixed(1)} pts)`,
+            summary: `${pos || "Starter"} ${inj.playerName} (${inj.status}) ${isFreshShock ? `lowers ${sideTeam} expected margin by ~${impact.toFixed(1)} pts` : `listed on ${sideTeam} report (-${impact.toFixed(1)} pts residual)`}${inj.detail ? ` · ${inj.detail}` : ""}`,
             teammates: [], linkedSigKey: ""
           });
         }
@@ -236,7 +273,7 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
     const aInjLoss = evalNflSideInj(aInjList, awayTeam, awayAbbr, awayLogo, homeLogo, false);
     const hInjLoss = evalNflSideInj(hInjList, homeTeam, homeAbbr, homeLogo, awayLogo, true);
-    const hasOutShock = gameShocks.some((sh) => sh.status === "OUT");
+    const hasOutShock = gameShocks.some((sh) => sh.status === "OUT" && sh.isFreshShock !== false);
 
     const restScore = (d) => (d >= 10 ? 0.9 : (d <= 5 ? -0.7 : 0));
     const restDiff = r2(restScore(hBase.daysRest ?? 7) - restScore(aBase.daysRest ?? 7));
@@ -519,6 +556,65 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
       if (!prev || dist50 < prev.dist50) primaryPropByPlStat.set(k, { pm, dist50 });
     }
 
+    // Scan ALL live NFL prop lines (including alternates) for 100% Recent Form streaks (>= 3 in a row)
+    for (const pm of rawGameProps) {
+      const pl = teamPlayers.find((p) => playerMatch(p.name, pm.playerNorm));
+      if (!pl) continue;
+      const stk = computeNflStreaks(pl, pm.stat, pm.line);
+      if (stk.overStreak < 3 && stk.underStreak < 3) continue;
+      let baseVal = 0, dType = "gamma", shapeK = 4.0;
+      if (pm.stat === "Pass Yds") { baseVal = pl.passYds; dType = "gamma"; shapeK = 11.0; }
+      else if (pm.stat === "Rush Yds") { baseVal = pl.rushYds; dType = "gamma"; shapeK = 4.0; }
+      else if (pm.stat === "Rec Yds") { baseVal = pl.recYds; dType = "gamma"; shapeK = 3.2; }
+      else if (pm.stat === "Receptions") { baseVal = pl.receptions; dType = "negbin"; }
+      else if (pm.stat === "Anytime TD") { baseVal = pl.anytimeTd; dType = "poisson"; }
+      if (!isFinite(baseVal) || baseVal <= 0.08) continue;
+      const aO = pm.is0Over ? pm.ask0 : pm.ask1;
+      const aU = pm.is0Over ? pm.ask1 : pm.ask0;
+      const oppFactor = clampP(1 + ((pl.oppDef / lgPpg) - 1) * 0.40, 0.90, 1.10);
+      const mu = r2(baseVal * oppFactor);
+      let rawO = 0.5, sigV = r2(mu / Math.sqrt(shapeK));
+      if (dType === "gamma") { rawO = gammaOverProb(pm.line, mu, shapeK); sigV = r2(mu / Math.sqrt(shapeK)); }
+      else if (dType === "negbin") { rawO = negBinOverProb(pm.line, mu, 6.5); sigV = r2(Math.sqrt(mu + (mu * mu / 6.5))); }
+      else { rawO = poissonOverProb(pm.line, mu); sigV = r2(Math.sqrt(Math.max(0.25, mu))); }
+      const fO = marketFairMid(aO, aU);
+      const shPf = shrinkTowardMarket(rawO, fO, { bboSpread: pm.bboSpread, hasConfirmedOutShock: false, marketCat: "PROP", catCal: catCalMap[`NFL|PROP|${pm.stat}`] || null });
+      const calO = shPf.prob, calU = r4(1 - calO);
+      const wN = pm.wholeTarget || Math.ceil(pm.line);
+      const addPf = (isOv, sLen) => {
+        const pAsk = isOv ? aO : aU;
+        if (!isFinite(pAsk)) return;
+        const pMod = isOv ? calO : calU;
+        const pCls = classifySignalFull(pMod, pAsk, DEFAULT_THETA);
+        const pLbl = (pm.stat === "Anytime TD" && wN === 1) ? (isOv ? `${pl.name} Anytime TD` : `${pl.name} No TD`) : (isOv ? `${pl.name} ${wN}+ ${pm.stat}` : `${pl.name} Under ${wN} ${pm.stat}`);
+        const l10Arr = extractNflPropLast10(pl, pm.stat, pm.line, isOv);
+        perfectForm.push({
+          pfKey: `${gameKey}|PF|${pm.slug}|${isOv ? "O" : "U"}`,
+          sigKey: `${gameKey}|PROP|${pm.slug}`,
+          gameKey, dateIso, sport: "NFL", espnId,
+          marketCat: "PROP", marketType: pm.stat, statType: pm.stat,
+          matchup: matchupStr, awayTeam, homeTeam, awayLogo, homeLogo,
+          pickLabel: pLbl, lineVal: pm.line, wholeTarget: wN, side: isOv ? "over" : "under",
+          playerName: pl.name, playerId: String(pl.id || ""), playerPos: String(pl.pos || ""),
+          playerTeam: String(pl.team || ""), playerTeamLogo: pl.team === homeAbbr ? homeLogo : awayLogo,
+          playerOppAbbr: pl.team === homeAbbr ? awayAbbr : homeAbbr, playerIsHome: pl.team === homeAbbr,
+          pmSlug: pm.slug, modelProb: r4(pMod), pmAsk: pAsk, pmSpread: pm.bboSpread,
+          baseEdge: pCls.netEdge, expRoi: pCls.expRoi, tier: pCls.tier,
+          signalCategory: pCls.category, categoryLabel: pCls.categoryLabel,
+          streakLen: sLen, totalGames: stk.totalGames,
+          projMu: mu, projSigma: sigV, distType: dType,
+          vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wN, sampleGames: Number(pl.gpTotal || 8), oppName: pl.oppName, shapeK, pLast10: l10Arr, l10Hits: l10Arr.filter((x) => x.hit === 1).length, l10N: l10Arr.length },
+          factors: [
+            { label: "Rolling Baseline", impactPts: r2((baseVal - pm.line) * (isOv ? 1 : -1)), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} (line ${pm.line})` },
+            { label: "Market Anchor Guardrail", impactPts: r2((pMod - (isOv ? rawO : r4(1 - rawO))) * 10), detail: `Blends ${Math.round(shPf.marketWeight * 100)}% PM-US prior` }
+          ],
+          startMs, timeStr, isStarted: false
+        });
+      };
+      if (stk.overStreak >= 3) addPf(true, stk.overStreak);
+      if (stk.underStreak >= 3) addPf(false, stk.underStreak);
+    }
+
     for (const { pm } of primaryPropByPlStat.values()) {
       const pl = teamPlayers.find((p) => playerMatch(p.name, pm.playerNorm));
       if (!pl) continue;
@@ -642,7 +738,7 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
   }
 
   return {
-    matchups, signals, shocks, trainingGames,
+    matchups, signals, shocks, perfectForm: perfectForm.sort((a, b) => (b.streakLen - a.streakLen) || (b.baseEdge - a.baseEdge)).slice(0, 140), trainingGames,
     pmSummary: `NFL: ${matchups.length} games (${pmRes.summary}) · ${hasBrain ? `brain:${brainAsset.gamesAnalyzed}g/${Object.keys(playerPool).length}p` : "no brain yet"}${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
     maintenance: pmRes.maintenance
   };

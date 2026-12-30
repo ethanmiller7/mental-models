@@ -260,10 +260,10 @@ export async function getCategoryCalibrationMap(db, sport = null) {
 /**
  * Zero-Waste 1-Row-Per-Sport Slate Persistence + Unbiased Full-Slate `training_games` Upsert.
  */
-export async function saveSportSlateSnapshot(db, sport, dateIso, { matchups, signals, shocks, trainingGames, scanMeta }) {
+export async function saveSportSlateSnapshot(db, sport, dateIso, { matchups, signals, shocks, perfectForm = [], trainingGames, scanMeta }) {
   const sp = String(sport || "NBA").toUpperCase();
   const now = Date.now();
-  const snapshot = { sport: sp, dateIso, updatedAtMs: now, matchups, signals, shocks, scanMeta };
+  const snapshot = { sport: sp, dateIso, updatedAtMs: now, matchups, signals, shocks, perfectForm, scanMeta };
   const prevMeta = await kvGetJson(db, "LAST_SCAN_META", {});
   const bySport = { ...(prevMeta?.bySport || {}), [sp]: { ...scanMeta, updatedAtMs: now } };
   const combinedMeta = {
@@ -355,6 +355,7 @@ export async function getBoardPayload(db, dateIso) {
   const matchups = [];
   const rawSignals = [];
   const rawShocks = [];
+  const rawPerfectForm = [];
   const missingSports = [];
 
   for (let i = 0; i < activeSports.length; i++) {
@@ -366,6 +367,7 @@ export async function getBoardPayload(db, dateIso) {
       }
       rawSignals.push(...(snap.signals || []));
       rawShocks.push(...(snap.shocks || []));
+      rawPerfectForm.push(...(snap.perfectForm || []));
     } else {
       missingSports.push(sp);
     }
@@ -374,6 +376,7 @@ export async function getBoardPayload(db, dateIso) {
   const preGameKeys = new Set(matchups.map((m) => m.gameKey));
   const signals = rawSignals.filter((s) => !s.isStarted && isPreGame(s.startMs, "pre", nowMs) && preGameKeys.has(s.gameKey));
   const shocks = rawShocks.filter((sh) => preGameKeys.has(sh.gameKey));
+  const perfectForm = rawPerfectForm.filter((pf) => !pf.isStarted && isPreGame(pf.startMs, "pre", nowMs) && preGameKeys.has(pf.gameKey));
 
   const lockedMap = new Map();
   const lockedSlotMap = new Map();
@@ -397,13 +400,13 @@ export async function getBoardPayload(db, dateIso) {
   const shocksByGame = new Map();
   for (const sh of shocks) {
     if (!shocksByGame.has(sh.gameKey)) shocksByGame.set(sh.gameKey, []);
-    shocksByGame.get(sh.gameKey).push({ status: sh.status, severity: sh.severity });
+    shocksByGame.get(sh.gameKey).push({ status: sh.status, severity: sh.severity, isFreshShock: sh.isFreshShock });
   }
 
   for (const s of signals) {
     const recKey = `${dateIso}|${s.sigKey}`;
     const slot = canonicalMarketSlot(s, dateIso);
-    const hasOutShock = (shocksByGame.get(s.gameKey) || []).some((x) => String(x.status || "").toUpperCase() === "OUT");
+    const hasOutShock = (shocksByGame.get(s.gameKey) || []).some((x) => String(x.status || "").toUpperCase() === "OUT" && x.isFreshShock !== false);
     const lInfo = evaluateSignalLock(s, {
       nowMs,
       watchEntry: watchItems[slot] || watchItems[s.sigKey] || null,
@@ -435,7 +438,8 @@ export async function getBoardPayload(db, dateIso) {
     lockPolicies: LOCK_POLICIES,
     matchups,
     signals,
-    shocks
+    shocks,
+    perfectForm
   };
 }
 

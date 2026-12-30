@@ -1,12 +1,13 @@
 /**
- * public/app.js - Mental Models V4.5.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V4.6.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
   tab: "board",
   theta: 0.11,
   sportFilter: "ALL",
-  matchupSportFilter: "ALL",
+  boardViewMode: "CARDS",
+  boardNuggetsOpen: true,
   catFilter: "GAME_LINE",
   subcatFilter: "ALL",
   sideFilter: "ALL",
@@ -18,12 +19,18 @@ const state = {
   propsTierFilter: "ALL",
   propsShowPass: false,
   propsSearch: "",
+  f100SportFilter: "ALL",
+  f100StatFilter: "ALL",
+  f100MinStreak: 3,
+  f100SideFilter: "ALL",
+  f100SortBy: "STREAK_DESC",
+  f100EdgeOnly: false,
+  f100Search: "",
   prevTab: "board",
   prevScrollY: 0,
-  matchupSubcatFilter: "ALL",
-  matchupSortBy: "TIME",
   shocksSportFilter: "ALL",
   shocksStatusFilter: "ALL",
+  shocksFreshFilter: "ALL",
   shocksSortBy: "IMPACT",
   tierFilter: "ALL",
   showPass: false,
@@ -173,12 +180,28 @@ function isClientPreGame(startMs, status = "pre") {
 
 function getPreGameSlate() {
   const b = state.board;
-  if (!b) return { matchups: [], signals: [], shocks: [] };
+  if (!b) return { matchups: [], signals: [], shocks: [], perfectForm: [] };
   const matchups = (b.matchups || []).filter((g) => isClientPreGame(g.startMs, g.status));
   const preKeys = new Set(matchups.map((g) => g.gameKey));
   const signals = (b.signals || []).filter((s) => !s.isStarted && isClientPreGame(s.startMs, "pre") && preKeys.has(s.gameKey));
   const shocks = (b.shocks || []).filter((sh) => preKeys.has(sh.gameKey));
-  return { matchups, signals, shocks };
+  let perfectForm = (b.perfectForm || []).filter((pf) => !pf.isStarted && isClientPreGame(pf.startMs, "pre") && preKeys.has(pf.gameKey));
+  // Fallback before first v4.6.0 scan runs: derive 3+ consecutive streaks directly from existing `signals` pLast10!
+  if (!perfectForm.length && signals.length) {
+    const derived = [];
+    for (const s of signals) {
+      if (s.marketCat !== "PROP") continue;
+      const logs = Array.isArray(s.vis?.pLast10) ? s.vis.pLast10 : [];
+      if (logs.length < 3) continue;
+      let stk = 0;
+      for (let i = logs.length - 1; i >= 0; i--) { if (logs[i].hit === 1) stk++; else break; }
+      if (stk >= 3) {
+        derived.push({ ...s, pfKey: `${s.sigKey}|PF`, streakLen: stk, totalGames: logs.length });
+      }
+    }
+    perfectForm = derived;
+  }
+  return { matchups, signals, shocks, perfectForm };
 }
 
 const SUBCAT_ORDER = ["ML", "Spread", "Total", "PTS", "REB", "AST", "3PM", "PRA", "DD", "TD", "SOG", "Goals", "Assists", "Points", "Saves", "Pass Yds", "Rush Yds", "Rec Yds", "Receptions", "Anytime TD"];
@@ -371,7 +394,7 @@ function bindClickableInspect(container) {
 const TAB_TITLES = {
   board: "Today's Board",
   props: "Player Props",
-  matchups: "All Matchups Today",
+  form100: "100% Recent Form",
   visuals: "Visuals Studio",
   shocks: "Injury & Scratch Shocks",
   lab: "Results & Lab"
@@ -437,7 +460,7 @@ function renderAll() {
   renderSportPills();
   renderBoard();
   renderProps();
-  renderMatchups();
+  renderForm100();
   renderVisuals();
   renderShocks();
   renderLab();
@@ -458,7 +481,7 @@ function renderChrome() {
   const propEdges = preSignals.filter((s) => s.livePlayable && s.marketCat === "PROP");
   $("#navCountBoard").textContent = String(lineEdges.length);
   if ($("#navCountProps")) $("#navCountProps").textContent = String(propEdges.length);
-  $("#navCountMatchups").textContent = String(slate.matchups.length);
+  if ($("#navCountForm100")) $("#navCountForm100").textContent = String(slate.perfectForm.length);
   $("#navCountShocks").textContent = String(slate.shocks.length);
   if ($("#mobileShockCount")) $("#mobileShockCount").textContent = String(slate.shocks.length);
 }
@@ -475,7 +498,7 @@ function renderSportPills() {
   ].join("");
 
   $("#boardSportPills").innerHTML = makePills(state.sportFilter);
-  $("#matchupSportPills").innerHTML = makePills(state.matchupSportFilter);
+
   if ($("#shocksSportPills")) $("#shocksSportPills").innerHTML = makePills(state.shocksSportFilter);
   if ($("#propsSportPills")) {
     const propSports = sports.filter((sp) => Array.isArray(sp.subcats?.props) && sp.subcats.props.length > 0);
@@ -492,17 +515,28 @@ function renderSportPills() {
       renderProps();
     }));
   }
+  if ($("#f100SportPills")) {
+    const propSports = sports.filter((sp) => Array.isArray(sp.subcats?.props) && sp.subcats.props.length > 0);
+    $("#f100SportPills").innerHTML = [
+      `<button class="sp-pill ${state.f100SportFilter === "ALL" ? "active" : ""}" data-sport="ALL">All Prop Sports</button>`,
+      ...propSports.map((sp) => `
+        <button class="sp-pill ${state.f100SportFilter === sp.id ? "active" : ""}" data-sport="${esc(sp.id)}">
+          ${sportLogoHtml(sp.id)}<span>${esc(sp.name)}</span>
+        </button>`)
+    ].join("");
+    $$("#f100SportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
+      state.f100SportFilter = btn.dataset.sport;
+      renderSportPills();
+      renderForm100();
+    }));
+  }
 
   $$("#boardSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
     state.sportFilter = btn.dataset.sport;
     renderSportPills();
     renderBoard();
   }));
-  $$("#matchupSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
-    state.matchupSportFilter = btn.dataset.sport;
-    renderSportPills();
-    renderMatchups();
-  }));
+
   $$("#shocksSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
     state.shocksSportFilter = btn.dataset.sport;
     renderSportPills();
@@ -720,16 +754,148 @@ function renderBoard() {
     return true;
   }), state.sortBy);
 
-  const box = $("#boardCards");
+  // Render collapsible Broadcast Nuggets Spotlight right on the Board!
+  const spotGames = slate.matchups.filter((g) => state.sportFilter === "ALL" || g.sport === state.sportFilter);
+  const spotBox = $("#boardNuggetsSpotlight");
+  const spotGrid = $("#boardNuggetsGrid");
+  const spotBtn = $("#boardNuggetsToggle");
+  if (spotBox && spotGrid) {
+    const spotItems = [];
+    for (const g of spotGames) {
+      const nugs = Array.isArray(g.meta?.nuggets) ? g.meta.nuggets : [];
+      if (nugs.length) spotItems.push({ game: g, nug: nugs[0] });
+    }
+    if (spotItems.length) {
+      spotBox.classList.remove("hidden");
+      spotGrid.classList.toggle("hidden", !state.boardNuggetsOpen);
+      if (spotBtn) spotBtn.textContent = state.boardNuggetsOpen ? "Hide ▴" : "Show ▾";
+      if (state.boardNuggetsOpen) {
+        spotGrid.innerHTML = spotItems.slice(0, 6).map(({ game, nug }) => `
+          <div class="nugget-card tone-${esc(nug.tone || "amethyst")}">
+            <div class="nug-top">
+              <span class="nug-tag">${esc(nug.icon || "🎙️")} ${esc(nug.tag || "NUGGET")}</span>
+              <span class="league-chip" style="padding:2px 7px 2px 4px;font-size:10.5px;">${sportLogoHtml(game.sport)}<span>${esc(game.awayAbbr)} @ ${esc(game.homeAbbr)}</span></span>
+            </div>
+            <p class="nug-text">${esc(nug.text)}</p>
+          </div>`).join("");
+      }
+    } else {
+      spotBox.classList.add("hidden");
+    }
+  }
+
+  const cardsBox = $("#boardCards");
+  const byGameBox = $("#boardByGameContainer");
+  const isByGame = state.boardViewMode === "BY_GAME";
+  cardsBox.classList.toggle("hidden", isByGame);
+  if (byGameBox) byGameBox.classList.toggle("hidden", !isByGame);
+
+  if (isByGame && byGameBox) {
+    renderBoardByGame(byGameBox, spotGames, allPre, q);
+    return;
+  }
+
   if (!list.length) {
-    box.innerHTML = `<div class="empty-card">
+    cardsBox.innerHTML = `<div class="empty-card">
       <strong style="color:var(--text);display:block;margin-bottom:6px;">No edges clear the current Polymarket US fee tier right now</strong>
-      Toggle <strong>Include Pass</strong> above, switch to the <strong>Props</strong> tab, or open <strong>Matchups</strong> to inspect every game.
+      Toggle <strong>Include Pass</strong> above, switch to <strong>By Game</strong> view, or open the <strong>Props</strong> / <strong>100% Form</strong> tabs.
     </div>`;
     return;
   }
 
-  box.innerHTML = list.map(renderSignalCardHtml).join("");
+  cardsBox.innerHTML = list.map(renderSignalCardHtml).join("");
+  bindClickableInspect(cardsBox);
+}
+
+function renderBoardByGame(box, games, allPreSignals, searchQuery = "") {
+  const sigByGame = new Map();
+  for (const s of allPreSignals) {
+    if (state.catFilter !== "ALL" && s.marketCat !== state.catFilter) continue;
+    if (state.subcatFilter !== "ALL" && getSignalSubcat(s) !== state.subcatFilter) continue;
+    if (state.sideFilter !== "ALL" && s.liveCategory !== state.sideFilter) continue;
+    if (!sigByGame.has(s.gameKey)) sigByGame.set(s.gameKey, []);
+    sigByGame.get(s.gameKey).push(s);
+  }
+
+  const filteredGames = games
+    .filter((g) => {
+      if (!searchQuery) return true;
+      const gSigs = sigByGame.get(g.gameKey) || [];
+      const hay = `${g.awayTeam} ${g.homeTeam} ${g.sport} ${gSigs.map((s) => `${s.pickLabel} ${s.playerName}`).join(" ")}`.toLowerCase();
+      return hay.includes(searchQuery);
+    })
+    .sort((a, b) => (a.startMs || 9e15) - (b.startMs || 9e15));
+
+  if (!filteredGames.length) {
+    box.innerHTML = `<div class="empty-card">No upcoming pre-game matchups match your filters right now.</div>`;
+    return;
+  }
+
+  box.innerHTML = filteredGames.map((g) => {
+    const gSigs = (sigByGame.get(g.gameKey) || []).sort((a, b) => (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge));
+    const edges = gSigs.filter((s) => s.livePlayable);
+    const best = edges[0];
+    const open = state.expandedGames.has(g.gameKey);
+    const statusBadge = best
+      ? `<span class="tier-pill ${best.tierCls}">${edges.length} EDGE${edges.length > 1 ? "S" : ""} · ${esc(best.liveTier)}</span>`
+      : `<span class="tier-pill tp-pass">NO EDGES · PASS</span>`;
+
+    const rowsHtml = gSigs.length ? gSigs.map((s) => {
+      const hasAsk = s.pmAsk != null && isFinite(s.pmAsk);
+      const maxBuy = calcMaxBuy(s.modelProb, state.theta);
+      const badgeHtml = s.livePlayable
+        ? `<span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span><span class="tier-pill ${s.tierCls}">${esc(s.liveTier)}</span>`
+        : `<span class="cat-badge ${s.liveCatCls}" title="Target buy ≤ ${fmtPct(maxBuy, 1)}">${esc(s.liveCatLabel)}</span>`;
+      return `<div class="gm-row clickable-card" data-inspect="${esc(s.sigKey)}" role="button" tabindex="0">
+        <div class="gm-left">
+          <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? s.statType : s.marketType)}</span>
+          <span class="gm-pick">${esc(s.pickLabel)}</span>
+          ${renderLockPill(s)}
+        </div>
+        <div class="gm-nums">
+          <span>Model <strong style="color:var(--text)">${fmtPct(s.modelProb, 1)}</strong></span>
+          <span>PM-US <strong style="color:var(--cyan)">${hasAsk ? fmtPct(s.pmAsk, 1) : "-"}</strong></span>
+          <span class="${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "No Ask"}</span>
+          ${badgeHtml}
+          <span class="card-cta-hint">Details →</span>
+        </div>
+      </div>`;
+    }).join("") : `<div class="muted" style="font-size:13px;padding:8px 0;">Awaiting Polymarket US market open for this game.</div>`;
+
+    return `<div class="game-card ${best ? "has-edge" : ""}">
+      <div class="game-summary" data-game-toggle="${esc(g.gameKey)}">
+        <div class="gs-teams">
+          <span class="league-chip">${sportLogoHtml(g.sport)}<span>${esc(g.sport)}</span></span>
+          <div class="gs-team">
+            <div class="logo-box">${logoHtml(g.awayLogo, g.awayTeam)}</div>
+            <div><div class="t-name">${esc(g.awayTeam)}</div><div class="gs-rec">${esc(g.awayRecord)}${g.meta?.awayB2b ? " · B2B" : ""}</div></div>
+          </div>
+          <span class="at-sep">@</span>
+          <div class="gs-team">
+            <div class="logo-box">${logoHtml(g.homeLogo, g.homeTeam)}</div>
+            <div><div class="t-name">${esc(g.homeTeam)}</div><div class="gs-rec">${esc(g.homeRecord)}${g.meta?.homeB2b ? " · B2B" : ""}</div></div>
+          </div>
+        </div>
+        <div class="gs-right">
+          ${getProjScoreDisplay(g) ? `<span class="proj-score-pill">${esc(getProjScoreDisplay(g))}</span>` : ""}
+          <span class="time-chip">${esc(g.timeStr)}</span>
+          ${statusBadge}
+          <span class="mono muted" style="font-size:12px;">${open ? "Hide ▴" : "Markets ▾"}</span>
+        </div>
+      </div>
+      ${!open && g.meta?.nuggets?.[0] ? `<div class="matchup-nug-teaser"><span class="nug-tag" style="font-size:9.5px;padding:2px 7px;">${esc(g.meta.nuggets[0].icon || "🎙️")} ${esc(g.meta.nuggets[0].tag || "NUGGET")}</span><span class="teaser-txt">${esc(g.meta.nuggets[0].text)}</span></div>` : ""}
+      <div class="game-drawer ${open ? "" : "hidden"}">${rowsHtml}${renderMatchupDrawerExtras(g)}</div>
+    </div>`;
+  }).join("");
+
+  box.querySelectorAll("[data-game-toggle]").forEach((el) => {
+    el.addEventListener("click", () => {
+      const k = el.dataset.gameToggle;
+      if (state.expandedGames.has(k)) state.expandedGames.delete(k);
+      else state.expandedGames.add(k);
+      renderBoard();
+    });
+  });
   bindClickableInspect(box);
 }
 
@@ -795,152 +961,162 @@ function renderProps() {
   bindClickableInspect(box);
 }
 
-/* ==================== TAB 2: MATCHUPS (EVERY GAME TODAY) ==================== */
+/* ==================== TAB 2: 100% RECENT FORM (LINEMATE-STYLE STREAK FINDER) ==================== */
 
-function renderMatchups() {
+function renderForm100CardHtml(item) {
+  const hasAsk = item.pmAsk != null && isFinite(item.pmAsk);
+  const maxBuy = calcMaxBuy(item.modelProb, state.theta);
+  const cleanPropCall = String(item.pickLabel || "").replace(item.playerName || "", "").trim() || item.pickLabel;
+  const teamTag = item.playerTeam || "";
+  const oppTag = item.playerOppAbbr ? `${item.playerIsHome ? "vs" : "@"} ${item.playerOppAbbr}` : item.matchup;
+  const logs = Array.isArray(item.vis?.pLast10) ? item.vis.pLast10 : [];
+  const inspectKey = item.pfKey || item.sigKey;
+
+  // Show recent game-by-game values (newest right) so user sees the streak visually!
+  const recentChips = logs.slice(-Math.min(10, Math.max(5, item.streakLen))).map((g) => {
+    const valStr = (item.statType === "DD" || item.statType === "TD") ? (g.v >= 1 ? "YES" : "NO") : String(g.v);
+    return `<span class="stk-val-chip ${g.hit === 1 ? "" : "miss"}" title="${esc(`${g.d} vs ${g.o}: ${valStr} ${item.statType}`)}">${esc(valStr)}</span>`;
+  }).join("");
+
+  const edgeBannerHtml = item.livePlayable
+    ? `<div class="form-edge-callout">
+        <span>⚡ ALSO A MODEL EDGE · ${esc(item.liveCatLabel)}</span>
+        <span class="tier-pill ${item.tierCls}" style="font-size:9.5px;padding:2px 7px;">${esc(item.liveTier)} (${fmtSignedPct(item.liveEdge, 1)})</span>
+      </div>`
+    : `<div style="display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+        <span class="form-trend-only">100% FORM TREND · NO MODEL EDGE</span>
+        <span class="mono muted" style="font-size:11px;">Model ${fmtPct(item.modelProb, 1)} vs Ask ${hasAsk ? fmtPct(item.pmAsk, 1) : "—"}</span>
+      </div>`;
+
+  return `<article class="sig-card prop-card clickable-card ${item.livePlayable ? item.cardCls : ""}" data-inspect="${esc(inspectKey)}" role="button" tabindex="0">
+    <div class="card-head">
+      <div class="card-tags">
+        <span class="league-chip">${sportLogoHtml(item.sport)}<span>${esc(item.sport)}</span></span>
+        <span class="cat-chip prop">${esc(item.statType || item.marketType)}</span>
+        <span class="cat-chip">${item.side === "under" ? "UNDER" : "OVER"}</span>
+      </div>
+      <span class="time-chip">${esc(item.timeStr)}</span>
+    </div>
+
+    <div class="prop-hero">
+      ${playerAvatarHtml(item)}
+      <div class="prop-identity">
+        <div class="prop-player-name">${esc(item.playerName)}</div>
+        <div class="prop-meta-line">
+          ${item.playerPos ? `<span class="prop-pos-chip">${esc(item.playerPos)}</span>` : ""}
+          ${teamTag ? `<strong style="color:#FFF">${esc(teamTag)}</strong>` : ""}
+          <span class="muted">${esc(oppTag)}</span>
+        </div>
+      </div>
+      <span class="tier-pill tp-reas">🔥 ${item.streakLen}/${item.streakLen}</span>
+    </div>
+
+    <div class="pick-row" style="align-items:center;">
+      <div class="pick-title">${esc(cleanPropCall)}</div>
+      ${item.vis?.adjMu != null ? `<span class="card-proj-pill" style="margin-top:0;">Model Proj ${Number(item.vis.adjMu).toFixed(1)}</span>` : ""}
+    </div>
+
+    <div class="streak-banner">
+      <span class="streak-flame">🔥 ${item.streakLen} STRAIGHT · 100%</span>
+      <span class="streak-sub">${item.totalGames ? `Out of ${item.totalGames}g logged` : "Consecutive games"}</span>
+    </div>
+
+    ${recentChips ? `<div class="streak-vals-row">${recentChips}</div>` : ""}
+
+    ${edgeBannerHtml}
+
+    <div class="nums-4">
+      <div class="num-cell">
+        <span class="num-lbl">Model Win %</span>
+        <span class="num-val mono">${fmtPct(item.modelProb, 1)}</span>
+      </div>
+      <div class="num-cell">
+        <span class="num-lbl">PM-US Ask</span>
+        <span class="num-val mono" style="color:var(--cyan)">${hasAsk ? fmtPct(item.pmAsk, 1) : "Open Soon"}</span>
+      </div>
+      <div class="num-cell">
+        <span class="num-lbl">Net Edge</span>
+        <span class="num-val mono ${hasAsk && item.livePlayable ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(item.liveEdge, 1) : "-"}</span>
+      </div>
+      <div class="num-cell">
+        <span class="num-lbl">Est. ROI</span>
+        <span class="num-val mono ${hasAsk && item.livePlayable && item.liveRoi > 0 ? "pos" : "muted"}">${hasAsk && item.liveRoi != null ? fmtSignedPct(item.liveRoi, 1) : "-"}</span>
+      </div>
+    </div>
+
+    <div class="card-foot">
+      <span class="mono muted" style="font-size:12px;">Max Buy ≤ ${fmtPct(maxBuy, 1)}</span>
+      <span class="card-cta-hint">Inspect Visuals →</span>
+    </div>
+  </article>`;
+}
+
+function renderForm100() {
   const b = state.board;
-  if (!b) return;
-  state.matchupSubcatFilter = buildSubcatSelectOptions($("#matchupSubcatSelect"), state.matchupSportFilter, "ALL", state.matchupSubcatFilter);
+  if (!b || !$("#f100Cards")) return;
   const slate = getPreGameSlate();
-  const sigByGame = new Map();
-  for (const raw of slate.signals) {
-    const s = enrichSignal(raw);
-    if (state.matchupSubcatFilter !== "ALL" && getSignalSubcat(s) !== state.matchupSubcatFilter) continue;
-    if (!sigByGame.has(s.gameKey)) sigByGame.set(s.gameKey, []);
-    sigByGame.get(s.gameKey).push(s);
-  }
-  const games = slate.matchups
-    .filter((g) => state.matchupSportFilter === "ALL" || g.sport === state.matchupSportFilter)
-    .filter((g) => state.matchupSubcatFilter === "ALL" || (sigByGame.get(g.gameKey) || []).length > 0)
+  const allPf = slate.perfectForm.map(enrichSignal);
+
+  state.f100StatFilter = buildSubcatSelectOptions($("#f100StatSelect"), state.f100SportFilter, "PROP", state.f100StatFilter);
+
+  const q = state.f100Search.trim().toLowerCase();
+  const filtered = allPf
+    .filter((item) => {
+      if (Number(item.streakLen || 0) < state.f100MinStreak) return false;
+      if (state.f100SportFilter !== "ALL" && item.sport !== state.f100SportFilter) return false;
+      if (state.f100StatFilter !== "ALL" && getSignalSubcat(item) !== state.f100StatFilter) return false;
+      if (state.f100SideFilter !== "ALL" && item.side !== state.f100SideFilter) return false;
+      if (state.f100EdgeOnly && !item.livePlayable) return false;
+      if (q && !`${item.playerName} ${item.playerTeam || ""} ${item.matchup} ${item.pickLabel} ${item.statType} ${item.sport}`.toLowerCase().includes(q)) return false;
+      return true;
+    })
     .sort((a, b) => {
-      if (state.matchupSortBy === "SPORT") return a.sport.localeCompare(b.sport) || ((a.startMs || 0) - (b.startMs || 0));
-      if (state.matchupSortBy === "CLOSEST") return Math.abs(a.meta?.projHomeMargin ?? 99) - Math.abs(b.meta?.projHomeMargin ?? 99);
-      if (state.matchupSortBy === "TOTAL_HI") return (b.meta?.projTotal ?? 0) - (a.meta?.projTotal ?? 0);
-      if (state.matchupSortBy === "EDGE") {
-        const bestE = (gk) => Math.max(-9, ...(sigByGame.get(gk) || []).map((x) => x.liveEdge));
-        return bestE(b.gameKey) - bestE(a.gameKey);
-      }
-      return (a.startMs || 9e15) - (b.startMs || 9e15);
+      if (state.f100SortBy === "EDGE") return (b.liveEdge - a.liveEdge) || (b.streakLen - a.streakLen);
+      if (state.f100SortBy === "WIN_PROB") return (b.modelProb - a.modelProb) || (b.streakLen - a.streakLen);
+      if (state.f100SortBy === "ASK_LOW") return (a.pmAsk ?? 9) - (b.pmAsk ?? 9) || (b.streakLen - a.streakLen);
+      if (state.f100SortBy === "TIME") return (a.startMs || 9e15) - (b.startMs || 9e15) || (b.streakLen - a.streakLen);
+      if (state.f100SortBy === "SPORT") return a.sport.localeCompare(b.sport) || (b.streakLen - a.streakLen);
+      return (b.streakLen - a.streakLen) || (b.liveEdge - a.liveEdge);
     });
 
-  // Render Tonight's Best Broadcast Nuggets Spotlight across filtered matchups
-  const spotBox = $("#matchupNuggetsSpotlight");
-  const spotGrid = $("#matchupNuggetsGrid");
-  if (spotBox && spotGrid) {
-    const spotItems = [];
-    for (const g of games) {
-      const nugs = Array.isArray(g.meta?.nuggets) ? g.meta.nuggets : [];
-      if (nugs.length) {
-        spotItems.push({ game: g, nug: nugs[0] });
-      }
-    }
-    if (spotItems.length) {
-      spotBox.classList.remove("hidden");
-      spotGrid.innerHTML = spotItems.slice(0, 6).map(({ game, nug }) => `
-        <div class="nugget-card tone-${esc(nug.tone || "amethyst")}">
-          <div class="nug-top">
-            <span class="nug-tag">${esc(nug.icon || "🎙️")} ${esc(nug.tag || "NUGGET")}</span>
-            <span class="league-chip" style="padding:2px 7px 2px 4px;font-size:10.5px;">${sportLogoHtml(game.sport)}<span>${esc(game.awayAbbr)} @ ${esc(game.homeAbbr)}</span></span>
-          </div>
-          <p class="nug-text">${esc(nug.text)}</p>
-        </div>`).join("");
-    } else {
-      spotBox.classList.add("hidden");
-    }
-  }
+  // Update KPIs
+  const best = [...filtered].sort((a, b) => b.streakLen - a.streakLen)[0];
+  const withEdges = filtered.filter((x) => x.livePlayable).length;
+  const fivePlus = filtered.filter((x) => x.streakLen >= 5).length;
 
-  const box = $("#matchupsContainer");
-  if (!games.length) {
-    box.innerHTML = `<div class="empty-card">No upcoming pre-game matchups left today. Live &amp; settled games are hidden — check <strong>Results &amp; Lab</strong> for any verified locked picks.</div>`;
+  if ($("#f100CountPill")) $("#f100CountPill").textContent = `${filtered.length} active streak${filtered.length === 1 ? "" : "s"}`;
+  $("#f100KpiTotal").textContent = String(filtered.length);
+  $("#f100KpiSub").textContent = `${state.f100MinStreak}+ consecutive games at 100%`;
+  $("#f100KpiBest").textContent = best ? `${best.streakLen} in a row` : "—";
+  $("#f100KpiBestSub").textContent = best ? best.pickLabel : "Consecutive 100% games";
+  $("#f100KpiEdges").textContent = String(withEdges);
+  $("#f100KpiFivePlus").textContent = String(fivePlus);
+
+  const box = $("#f100Cards");
+  if (!filtered.length) {
+    box.innerHTML = `<div class="empty-card">
+      <strong style="color:var(--text);display:block;margin-bottom:6px;">No 100% streaks match your current filters</strong>
+      Try lowering the minimum streak (e.g. <strong>3+ Row</strong>), clearing <strong>Model Edge Only</strong>, or tapping <strong>Sync Now</strong> after updating your Quant Brains.
+    </div>`;
     return;
   }
 
-  box.innerHTML = games.map((g) => {
-    const gSigs = (sigByGame.get(g.gameKey) || []).sort((a, b) => (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge));
-    const edges = gSigs.filter((s) => s.liveTier !== "PASS");
-    const best = edges[0];
-    const open = state.expandedGames.has(g.gameKey);
-    const statusLabel = g.status === "post" ? "FINAL" : (g.status === "in" ? "LIVE" : g.timeStr);
-
-    const statusBadge = best
-      ? `<span class="tier-pill ${best.tierCls}">${edges.length} EDGE${edges.length > 1 ? "S" : ""} · ${esc(best.liveTier)}</span>`
-      : `<span class="tier-pill tp-pass">NO EDGES · PASS</span>`;
-
-    const rowsHtml = gSigs.length
-      ? gSigs.map((s) => {
-          const hasAsk = s.pmAsk != null && isFinite(s.pmAsk);
-          const maxBuy = calcMaxBuy(s.modelProb, state.theta);
-          const badgeHtml = s.livePlayable
-            ? `<span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span><span class="tier-pill ${s.tierCls}">${esc(s.liveTier)}</span>`
-            : `<span class="cat-badge ${s.liveCatCls}" title="Target buy price ≤ ${fmtPct(maxBuy, 1)}">${esc(s.liveCatLabel)}</span>`;
-          return `<div class="gm-row clickable-card" data-inspect="${esc(s.sigKey)}" role="button" tabindex="0">
-            <div class="gm-left">
-              <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? s.statType : s.marketType)}</span>
-              <span class="gm-pick">${esc(s.pickLabel)}</span>
-              ${renderLockPill(s)}
-            </div>
-            <div class="gm-nums">
-              <span>Model <strong style="color:var(--text)">${fmtPct(s.modelProb, 1)}</strong></span>
-              <span>PM-US <strong style="color:var(--cyan)">${hasAsk ? fmtPct(s.pmAsk, 1) : "-"}</strong></span>
-              <span class="${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "No Ask"}</span>
-              ${!s.livePlayable && s.liveCategory === "LIKELY_WINNER_OVERPRICED" ? `<span class="muted">Buy ≤ ${fmtPct(maxBuy, 1)}</span>` : ""}
-              ${badgeHtml}
-              <span class="card-cta-hint">Details →</span>
-            </div>
-          </div>`;
-        }).join("")
-      : `<div class="muted" style="font-size:13px;">Awaiting Polymarket US market open for this game.</div>`;
-
-    return `<div class="game-card ${best ? "has-edge" : ""}">
-      <div class="game-summary" data-game-toggle="${esc(g.gameKey)}">
-        <div class="gs-teams">
-          <span class="league-chip">${sportLogoHtml(g.sport)}<span>${esc(g.sport)}</span></span>
-          <div class="gs-team">
-            <div class="logo-box">${logoHtml(g.awayLogo, g.awayTeam)}</div>
-            <div>
-              <div class="t-name">${esc(g.awayTeam)}</div>
-              <div class="gs-rec">${esc(g.awayRecord)}${g.meta?.awayB2b ? " · B2B" : ""}</div>
-            </div>
-            ${g.awayScore != null && g.status !== "pre" ? `<span class="gs-score">${g.awayScore}</span>` : ""}
-          </div>
-          <span class="at-sep">@</span>
-          <div class="gs-team">
-            <div class="logo-box">${logoHtml(g.homeLogo, g.homeTeam)}</div>
-            <div>
-              <div class="t-name">${esc(g.homeTeam)}</div>
-              <div class="gs-rec">${esc(g.homeRecord)}${g.meta?.homeB2b ? " · B2B" : ""}</div>
-            </div>
-            ${g.homeScore != null && g.status !== "pre" ? `<span class="gs-score">${g.homeScore}</span>` : ""}
-          </div>
-        </div>
-
-        <div class="gs-right">
-          ${getProjScoreDisplay(g) ? `<span class="proj-score-pill">${esc(getProjScoreDisplay(g))}</span>` : ""}
-          <span class="time-chip">${esc(statusLabel)}</span>
-          ${statusBadge}
-          <span class="mono muted" style="font-size:12px;">${open ? "Hide ▴" : "Markets ▾"}</span>
-        </div>
-      </div>
-      ${!open && g.meta?.nuggets?.[0] ? `<div class="matchup-nug-teaser"><span class="nug-tag" style="font-size:9.5px;padding:2px 7px;">${esc(g.meta.nuggets[0].icon || "🎙️")} ${esc(g.meta.nuggets[0].tag || "NUGGET")}</span><span class="teaser-txt">${esc(g.meta.nuggets[0].text)}</span></div>` : ""}
-      <div class="game-drawer ${open ? "" : "hidden"}">${rowsHtml}${renderMatchupDrawerExtras(g)}</div>
-    </div>`;
-  }).join("");
-
-  box.querySelectorAll("[data-game-toggle]").forEach((el) => {
-    el.addEventListener("click", () => {
-      const k = el.dataset.gameToggle;
-      if (state.expandedGames.has(k)) state.expandedGames.delete(k);
-      else state.expandedGames.add(k);
-      renderMatchups();
-    });
-  });
+  box.innerHTML = filtered.map(renderForm100CardHtml).join("");
   bindClickableInspect(box);
 }
 
 /* ==================== TAB 3: VISUALS STUDIO ==================== */
 
 function renderVisuals() {
-  const all = getPreGameSlate().signals.map(enrichSignal)
+  const slate = getPreGameSlate();
+  const sigsEnriched = slate.signals.map(enrichSignal);
+  const byKey = new Map();
+  for (const s of sigsEnriched) byKey.set(s.sigKey, s);
+  for (const pf of slate.perfectForm.map(enrichSignal)) {
+    const k = pf.pfKey || pf.sigKey;
+    if (!byKey.has(k)) byKey.set(k, { ...pf, sigKey: k });
+  }
+  const all = Array.from(byKey.values())
     .sort((a, b) => (a.liveRank - b.liveRank) || (b.liveEdge - a.liveEdge));
   const sel = $("#visPickSelect");
 
@@ -1875,6 +2051,8 @@ function renderShocks() {
     .filter((sh) => {
       if (state.shocksSportFilter !== "ALL" && sh.sport !== state.shocksSportFilter) return false;
       if (state.shocksStatusFilter !== "ALL" && sh.status !== state.shocksStatusFilter) return false;
+      if (state.shocksFreshFilter === "FRESH" && sh.isFreshShock === false) return false;
+      if (state.shocksFreshFilter === "PRICED" && sh.isFreshShock !== false) return false;
       return true;
     })
     .sort((a, b) => {
@@ -1918,8 +2096,15 @@ function renderShocks() {
         <span class="tier-pill ${sevCls}">${esc(sh.status)}</span>
       </div>
 
-      <div class="pick-row">
-        <div class="pick-title">${esc(sh.playerName)} <span class="muted" style="font-size:13.5px;">${esc(sh.position)}</span></div>
+      <div class="prop-hero">
+        ${playerAvatarHtml({ sport: sh.sport, playerId: sh.playerId, playerName: sh.playerName, playerTeamLogo: sh.teamLogo, playerTeam: sh.team }, "sm")}
+        <div class="prop-identity">
+          <div class="prop-player-name">${esc(sh.playerName)}</div>
+          <div class="prop-meta-line">
+            ${sh.position ? `<span class="prop-pos-chip">${esc(sh.position)}</span>` : ""}
+            <span class="shock-fresh-pill ${sh.isFreshShock !== false ? "fresh" : "priced"}">${sh.isFreshShock !== false ? "⚡ FRESH LINE SHOCK" : "📋 PRICED INTO SOS"}</span>
+          </div>
+        </div>
         <span class="mono neg" style="font-weight:800;font-size:13.5px;">-${mag.toFixed(unit === "goals" ? 2 : 1)} ${esc(unit)}</span>
       </div>
 
@@ -2983,14 +3168,51 @@ function bindEvents() {
     state.sortBy = e.target.value;
     renderBoard();
   });
-  $("#matchupSubcatSelect")?.addEventListener("change", (e) => {
-    state.matchupSubcatFilter = e.target.value;
-    renderMatchups();
+  $$("#boardViewModeCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    $$("#boardViewModeCtrl .seg").forEach((x) => x.classList.remove("active"));
+    btn.classList.add("active");
+    state.boardViewMode = btn.dataset.bview;
+    renderBoard();
+  }));
+  $("#boardNuggetsToggle")?.addEventListener("click", () => {
+    state.boardNuggetsOpen = !state.boardNuggetsOpen;
+    renderBoard();
   });
-  $("#matchupSortSelect")?.addEventListener("change", (e) => {
-    state.matchupSortBy = e.target.value;
-    renderMatchups();
+
+  $("#f100StatSelect")?.addEventListener("change", (e) => {
+    state.f100StatFilter = e.target.value;
+    renderForm100();
   });
+  $$("#f100MinStreakCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    $$("#f100MinStreakCtrl .seg").forEach((x) => x.classList.remove("active"));
+    btn.classList.add("active");
+    state.f100MinStreak = Number(btn.dataset.minstk) || 3;
+    renderForm100();
+  }));
+  $$("#f100SideCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    $$("#f100SideCtrl .seg").forEach((x) => x.classList.remove("active"));
+    btn.classList.add("active");
+    state.f100SideFilter = btn.dataset.fside;
+    renderForm100();
+  }));
+  $("#f100SortSelect")?.addEventListener("change", (e) => {
+    state.f100SortBy = e.target.value;
+    renderForm100();
+  });
+  $("#f100EdgeOnlyToggle")?.addEventListener("change", (e) => {
+    state.f100EdgeOnly = e.target.checked;
+    renderForm100();
+  });
+  $("#f100Search")?.addEventListener("input", (e) => {
+    state.f100Search = e.target.value;
+    renderForm100();
+  });
+  $$("#shocksFreshCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    $$("#shocksFreshCtrl .seg").forEach((x) => x.classList.remove("active"));
+    btn.classList.add("active");
+    state.shocksFreshFilter = btn.dataset.shfresh;
+    renderShocks();
+  }));
   $$("#labSubtabCtrl .lab-subtab").forEach((btn) => btn.addEventListener("click", () => {
     state.labSubtab = btn.dataset.labtab;
     renderLab();

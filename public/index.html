@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.5.0" />
+  <link rel="stylesheet" href="/styles.css?v=4.6.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -51,10 +51,10 @@
           <span>Props</span>
           <span class="rail-count mono" id="navCountProps">0</span>
         </button>
-        <button class="rail-btn" data-tab="matchups" role="tab" aria-selected="false">
-          <span class="rail-icon">◫</span>
-          <span>Matchups</span>
-          <span class="rail-count mono" id="navCountMatchups">0</span>
+        <button class="rail-btn" data-tab="form100" role="tab" aria-selected="false">
+          <span class="rail-icon">🔥</span>
+          <span>100% Form</span>
+          <span class="rail-count mono" id="navCountForm100">0</span>
         </button>
         <button class="rail-btn" data-tab="visuals" role="tab" aria-selected="false">
           <span class="rail-icon">◉</span>
@@ -161,6 +161,10 @@
           <div class="filter-bar">
             <div class="sport-pills" id="boardSportPills"></div>
             <div class="filter-right">
+              <div class="seg-ctrl" id="boardViewModeCtrl" title="Switch between individual pick cards or grouped by game">
+                <button class="seg active" data-bview="CARDS">Cards</button>
+                <button class="seg" data-bview="BY_GAME">By Game</button>
+              </div>
               <div class="seg-ctrl" id="boardCatCtrl">
                 <button class="seg active" data-cat="GAME_LINE">Game Lines</button>
                 <button class="seg" data-cat="ALL">All Markets</button>
@@ -193,9 +197,21 @@
             </div>
           </div>
 
+          <div class="nugget-spotlight hidden" id="boardNuggetsSpotlight">
+            <div class="nug-spot-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="tag-amethyst mono">🎙️ BROADCAST DESK</span>
+                <h3>Tonight's Best Broadcast Nuggets</h3>
+              </div>
+              <button class="ghost-btn" id="boardNuggetsToggle">Hide ▴</button>
+            </div>
+            <div class="nug-spot-grid" id="boardNuggetsGrid"></div>
+          </div>
+
           <div class="cards-grid" id="boardCards">
             <div class="empty-card">Loading today's live Polymarket US &amp; ESPN board...</div>
           </div>
+          <div class="matchups-stack hidden" id="boardByGameContainer"></div>
         </section>
 
         <!-- ==================== TAB 1B: PLAYER PROPS SHOWROOM (PLAYER PROFILE CARDS) ==================== -->
@@ -266,41 +282,76 @@
           </div>
         </section>
 
-        <!-- ==================== TAB 2: MATCHUPS (EVERY GAME TODAY) ==================== -->
-        <section class="view" id="view-matchups">
+        <!-- ==================== TAB 2: 100% RECENT FORM (LINEMATE-STYLE STREAK FINDER) ==================== -->
+        <section class="view" id="view-form100">
           <div class="view-intro">
             <div>
-              <h2>Every Matchup Today</h2>
-              <p>Strictly <strong>pre-game matchups only</strong> (live &amp; settled games vanish automatically at tip-off; verified locked picks move to <strong>Results &amp; Lab</strong>).</p>
+              <h2>🔥 100% Recent Form</h2>
+              <p>Live Polymarket US player props hitting <strong>100%</strong> over consecutive games (3+ up to full-season streaks). <strong>Streaks never alter model odds</strong> — any prop that also carries a real mathematical model edge is badged clearly.</p>
             </div>
-            <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;width:100%;">
-              <div class="sport-pills" id="matchupSportPills"></div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <select id="matchupSubcatSelect" class="sort-select mono" aria-label="Filter Matchup Markets">
-                  <option value="ALL" selected>All Lines &amp; Props</option>
-                </select>
-                <select id="matchupSortSelect" class="sort-select mono" aria-label="Sort Matchups">
-                  <option value="TIME" selected>Sort: Tip-Off Time</option>
-                  <option value="EDGE">Sort: Best Edge</option>
-                  <option value="SPORT">Sort: Sport (A–Z)</option>
-                  <option value="CLOSEST">Sort: Closest Spread</option>
-                  <option value="TOTAL_HI">Sort: Highest Proj Total</option>
-                </select>
-              </div>
+            <span class="tag-amethyst mono" id="f100CountPill">0 active streaks</span>
+          </div>
+
+          <div class="kpi-strip">
+            <div class="kpi-box">
+              <div class="kpi-lbl">100% Streak Props</div>
+              <div class="kpi-val mono" id="f100KpiTotal">0</div>
+              <div class="kpi-sub" id="f100KpiSub">Matching your active streak filter</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Longest Active Streak</div>
+              <div class="kpi-val mono pos" id="f100KpiBest">—</div>
+              <div class="kpi-sub" id="f100KpiBestSub">Consecutive 100% games</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Also Model Edges</div>
+              <div class="kpi-val mono" style="color:var(--amethyst-hi)" id="f100KpiEdges">0</div>
+              <div class="kpi-sub">100% form + verified math edge</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">5+ Game Streaks</div>
+              <div class="kpi-val mono" id="f100KpiFivePlus">0</div>
+              <div class="kpi-sub">5+ consecutive games without a miss</div>
             </div>
           </div>
-          <div class="nugget-spotlight hidden" id="matchupNuggetsSpotlight">
-            <div class="nug-spot-head">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <span class="tag-amethyst mono">🎙️ BROADCAST DESK</span>
-                <h3>Tonight's Best Broadcast Nuggets</h3>
+
+          <div class="filter-bar">
+            <div class="sport-pills" id="f100SportPills"></div>
+            <div class="filter-right">
+              <select id="f100StatSelect" class="sort-select mono" aria-label="Filter 100% Form Stat">
+                <option value="ALL" selected>All Prop Lines</option>
+              </select>
+              <div class="seg-ctrl" id="f100MinStreakCtrl" title="Minimum consecutive 100% games">
+                <button class="seg active" data-minstk="3">3+ Row</button>
+                <button class="seg" data-minstk="4">4+</button>
+                <button class="seg" data-minstk="5">5+</button>
+                <button class="seg" data-minstk="7">7+</button>
+                <button class="seg" data-minstk="10">10+</button>
+                <button class="seg" data-minstk="15">15+</button>
               </div>
-              <span class="muted" style="font-size:12px;">Fun game-day storylines · Separate from model math</span>
+              <div class="seg-ctrl" id="f100SideCtrl">
+                <button class="seg active" data-fside="ALL">All</button>
+                <button class="seg" data-fside="over">Overs</button>
+                <button class="seg" data-fside="under">Unders</button>
+              </div>
+              <select id="f100SortSelect" class="sort-select mono" aria-label="Sort 100% Recent Form">
+                <option value="STREAK_DESC" selected>Sort: Longest Streak</option>
+                <option value="EDGE">Sort: Best Model Edge</option>
+                <option value="WIN_PROB">Sort: Highest Model Win %</option>
+                <option value="ASK_LOW">Sort: Lowest Ask</option>
+                <option value="TIME">Sort: Tip-Off Time</option>
+                <option value="SPORT">Sort: Sport (A–Z)</option>
+              </select>
+              <label class="toggle-inline">
+                <input type="checkbox" id="f100EdgeOnlyToggle" />
+                <span>Model Edge Only</span>
+              </label>
+              <input type="search" id="f100Search" class="search-input" placeholder="Search player, team, or line..." autocomplete="off" />
             </div>
-            <div class="nug-spot-grid" id="matchupNuggetsGrid"></div>
           </div>
-          <div class="matchups-stack" id="matchupsContainer">
-            <div class="empty-card">Loading today's matchups...</div>
+
+          <div class="cards-grid" id="f100Cards">
+            <div class="empty-card">Scanning live NBA, NHL &amp; NFL player logs for 100% consecutive streaks...</div>
           </div>
         </section>
 
@@ -461,6 +512,11 @@
               <button class="seg" data-shstatus="OUT">OUT</button>
               <button class="seg" data-shstatus="DOUBTFUL">Doubtful</button>
               <button class="seg" data-shstatus="QUESTIONABLE">Questionable</button>
+            </div>
+            <div class="seg-ctrl" id="shocksFreshCtrl">
+              <button class="seg active" data-shfresh="ALL">All Reports</button>
+              <button class="seg" data-shfresh="FRESH">Fresh Shocks</button>
+              <button class="seg" data-shfresh="PRICED">Priced In / IR</button>
             </div>
             <select id="shocksSortSelect" class="sort-select mono" aria-label="Sort Shocks">
               <option value="IMPACT" selected>Sort: Biggest Impact</option>
@@ -794,13 +850,13 @@
   <nav class="mobile-dock" aria-label="Mobile Navigation">
     <button class="dock-btn active" data-tab="board"><span>◈</span><small>Board</small></button>
     <button class="dock-btn" data-tab="props"><span>◎</span><small>Props</small></button>
-    <button class="dock-btn" data-tab="matchups"><span>◫</span><small>Matchups</small></button>
+    <button class="dock-btn" data-tab="form100"><span>🔥</span><small>100% Form</small></button>
     <button class="dock-btn" data-tab="visuals"><span>◉</span><small>Visuals</small></button>
     <button class="dock-btn" data-tab="lab"><span>⟐</span><small>Results</small></button>
   </nav>
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.5.0"></script>
+  <script type="module" src="/app.js?v=4.6.0"></script>
 </body>
 </html>

@@ -26,7 +26,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
-USER_AGENT = "MentalModels-QuantBrain/4.5"
+USER_AGENT = "MentalModels-QuantBrain/4.6"
 OUT_PATH = Path("public/data/nba_brain.json")
 
 ABBR_ALIAS = {
@@ -410,6 +410,7 @@ def fetch_recent_players(games: list[dict], max_games: int = 260) -> tuple[dict,
                         "pos": str(ath.get("position", {}).get("abbreviation", "")),
                         "team": t_ab,
                         "opp": opp_ab,
+                        "min": mins,
                         "pts": pts,
                         "reb": reb,
                         "ast": ast,
@@ -468,11 +469,16 @@ def fetch_recent_players(games: list[dict], max_games: int = 260) -> tuple[dict,
             for x in logs[-10:]
         ]
 
+        hist = [
+            [int(round(x["pts"])), int(round(x["reb"])), int(round(x["ast"])), int(round(x["tpm"])), x["dd"], x["td"]]
+            for x in logs
+        ]
         profiles[pk] = {
             "id": last.get("id", ""),
             "name": last["name"],
             "pos": last["pos"],
             "team": last["team"],
+            "min": round(sum(x.get("min", 0.0) for x in logs) / gp, 1),
             "pts": pts,
             "reb": reb,
             "ast": ast,
@@ -484,6 +490,7 @@ def fetch_recent_players(games: list[dict], max_games: int = 260) -> tuple[dict,
             "gpRecent": gp_ir,
             "teamGpRecent": team_gp,
             "last10": last10,
+            "hist": hist,
         }
 
     return profiles, dict(team_recent_gp)
@@ -541,7 +548,7 @@ def main() -> int:
     team_map = build_team_summary(games, teams, sos_raw, sos_off, sos_def, today_cst)
 
     payload = {
-        "version": "4.5.0",
+        "version": "4.6.0",
         "sport": "NBA",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

@@ -97,7 +97,7 @@ export function canonicalMarketSlot(obj, fallbackDateIso = "") {
 export function isHotWindowActive(matchups, shocks, nowMs = Date.now()) {
   const outShockGames = new Set();
   for (const sh of (shocks || [])) {
-    if (String(sh?.status || "").toUpperCase() === "OUT" && sh?.gameKey) {
+    if (String(sh?.status || "").toUpperCase() === "OUT" && sh?.isFreshShock !== false && sh?.gameKey) {
       outShockGames.add(sh.gameKey);
     }
   }
@@ -280,7 +280,7 @@ export async function runUniversalLockEngine(db, {
 
   const outShockGames = new Set();
   for (const sh of (shocks || [])) {
-    if (String(sh?.status || "").toUpperCase() === "OUT" && sh?.gameKey) {
+    if (String(sh?.status || "").toUpperCase() === "OUT" && sh?.isFreshShock !== false && sh?.gameKey) {
       outShockGames.add(sh.gameKey);
     }
   }

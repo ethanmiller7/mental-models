@@ -16,6 +16,29 @@ import {
 import { fetchPolymarketNhl, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
 import { buildTeamBroadcastNuggets } from "../nuggets.js";
 
+
+function computeNhlStreaks(pl, stat, line) {
+  const hist = Array.isArray(pl?.hist) ? pl.hist : null;
+  let vals = [];
+  if (hist && hist.length) {
+    if (stat === "Saves") {
+      vals = hist.map((h) => Number(Array.isArray(h) ? h[0] : h));
+    } else {
+      const idx = stat === "SOG" ? 0 : (stat === "Goals" ? 1 : (stat === "Assists" ? 2 : 3));
+      vals = hist.map((h) => Number(Array.isArray(h) ? (h[idx] ?? 0) : 0));
+    }
+  } else {
+    const raw = Array.isArray(pl?.last10) ? pl.last10 : [];
+    const keyMap = { SOG: "sog", Goals: "g", Assists: "a", Points: "p", Saves: "sv" };
+    const k = keyMap[stat] || "sog";
+    vals = raw.map((g) => Number(g[k] ?? 0));
+  }
+  let overStreak = 0, underStreak = 0;
+  for (let i = vals.length - 1; i >= 0; i--) { if (vals[i] > line) overStreak++; else break; }
+  for (let i = vals.length - 1; i >= 0; i--) { if (vals[i] < line) underStreak++; else break; }
+  return { overStreak, underStreak, totalGames: vals.length };
+}
+
 function extractNhlPropLast10(pl, stat, line, pickOver) {
   const raw = Array.isArray(pl?.last10) ? pl.last10 : [];
   if (!raw.length) return [];
@@ -105,24 +128,37 @@ function parseNhlStandings(json) {
   return { map, count };
 }
 
+const NHL_NAME_TO_ABBR = {
+  "anaheim ducks": "ANA", "boston bruins": "BOS", "buffalo sabres": "BUF", "calgary flames": "CGY",
+  "carolina hurricanes": "CAR", "chicago blackhawks": "CHI", "colorado avalanche": "COL", "columbus blue jackets": "CBJ",
+  "dallas stars": "DAL", "detroit red wings": "DET", "edmonton oilers": "EDM", "florida panthers": "FLA",
+  "los angeles kings": "LAK", "la kings": "LAK", "minnesota wild": "MIN", "montreal canadiens": "MTL",
+  "nashville predators": "NSH", "new jersey devils": "NJD", "new york islanders": "NYI", "ny islanders": "NYI",
+  "new york rangers": "NYR", "ny rangers": "NYR", "ottawa senators": "OTT", "philadelphia flyers": "PHI",
+  "pittsburgh penguins": "PIT", "san jose sharks": "SJS", "seattle kraken": "SEA", "st louis blues": "STL",
+  "tampa bay lightning": "TBL", "toronto maple leafs": "TOR", "utah hockey club": "UTA", "utah mammoth": "UTA",
+  "vancouver canucks": "VAN", "vegas golden knights": "VGK", "washington capitals": "WSH", "winnipeg jets": "WPG"
+};
+
 function parseNhlInjuries(json) {
   const byTeam = {};
   if (!json || !Array.isArray(json.injuries)) return byTeam;
   for (const grp of json.injuries) {
     const tName = norm(grp.displayName || grp.team?.displayName || "");
-    const tAbbr = canonNhlAbbr(grp.team?.abbreviation);
+    const tAbbr = canonNhlAbbr(grp.team?.abbreviation || NHL_NAME_TO_ABBR[tName] || "");
     const list = [];
     for (const item of (grp.injuries || [])) {
       const statusRaw = String(item.status || "").trim();
       const low = statusRaw.toLowerCase();
-      if (!low.includes("out") && !low.includes("ir") && !low.includes("doubtful") && !low.includes("questionable") && !low.includes("day-to-day")) continue;
+      if (!low.includes("out") && !low.includes("ir") && !low.includes("doubtful") && !low.includes("questionable") && !low.includes("day-to-day") && !low.includes("suspend")) continue;
       const ath = item.athlete || {};
       const pName = String(ath.displayName || ath.fullName || "").trim();
       if (!pName) continue;
       list.push({
+        playerId: String(ath.id || ""),
         playerName: pName,
         position: String(ath.position?.abbreviation || ""),
-        status: (low.includes("out") || low.includes("ir")) ? "OUT" : (low.includes("doubtful") ? "DOUBTFUL" : "QUESTIONABLE"),
+        status: (low.includes("out") || low.includes("ir") || low.includes("suspend")) ? "OUT" : (low.includes("doubtful") ? "DOUBTFUL" : "QUESTIONABLE"),
         detail: String(item.shortComment || item.longComment || item.details?.type || statusRaw).slice(0, 140)
       });
     }
@@ -197,6 +233,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
   const matchups = [];
   const signals = [];
   const shocks = [];
+  const perfectForm = [];
   const trainingGames = [];
 
   const calMl = catCalMap["NHL|GAME_LINE|ML"] || null;
@@ -255,39 +292,48 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
           freshness = 0.15; // Long-term IR already baked into team SOS!
         }
 
-        if (go && go.gpTotal >= 4 && go.gsaaPerStart > 0.08) {
-          const gDelta = r3(Math.min(0.45, Math.max(0.10, (go.gsaaPerStart - (isHome ? (hBase.backupGsaa ?? -0.20) : (aBase.backupGsaa ?? -0.20)))) * statusMult * freshness));
-          defLoss += gDelta;
-          if (gDelta >= 0.14) {
-            const oppTeamName = isHome ? awayTeam : homeTeam;
-            const winShift = r3(gDelta * 0.14);
-            gameShocks.push({
-              shockKey: `${gameKey}|${nk}`, sport: "NHL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
-              teamLogo: sideLogo, oppLogo, playerName: inj.playerName, position: "G",
-              status: inj.status, severity: gDelta >= 0.24 ? "HIGH" : "MEDIUM",
-              startMs, timeStr, impactMag: r2(gDelta), impactUnit: "goals", winShiftPct: winShift,
-              spreadDelta: isHome ? r2(-gDelta) : r2(gDelta),
-              mlDelta: isHome ? -winShift : winShift,
-              plainImpact: `Weakens ${sideTeam} defense by +${gDelta.toFixed(2)} goals allowed · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`,
-              summary: `Goalie ${inj.playerName} (${inj.status}) downgrades ${sideTeam} goaltending by ~${gDelta.toFixed(2)} expected goals${inj.detail ? ` · ${inj.detail}` : ""}`,
-              teammates: [], linkedSigKey: ""
-            });
-          }
-        } else if (sk && (sk.points >= 0.65 || sk.toi >= 19.5)) {
+        if (go && go.gpTotal >= 4) {
+          const rawG = Math.max(0.06, go.gsaaPerStart - (isHome ? (hBase.backupGsaa ?? -0.20) : (aBase.backupGsaa ?? -0.20)));
+          const gDelta = r3(Math.min(0.45, rawG * statusMult * freshness));
+          if (go.gsaaPerStart > 0.08) defLoss += gDelta;
+          const isFreshShock = gDelta >= 0.14 && freshness >= 0.40;
+          const oppTeamName = isHome ? awayTeam : homeTeam;
+          const winShift = r3(gDelta * 0.14);
+          gameShocks.push({
+            shockKey: `${gameKey}|${nk}`, sport: "NHL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
+            teamLogo: sideLogo, oppLogo, playerId: String(go.id || inj.playerId || ""),
+            playerName: inj.playerName, position: "G",
+            status: inj.status, severity: gDelta >= 0.22 ? "HIGH" : "MEDIUM",
+            isFreshShock,
+            startMs, timeStr, impactMag: r2(gDelta), impactUnit: "goals", winShiftPct: winShift,
+            spreadDelta: isHome ? r2(-gDelta) : r2(gDelta),
+            mlDelta: isHome ? -winShift : winShift,
+            plainImpact: isFreshShock
+              ? `Weakens ${sideTeam} defense by +${gDelta.toFixed(2)} goals allowed · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`
+              : `Starting goalie on ${sideTeam} injury report (${gDelta.toFixed(2)} goals residual · mostly priced in)`,
+            summary: `Goalie ${inj.playerName} (${inj.status}) ${isFreshShock ? `downgrades ${sideTeam} goaltending by ~${gDelta.toFixed(2)} expected goals` : `listed on ${sideTeam} report (~${gDelta.toFixed(2)} xGA residual)`}${inj.detail ? ` · ${inj.detail}` : ""}`,
+            teammates: [], linkedSigKey: ""
+          });
+        } else if (sk && (sk.points >= 0.55 || sk.toi >= 18.0)) {
           const sDelta = r3(Math.min(0.32, (sk.points * 0.22 + (sk.toi >= 21 ? 0.05 : 0)) * statusMult * freshness));
-          offLoss += sDelta;
-          if (sDelta >= 0.12) {
+          if (sk.points >= 0.65 || sk.toi >= 19.5) offLoss += sDelta;
+          const isFreshShock = sDelta >= 0.11 && freshness >= 0.40;
+          if (isFreshShock || sk.points >= 0.65 || sk.toi >= 20.0) {
             const oppTeamName = isHome ? awayTeam : homeTeam;
             const winShift = r3(sDelta * 0.14);
             gameShocks.push({
               shockKey: `${gameKey}|${nk}`, sport: "NHL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
-              teamLogo: sideLogo, oppLogo, playerName: inj.playerName, position: sk.pos || inj.position,
-              status: inj.status, severity: sDelta >= 0.20 ? "HIGH" : "MEDIUM",
+              teamLogo: sideLogo, oppLogo, playerId: String(sk.id || inj.playerId || ""),
+              playerName: inj.playerName, position: sk.pos || inj.position,
+              status: inj.status, severity: sDelta >= 0.18 ? "HIGH" : "MEDIUM",
+              isFreshShock,
               startMs, timeStr, impactMag: r2(sDelta), impactUnit: "goals", winShiftPct: winShift,
               spreadDelta: isHome ? r2(-sDelta) : r2(sDelta),
               mlDelta: isHome ? -winShift : winShift,
-              plainImpact: `Weakens ${sideTeam} offense by -${sDelta.toFixed(2)} goals · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`,
-              summary: `Key skater ${inj.playerName} (${inj.status}) lowers ${sideTeam} expected scoring by ~${sDelta.toFixed(2)} goals${inj.detail ? ` · ${inj.detail}` : ""}`,
+              plainImpact: isFreshShock
+                ? `Weakens ${sideTeam} offense by -${sDelta.toFixed(2)} goals · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win chance)`
+                : `Top skater on ${sideTeam} report (-${sDelta.toFixed(2)} goals residual · mostly priced into recent SOS)`,
+              summary: `Key skater ${inj.playerName} (${inj.status}) ${isFreshShock ? `lowers ${sideTeam} expected scoring by ~${sDelta.toFixed(2)} goals` : `flagged on ${sideTeam} report (-${sDelta.toFixed(2)} xGF residual)`}${inj.detail ? ` · ${inj.detail}` : ""}`,
               teammates: [], linkedSigKey: ""
             });
           }
@@ -298,7 +344,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
     const aInj = evalNhlSideInj(aInjList, awayTeam, awayAbbr, awayLogo, homeLogo, false);
     const hInj = evalNhlSideInj(hInjList, homeTeam, homeAbbr, homeLogo, awayLogo, true);
-    const hasOutShock = gameShocks.some((sh) => sh.status === "OUT");
+    const hasOutShock = gameShocks.some((sh) => sh.status === "OUT" && sh.isFreshShock !== false);
 
     // Back-to-back backup-goalie & skater fatigue adjustment (huge real factor in NHL!)
     const b2bGoaliePenalty = (isB2b, teamObj) => {
@@ -602,6 +648,60 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
       if (!prev || dist50 < prev.dist50) primaryPropByPlStat.set(k, { pm, dist50 });
     }
 
+    // Scan ALL live NHL prop lines (including alternates) for 100% Recent Form streaks (>= 3 in a row)
+    for (const pm of rawGameProps) {
+      const pl = teamPlayers.find((p) => playerMatch(p.name, pm.playerNorm));
+      if (!pl || (pm.stat === "Saves" && !pl.isGoalie) || (pm.stat !== "Saves" && pl.isGoalie)) continue;
+      const stk = computeNhlStreaks(pl, pm.stat, pm.line);
+      if (stk.overStreak < 3 && stk.underStreak < 3) continue;
+      const baseVal = pm.stat === "SOG" ? pl.sog : (pm.stat === "Goals" ? pl.goals : (pm.stat === "Assists" ? pl.assists : (pm.stat === "Points" ? pl.points : pl.avgSaves)));
+      if (!isFinite(baseVal) || baseVal <= 0.08) continue;
+      const aO = pm.is0Over ? pm.ask0 : pm.ask1;
+      const aU = pm.is0Over ? pm.ask1 : pm.ask0;
+      const oppRatio = pm.stat === "Saves" ? (pl.oppOff / lgGpg) : (pl.oppDef / lgGpg);
+      const oppFactor = clampP(1 + (oppRatio - 1) * 0.45, 0.92, 1.08);
+      const mu = r2(baseVal * oppFactor);
+      const dType = pm.stat === "Saves" ? "negbin" : "poisson";
+      const rawO = dType === "negbin" ? negBinOverProb(pm.line, mu, 14.0) : poissonOverProb(pm.line, mu);
+      const sigV = dType === "negbin" ? r2(Math.sqrt(mu + (mu * mu / 14.0))) : r2(Math.sqrt(Math.max(0.3, mu)));
+      const fO = marketFairMid(aO, aU);
+      const shPf = shrinkTowardMarket(rawO, fO, { bboSpread: pm.bboSpread, hasConfirmedOutShock: false, marketCat: "PROP", catCal: catCalMap[`NHL|PROP|${pm.stat}`] || null });
+      const calO = shPf.prob, calU = r4(1 - calO);
+      const wN = pm.wholeTarget || Math.ceil(pm.line);
+      const addPf = (isOv, sLen) => {
+        const pAsk = isOv ? aO : aU;
+        if (!isFinite(pAsk)) return;
+        const pMod = isOv ? calO : calU;
+        const pCls = classifySignalFull(pMod, pAsk, DEFAULT_THETA);
+        const pLbl = (pm.stat === "Goals" && wN === 1) ? (isOv ? `${pl.name} Anytime Goal` : `${pl.name} No Goal`) : (isOv ? `${pl.name} ${wN}+ ${pm.stat}` : `${pl.name} Under ${wN} ${pm.stat}`);
+        const l10Arr = extractNhlPropLast10(pl, pm.stat, pm.line, isOv);
+        perfectForm.push({
+          pfKey: `${gameKey}|PF|${pm.slug}|${isOv ? "O" : "U"}`,
+          sigKey: `${gameKey}|PROP|${pm.slug}`,
+          gameKey, dateIso, sport: "NHL", espnId,
+          marketCat: "PROP", marketType: pm.stat, statType: pm.stat,
+          matchup: matchupStr, awayTeam, homeTeam, awayLogo, homeLogo,
+          pickLabel: pLbl, lineVal: pm.line, wholeTarget: wN, side: isOv ? "over" : "under",
+          playerName: pl.name, playerId: String(pl.id || ""), playerPos: String(pl.pos || (pl.isGoalie ? "G" : "")),
+          playerTeam: String(pl.team || ""), playerTeamLogo: pl.team === homeAbbr ? homeLogo : awayLogo,
+          playerOppAbbr: pl.team === homeAbbr ? awayAbbr : homeAbbr, playerIsHome: pl.team === homeAbbr,
+          pmSlug: pm.slug, modelProb: r4(pMod), pmAsk: pAsk, pmSpread: pm.bboSpread,
+          baseEdge: pCls.netEdge, expRoi: pCls.expRoi, tier: pCls.tier,
+          signalCategory: pCls.category, categoryLabel: pCls.categoryLabel,
+          streakLen: sLen, totalGames: stk.totalGames,
+          projMu: mu, projSigma: sigV, distType: dType,
+          vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wN, sampleGames: Number(pl.gpTotal || 10), oppName: pl.oppName, pLast10: l10Arr, l10Hits: l10Arr.filter((x) => x.hit === 1).length, l10N: l10Arr.length },
+          factors: [
+            { label: "Rolling Baseline", impactPts: r2((baseVal - pm.line) * (isOv ? 1 : -1)), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} (line ${pm.line})` },
+            { label: "Market Anchor Guardrail", impactPts: r2((pMod - (isOv ? rawO : r4(1 - rawO))) * 10), detail: `Blends ${Math.round(shPf.marketWeight * 100)}% PM-US prior` }
+          ],
+          startMs, timeStr, isStarted: false
+        });
+      };
+      if (stk.overStreak >= 3) addPf(true, stk.overStreak);
+      if (stk.underStreak >= 3) addPf(false, stk.underStreak);
+    }
+
     for (const { pm } of primaryPropByPlStat.values()) {
       const pl = teamPlayers.find((p) => playerMatch(p.name, pm.playerNorm));
       if (!pl) continue;
@@ -742,6 +842,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
     matchups,
     signals,
     shocks,
+    perfectForm: perfectForm.sort((a, b) => (b.streakLen - a.streakLen) || (b.baseEdge - a.baseEdge)).slice(0, 140),
     trainingGames,
     pmSummary: `NHL: ${matchups.length} games (${pmRes.summary}) · ${hasBrain ? `brain:${brainAsset.gamesAnalyzed}g/${pCount}p` : "no brain yet"}${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
     maintenance: pmRes.maintenance

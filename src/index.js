@@ -21,7 +21,7 @@ import { runNflModel } from "./models/nfl.js";
 import { runTennisModel } from "./models/tennis.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "4.5.0";
+const VERSION = "4.6.0";
 const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
@@ -95,6 +95,7 @@ async function runSportScan(env, sportId = "NBA") {
     matchups: res.matchups,
     signals: res.signals,
     shocks: res.shocks,
+    perfectForm: res.perfectForm || [],
     trainingGames: res.trainingGames,
     scanMeta: {
       sport: sp,
@@ -242,7 +243,7 @@ export default {
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
-    return new Response("Mental Models V4.5.0 6-Sport Worker Online", { status: 200 });
+    return new Response("Mental Models V4.6.0 6-Sport Worker Online", { status: 200 });
   },
 
   async scheduled(event, env, ctx) {
