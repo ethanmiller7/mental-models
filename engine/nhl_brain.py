@@ -26,7 +26,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_NHL = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl"
-USER_AGENT = "MentalModels-QuantBrain/4.4"
+USER_AGENT = "MentalModels-QuantBrain/4.5"
 OUT_PATH = Path("public/data/nhl_brain.json")
 
 ABBR_ALIAS = {
@@ -376,7 +376,7 @@ def fetch_recent_players_and_goalies(games: list[dict], max_games: int = 240) ->
                             continue
                         go_rows.append({
                             "date_iso": g["date_iso"], "in_ir_win": g["espn_id"] in ir_win_ids,
-                            "name": nm, "key": norm_name(nm), "team": t_ab, "opp": opp_ab,
+                            "id": str(ath.get("id") or ""), "name": nm, "key": norm_name(nm), "team": t_ab, "opp": opp_ab,
                             "sv": sv, "ga": ga, "sa": sa,
                         })
                 else:
@@ -405,7 +405,7 @@ def fetch_recent_players_and_goalies(games: list[dict], max_games: int = 240) ->
                         sog = gn(i_sog)
                         sk_rows.append({
                             "date_iso": g["date_iso"], "in_ir_win": g["espn_id"] in ir_win_ids,
-                            "name": nm, "key": norm_name(nm),
+                            "id": str(ath.get("id") or ""), "name": nm, "key": norm_name(nm),
                             "pos": str(ath.get("position", {}).get("abbreviation", "")),
                             "team": t_ab, "opp": opp_ab,
                             "g": gls, "a": ast, "p": gls + ast, "sog": sog, "toi": toi,
@@ -444,7 +444,7 @@ def fetch_recent_players_and_goalies(games: list[dict], max_games: int = 240) ->
             for x in logs[-10:]
         ]
         skaters[pk] = {
-            "name": last["name"], "pos": last["pos"], "team": last["team"],
+            "id": last.get("id", ""), "name": last["name"], "pos": last["pos"], "team": last["team"],
             "sog": sog, "goals": gls, "assists": ast, "points": pts, "toi": toi,
             "gpTotal": gp, "gpRecent": gp_ir, "teamGpRecent": team_gp,
             "last10": last10,
@@ -471,7 +471,7 @@ def fetch_recent_players_and_goalies(games: list[dict], max_games: int = 240) ->
         gsaa_ps = round((gsaa_tot / (gp + 5.0)), 3)
         last10 = [{"d": x["date_iso"][5:], "o": x["opp"], "sv": int(round(x["sv"])), "ga": int(round(x["ga"]))} for x in logs[-10:]]
         rec = {
-            "name": last["name"], "team": last["team"],
+            "id": last.get("id", ""), "name": last["name"], "pos": "G", "team": last["team"],
             "avgSaves": avg_sv, "gsaaPerStart": gsaa_ps,
             "gpTotal": gp, "gpRecent": gp_ir, "teamGpRecent": team_gp,
             "last10": last10,
@@ -540,7 +540,7 @@ def main() -> int:
         }
 
     payload = {
-        "version": "4.4.0",
+        "version": "4.5.0",
         "sport": "NHL",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

@@ -1,5 +1,5 @@
 /**
- * public/app.js - Mental Models V4.4.1 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V4.5.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
@@ -7,10 +7,19 @@ const state = {
   theta: 0.11,
   sportFilter: "ALL",
   matchupSportFilter: "ALL",
-  catFilter: "ALL",
+  catFilter: "GAME_LINE",
   subcatFilter: "ALL",
   sideFilter: "ALL",
   sortBy: "EDGE",
+  propsSportFilter: "ALL",
+  propsStatFilter: "ALL",
+  propsSideFilter: "ALL",
+  propsSortBy: "EDGE",
+  propsTierFilter: "ALL",
+  propsShowPass: false,
+  propsSearch: "",
+  prevTab: "board",
+  prevScrollY: 0,
   matchupSubcatFilter: "ALL",
   matchupSortBy: "TIME",
   shocksSportFilter: "ALL",
@@ -296,17 +305,79 @@ function logoHtml(url, name) {
   return esc(init);
 }
 
+function playerHeadshotUrl(sport, playerId) {
+  const id = String(playerId || "").replace(/[^0-9]/g, "");
+  if (!id) return "";
+  const sp = String(sport || "").toLowerCase();
+  if (sp !== "nba" && sp !== "nhl" && sp !== "nfl") return "";
+  return `https://a.espncdn.com/i/headshots/${sp}/players/full/${id}.png`;
+}
+
+function playerAvatarHtml(sig, sizeCls = "") {
+  const name = String(sig?.playerName || "Player");
+  const init = name.split(/\s+/).filter(Boolean).map((w) => w[0]).join("").slice(0, 2).toUpperCase() || "PL";
+  const url = playerHeadshotUrl(sig?.sport, sig?.playerId);
+  const teamLogo = sig?.playerTeamLogo || (sig?.playerIsHome ? sig?.homeLogo : sig?.awayLogo) || "";
+  const teamAbbr = sig?.playerTeam || "";
+  const inner = url
+    ? `<img class="player-avatar-img" src="${esc(url)}" alt="${esc(name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'player-avatar-fb',textContent:'${esc(init)}'}))" />`
+    : `<span class="player-avatar-fb">${esc(init)}</span>`;
+  const pin = teamLogo
+    ? `<span class="player-team-pin" title="${esc(teamAbbr)}">${logoHtml(teamLogo, teamAbbr)}</span>`
+    : "";
+  return `<div class="player-avatar-wrap ${sizeCls}"><div class="player-avatar-inner">${inner}</div>${pin}</div>`;
+}
+
+function getPropL10Stats(s) {
+  const n = Number(s?.vis?.l10N ?? (Array.isArray(s?.vis?.pLast10) ? s.vis.pLast10.length : 0));
+  if (!n || n <= 0) return { hasData: false, hits: 0, n: 0, rate: -1 };
+  const hits = Number(s?.vis?.l10Hits ?? (Array.isArray(s?.vis?.pLast10) ? s.vis.pLast10.filter((x) => x.hit === 1).length : 0));
+  return { hasData: true, hits, n, rate: hits / n };
+}
+
+function compareByL10(a, b, desc = true) {
+  const la = getPropL10Stats(a);
+  const lb = getPropL10Stats(b);
+  if (la.hasData !== lb.hasData) return la.hasData ? -1 : 1; // Rated L10 props always rank above unrated items
+  if (!la.hasData && !lb.hasData) return (b.liveEdge - a.liveEdge);
+  if (Math.abs(la.rate - lb.rate) > 0.0001) return desc ? (lb.rate - la.rate) : (la.rate - lb.rate);
+  if (la.n !== lb.n) return lb.n - la.n; // 10/10 ranks above 4/4!
+  return (b.liveEdge - a.liveEdge);
+}
+
+function bindClickableInspect(container) {
+  if (!container) return;
+  container.querySelectorAll("[data-inspect]").forEach((el) => {
+    const go = (e) => {
+      if (e && e.target && e.target.closest("a, input, select, label")) return;
+      if (window.getSelection && String(window.getSelection()).trim().length > 0) return;
+      e?.stopPropagation?.();
+      openSignalInVisuals(el.dataset.inspect);
+    };
+    el.addEventListener("click", go);
+    if (el.getAttribute("tabindex") === "0") {
+      el.addEventListener("keydown", (e) => {
+        if (e.key === "Enter" || e.key === " ") {
+          e.preventDefault();
+          go(e);
+        }
+      });
+    }
+  });
+}
+
 /* ==================== NAVIGATION ==================== */
 
 const TAB_TITLES = {
   board: "Today's Board",
+  props: "Player Props",
   matchups: "All Matchups Today",
   visuals: "Visuals Studio",
   shocks: "Injury & Scratch Shocks",
-  lab: "Public Record & Self-Learning Lab"
+  lab: "Results & Lab"
 };
 
-function switchTab(tab) {
+function switchTab(tab, restoreScroll = null) {
   state.tab = tab;
   $("#pageTitle").textContent = TAB_TITLES[tab] || "Mental Models";
   $$(".rail-btn, .dock-btn").forEach((b) => {
@@ -314,11 +385,21 @@ function switchTab(tab) {
     b.classList.toggle("active", active);
     b.setAttribute("aria-selected", String(active));
   });
+  $("#mobileShocksBtn")?.classList.toggle("active", tab === "shocks");
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
   if (tab === "visuals") renderVisuals();
+  if (restoreScroll != null) {
+    requestAnimationFrame(() => window.scrollTo(0, restoreScroll));
+  } else {
+    window.scrollTo({ top: 0, behavior: "instant" });
+  }
 }
 
 function openSignalInVisuals(sigKey) {
+  if (state.tab !== "visuals") {
+    state.prevTab = state.tab;
+    state.prevScrollY = window.scrollY || 0;
+  }
   state.selectedSigKey = sigKey;
   state.simAskOverride = null;
   state.whatIfActive = false;
@@ -355,6 +436,7 @@ function renderAll() {
   renderChrome();
   renderSportPills();
   renderBoard();
+  renderProps();
   renderMatchups();
   renderVisuals();
   renderShocks();
@@ -372,10 +454,13 @@ function renderChrome() {
 
   const slate = getPreGameSlate();
   const preSignals = slate.signals.map(enrichSignal);
-  const edges = preSignals.filter((s) => s.livePlayable);
-  $("#navCountBoard").textContent = String(edges.length);
+  const lineEdges = preSignals.filter((s) => s.livePlayable && s.marketCat !== "PROP");
+  const propEdges = preSignals.filter((s) => s.livePlayable && s.marketCat === "PROP");
+  $("#navCountBoard").textContent = String(lineEdges.length);
+  if ($("#navCountProps")) $("#navCountProps").textContent = String(propEdges.length);
   $("#navCountMatchups").textContent = String(slate.matchups.length);
   $("#navCountShocks").textContent = String(slate.shocks.length);
+  if ($("#mobileShockCount")) $("#mobileShockCount").textContent = String(slate.shocks.length);
 }
 
 function renderSportPills() {
@@ -392,6 +477,21 @@ function renderSportPills() {
   $("#boardSportPills").innerHTML = makePills(state.sportFilter);
   $("#matchupSportPills").innerHTML = makePills(state.matchupSportFilter);
   if ($("#shocksSportPills")) $("#shocksSportPills").innerHTML = makePills(state.shocksSportFilter);
+  if ($("#propsSportPills")) {
+    const propSports = sports.filter((sp) => Array.isArray(sp.subcats?.props) && sp.subcats.props.length > 0);
+    $("#propsSportPills").innerHTML = [
+      `<button class="sp-pill ${state.propsSportFilter === "ALL" ? "active" : ""}" data-sport="ALL">All Prop Sports</button>`,
+      ...propSports.map((sp) => `
+        <button class="sp-pill ${state.propsSportFilter === sp.id ? "active" : ""}" data-sport="${esc(sp.id)}">
+          ${sportLogoHtml(sp.id)}<span>${esc(sp.name)}</span>
+        </button>`)
+    ].join("");
+    $$("#propsSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
+      state.propsSportFilter = btn.dataset.sport;
+      renderSportPills();
+      renderProps();
+    }));
+  }
 
   $$("#boardSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
     state.sportFilter = btn.dataset.sport;
@@ -410,14 +510,182 @@ function renderSportPills() {
   }));
 }
 
-/* ==================== TAB 1: BOARD ==================== */
+/* ==================== SHARED CARD RENDERERS (GAME LINES vs PLAYER PROFILES) ==================== */
+
+function renderGameLineCardHtml(s) {
+  const hasAsk = s.pmAsk != null && isFinite(s.pmAsk);
+  const maxBuy = calcMaxBuy(s.modelProb, state.theta);
+  const pillText = s.livePlayable ? s.liveTier : s.liveCatLabel;
+  const pillCls = s.livePlayable ? s.tierCls : "tp-pass";
+
+  return `<article class="sig-card clickable-card ${s.cardCls}" data-inspect="${esc(s.sigKey)}" role="button" tabindex="0">
+    <div class="card-head">
+      <div class="card-tags">
+        <span class="league-chip">${sportLogoHtml(s.sport)}<span>${esc(s.sport)}</span></span>
+        <span class="cat-chip">${esc(s.marketType)}</span>
+        <span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span>
+      </div>
+      <span class="time-chip">${esc(s.timeStr)}</span>
+    </div>
+
+    <div class="matchup-bar">
+      <div class="t-side ${s.side === "away" ? "backed" : ""}">
+        <div class="logo-box">${logoHtml(s.awayLogo, s.awayTeam)}</div>
+        <div style="min-width:0"><div class="t-name">${esc(s.awayTeam)}</div><div class="t-role">Away</div></div>
+      </div>
+      <span class="at-sep">@</span>
+      <div class="t-side home ${s.side === "home" ? "backed" : ""}">
+        <div class="logo-box">${logoHtml(s.homeLogo, s.homeTeam)}</div>
+        <div style="min-width:0"><div class="t-name">${esc(s.homeTeam)}</div><div class="t-role">Home</div></div>
+      </div>
+    </div>
+
+    <div class="pick-row">
+      <div>
+        <div class="pick-title">${esc(s.pickLabel)}</div>
+        ${getProjScoreDisplay(s) ? `<span class="card-proj-pill" style="display:inline-block;margin-top:5px;">${esc(getProjScoreDisplay(s))}</span>` : ""}
+      </div>
+      <span class="tier-pill ${pillCls}">${esc(pillText)}</span>
+    </div>
+
+    <div class="nums-4">
+      <div class="num-cell">
+        <span class="num-lbl">Model Win %</span>
+        <span class="num-val mono">${fmtPct(s.modelProb, 1)}</span>
+      </div>
+      <div class="num-cell">
+        <span class="num-lbl">PM-US Ask</span>
+        <span class="num-val mono" style="color:var(--cyan)">${hasAsk ? fmtPct(s.pmAsk, 1) : "Open Soon"}</span>
+      </div>
+      <div class="num-cell">
+        <span class="num-lbl">Net Edge</span>
+        <span class="num-val mono ${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "-"}</span>
+      </div>
+      <div class="num-cell">
+        <span class="num-lbl">Est. ROI</span>
+        <span class="num-val mono ${hasAsk && s.liveRoi > 0 ? "pos" : "muted"}">${hasAsk && s.liveRoi != null ? fmtSignedPct(s.liveRoi, 1) : "-"}</span>
+      </div>
+    </div>
+
+    <div class="card-foot">
+      <span class="mono muted" style="font-size:12px;">Max Buy ≤ ${fmtPct(maxBuy, 1)}</span>
+      ${renderLockPill(s)}
+      ${s.shockTag ? `<span class="shock-pill">⚡ ${esc(s.shockTag)}</span>` : ""}
+      <span class="card-cta-hint">Details →</span>
+    </div>
+  </article>`;
+}
+
+function renderPlayerProfileCardHtml(s) {
+  const hasAsk = s.pmAsk != null && isFinite(s.pmAsk);
+  const maxBuy = calcMaxBuy(s.modelProb, state.theta);
+  const pillText = s.livePlayable ? s.liveTier : s.liveCatLabel;
+  const pillCls = s.livePlayable ? s.tierCls : "tp-pass";
+  const l10 = getPropL10Stats(s);
+  const logs = Array.isArray(s.vis?.pLast10) ? s.vis.pLast10 : [];
+  const cleanPropCall = String(s.pickLabel || "").replace(s.playerName || "", "").trim() || s.pickLabel;
+  const teamTag = s.playerTeam || "";
+  const oppTag = s.playerOppAbbr ? `${s.playerIsHome ? "vs" : "@"} ${s.playerOppAbbr}` : s.matchup;
+
+  let l10StripHtml = "";
+  if (l10.hasData && logs.length) {
+    const pct = Math.round(l10.rate * 100);
+    const pctCls = pct >= 70 ? "pos" : (pct <= 35 ? "neg" : "muted");
+    const dots = logs.map((g) => `<span class="l10-dot ${g.hit === 1 ? "hit" : "miss"}" title="${esc(`${g.d} vs ${g.o}: ${g.v} ${s.statType}`)}"></span>`).join("");
+    l10StripHtml = `<div class="l10-dots-row">
+      <div class="l10-dots-wrap">${dots}</div>
+      <span class="l10-dots-summary ${pctCls}">L${l10.n}: ${l10.hits}/${l10.n} (${pct}%)</span>
+    </div>`;
+  }
+
+  return `<article class="sig-card prop-card clickable-card ${s.cardCls}" data-inspect="${esc(s.sigKey)}" role="button" tabindex="0">
+    <div class="card-head">
+      <div class="card-tags">
+        <span class="league-chip">${sportLogoHtml(s.sport)}<span>${esc(s.sport)}</span></span>
+        <span class="cat-chip prop">${esc(s.statType || s.marketType)}</span>
+        <span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span>
+      </div>
+      <span class="time-chip">${esc(s.timeStr)}</span>
+    </div>
+
+    <div class="prop-hero">
+      ${playerAvatarHtml(s)}
+      <div class="prop-identity">
+        <div class="prop-player-name">${esc(s.playerName || s.pickLabel)}</div>
+        <div class="prop-meta-line">
+          ${s.playerPos ? `<span class="prop-pos-chip">${esc(s.playerPos)}</span>` : ""}
+          ${teamTag ? `<strong style="color:#FFF">${esc(teamTag)}</strong>` : ""}
+          <span class="muted">${esc(oppTag)}</span>
+        </div>
+      </div>
+      <span class="tier-pill ${pillCls}">${esc(pillText)}</span>
+    </div>
+
+    <div class="pick-row" style="align-items:center;">
+      <div class="pick-title">${esc(cleanPropCall)}</div>
+      ${s.vis?.adjMu != null ? `<span class="card-proj-pill" style="margin-top:0;">Proj ${Number(s.vis.adjMu).toFixed(1)} ${esc(s.statType || "")}</span>` : ""}
+    </div>
+
+    ${l10StripHtml}
+
+    <div class="nums-4">
+      <div class="num-cell">
+        <span class="num-lbl">Model Win %</span>
+        <span class="num-val mono">${fmtPct(s.modelProb, 1)}</span>
+      </div>
+      <div class="num-cell">
+        <span class="num-lbl">PM-US Ask</span>
+        <span class="num-val mono" style="color:var(--cyan)">${hasAsk ? fmtPct(s.pmAsk, 1) : "Open Soon"}</span>
+      </div>
+      <div class="num-cell">
+        <span class="num-lbl">Net Edge</span>
+        <span class="num-val mono ${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "-"}</span>
+      </div>
+      <div class="num-cell">
+        <span class="num-lbl">Est. ROI</span>
+        <span class="num-val mono ${hasAsk && s.liveRoi > 0 ? "pos" : "muted"}">${hasAsk && s.liveRoi != null ? fmtSignedPct(s.liveRoi, 1) : "-"}</span>
+      </div>
+    </div>
+
+    <div class="card-foot">
+      <span class="mono muted" style="font-size:12px;">Max Buy ≤ ${fmtPct(maxBuy, 1)}</span>
+      ${renderLockPill(s)}
+      ${s.shockTag ? `<span class="shock-pill">⚡ ${esc(s.shockTag)}</span>` : ""}
+      <span class="card-cta-hint">Details →</span>
+    </div>
+  </article>`;
+}
+
+function renderSignalCardHtml(s) {
+  return s.marketCat === "PROP" ? renderPlayerProfileCardHtml(s) : renderGameLineCardHtml(s);
+}
+
+function sortSignalList(arr, sortKey) {
+  return arr.sort((a, b) => {
+    if (sortKey === "L10_DESC") return compareByL10(a, b, true);
+    if (sortKey === "L10_ASC") return compareByL10(a, b, false);
+    if (sortKey === "ROI") return (b.liveRoi ?? -99) - (a.liveRoi ?? -99);
+    if (sortKey === "WIN_PROB") return (b.modelProb || 0) - (a.modelProb || 0);
+    if (sortKey === "ASK_LOW") return (a.pmAsk ?? 9) - (b.pmAsk ?? 9);
+    if (sortKey === "TIME") return (a.startMs || 9e15) - (b.startMs || 9e15) || (b.liveEdge - a.liveEdge);
+    if (sortKey === "SPORT") return a.sport.localeCompare(b.sport) || (b.liveEdge - a.liveEdge);
+    if (sortKey === "SUBCAT") {
+      const ra = subcatRank(getSignalSubcat(a)), rb = subcatRank(getSignalSubcat(b));
+      return ra !== rb ? ra - rb : (b.liveEdge - a.liveEdge);
+    }
+    return (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge);
+  });
+}
+
+/* ==================== TAB 1: BOARD (GAME LINES & OPTIONAL ALL MARKETS) ==================== */
 
 function renderBoard() {
   const b = state.board;
   if (!b) return;
   const slate = getPreGameSlate();
   const allPre = slate.signals.map(enrichSignal);
-  const actionable = allPre.filter((s) => s.livePlayable);
+  const kpiScope = state.catFilter === "ALL" ? allPre : allPre.filter((s) => s.marketCat === state.catFilter);
+  const actionable = kpiScope.filter((s) => s.livePlayable);
 
   const cMental = actionable.filter((s) => s.liveTier === "ABSOLUTELY MENTAL" || s.liveTier === "MENTAL").length;
   const cReas = actionable.filter((s) => s.liveTier === "REASONABLE EDGE").length;
@@ -438,108 +706,93 @@ function renderBoard() {
   state.subcatFilter = buildSubcatSelectOptions($("#boardSubcatSelect"), state.sportFilter, state.catFilter, state.subcatFilter);
 
   const q = state.search.trim().toLowerCase();
-  const list = allPre
-    .filter((s) => {
-      if (state.sportFilter !== "ALL" && s.sport !== state.sportFilter) return false;
-      if (state.catFilter !== "ALL" && s.marketCat !== state.catFilter) return false;
-      if (state.subcatFilter !== "ALL" && getSignalSubcat(s) !== state.subcatFilter) return false;
-      if (state.sideFilter !== "ALL" && s.liveCategory !== state.sideFilter) return false;
-      if (state.tierFilter !== "ALL") {
-        if (s.liveTier !== state.tierFilter) return false;
-      } else if (!state.showPass && !s.livePlayable) {
-        return false;
-      }
-      if (q && !`${s.matchup} ${s.pickLabel} ${s.playerName} ${s.shockTag} ${s.liveCatLabel} ${getSignalSubcat(s)}`.toLowerCase().includes(q)) return false;
-      return true;
-    })
-    .sort((a, b) => {
-      if (state.sortBy === "ROI") return (b.liveRoi ?? -99) - (a.liveRoi ?? -99);
-      if (state.sortBy === "WIN_PROB") return (b.modelProb || 0) - (a.modelProb || 0);
-      if (state.sortBy === "ASK_LOW") return (a.pmAsk ?? 9) - (b.pmAsk ?? 9);
-      if (state.sortBy === "TIME") return (a.startMs || 9e15) - (b.startMs || 9e15) || (b.liveEdge - a.liveEdge);
-      if (state.sortBy === "SPORT") return a.sport.localeCompare(b.sport) || (b.liveEdge - a.liveEdge);
-      if (state.sortBy === "SUBCAT") {
-        const ra = subcatRank(getSignalSubcat(a)), rb = subcatRank(getSignalSubcat(b));
-        return ra !== rb ? ra - rb : (b.liveEdge - a.liveEdge);
-      }
-      return (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge);
-    });
+  const list = sortSignalList(allPre.filter((s) => {
+    if (state.sportFilter !== "ALL" && s.sport !== state.sportFilter) return false;
+    if (state.catFilter !== "ALL" && s.marketCat !== state.catFilter) return false;
+    if (state.subcatFilter !== "ALL" && getSignalSubcat(s) !== state.subcatFilter) return false;
+    if (state.sideFilter !== "ALL" && s.liveCategory !== state.sideFilter) return false;
+    if (state.tierFilter !== "ALL") {
+      if (s.liveTier !== state.tierFilter) return false;
+    } else if (!state.showPass && !s.livePlayable) {
+      return false;
+    }
+    if (q && !`${s.matchup} ${s.pickLabel} ${s.playerName} ${s.shockTag} ${s.liveCatLabel} ${getSignalSubcat(s)}`.toLowerCase().includes(q)) return false;
+    return true;
+  }), state.sortBy);
 
   const box = $("#boardCards");
   if (!list.length) {
     box.innerHTML = `<div class="empty-card">
       <strong style="color:var(--text);display:block;margin-bottom:6px;">No edges clear the current Polymarket US fee tier right now</strong>
-      Toggle <strong>Include Pass</strong> above or open the <strong>Matchups</strong> tab to inspect every scheduled game and live model price.
+      Toggle <strong>Include Pass</strong> above, switch to the <strong>Props</strong> tab, or open <strong>Matchups</strong> to inspect every game.
     </div>`;
     return;
   }
 
-  box.innerHTML = list.map((s) => {
-    const hasAsk = s.pmAsk != null && isFinite(s.pmAsk);
-    const maxBuy = calcMaxBuy(s.modelProb, state.theta);
-    const pillText = s.livePlayable ? s.liveTier : s.liveCatLabel;
-    const pillCls = s.livePlayable ? s.tierCls : "tp-pass";
-    return `<article class="sig-card ${s.cardCls}">
-      <div class="card-head">
-        <div class="card-tags">
-          <span class="league-chip">${sportLogoHtml(s.sport)}<span>${esc(s.sport)}</span></span>
-          <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? `PROP · ${s.statType}` : s.marketType)}</span>
-          <span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span>
-        </div>
-        <span class="time-chip">${esc(s.timeStr)}</span>
-      </div>
+  box.innerHTML = list.map(renderSignalCardHtml).join("");
+  bindClickableInspect(box);
+}
 
-      <div class="matchup-bar">
-        <div class="t-side ${s.side === "away" ? "backed" : ""}">
-          <div class="logo-box">${logoHtml(s.awayLogo, s.awayTeam)}</div>
-          <div style="min-width:0"><div class="t-name">${esc(s.awayTeam)}</div><div class="t-role">Away</div></div>
-        </div>
-        <span class="at-sep">@</span>
-        <div class="t-side home ${s.side === "home" ? "backed" : ""}">
-          <div class="logo-box">${logoHtml(s.homeLogo, s.homeTeam)}</div>
-          <div style="min-width:0"><div class="t-name">${esc(s.homeTeam)}</div><div class="t-role">Home</div></div>
-        </div>
-      </div>
+/* ==================== TAB 1B: DEDICATED PLAYER PROPS SHOWROOM ==================== */
 
-      <div class="pick-row">
-        <div>
-          <div class="pick-title">${esc(s.pickLabel)}${s.marketCat === "PROP" && s.vis?.l10N >= 3 ? `<span class="l10-hit-pill ${(s.vis.l10Hits / s.vis.l10N) >= 0.7 ? "hot" : ""}">L${s.vis.l10N}: ${s.vis.l10Hits}/${s.vis.l10N} Hit</span>` : ""}</div>
-          ${s.marketCat === "GAME_LINE" && getProjScoreDisplay(s) ? `<span class="card-proj-pill" style="display:inline-block;margin-top:5px;">${esc(getProjScoreDisplay(s))}</span>` : ""}
-        </div>
-        <span class="tier-pill ${pillCls}">${esc(pillText)}</span>
-      </div>
+function renderProps() {
+  const b = state.board;
+  if (!b || !$("#propsCards")) return;
+  const slate = getPreGameSlate();
+  const allProps = slate.signals.filter((s) => s.marketCat === "PROP").map(enrichSignal);
+  const playable = allProps.filter((s) => s.livePlayable);
 
-      <div class="nums-4">
-        <div class="num-cell">
-          <span class="num-lbl">Model Win %</span>
-          <span class="num-val mono">${fmtPct(s.modelProb, 1)}</span>
-        </div>
-        <div class="num-cell">
-          <span class="num-lbl">PM-US Ask</span>
-          <span class="num-val mono" style="color:var(--cyan)">${hasAsk ? fmtPct(s.pmAsk, 1) : "Open Soon"}</span>
-        </div>
-        <div class="num-cell">
-          <span class="num-lbl">Net Edge</span>
-          <span class="num-val mono ${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "-"}</span>
-        </div>
-        <div class="num-cell">
-          <span class="num-lbl">Est. ROI</span>
-          <span class="num-val mono ${hasAsk && s.liveRoi > 0 ? "pos" : "muted"}">${hasAsk && s.liveRoi != null ? fmtSignedPct(s.liveRoi, 1) : "-"}</span>
-        </div>
-      </div>
+  const cMental = playable.filter((s) => s.liveTier === "ABSOLUTELY MENTAL" || s.liveTier === "MENTAL").length;
+  const cReas = playable.filter((s) => s.liveTier === "REASONABLE EDGE").length;
+  const cSmall = playable.filter((s) => s.liveTier === "SMALL EDGE").length;
+  const hotL10 = playable.filter((s) => {
+    const l = getPropL10Stats(s);
+    return l.hasData && l.n >= 5 && l.rate >= 0.70;
+  });
+  const uniqPlayers = new Set(allProps.map((s) => `${s.sport}|${s.playerName}`)).size;
 
-      <div class="card-foot">
-        <span class="mono muted" style="font-size:12px;">Max Buy ≤ ${fmtPct(maxBuy, 1)}</span>
-        ${renderLockPill(s)}
-        ${s.shockTag ? `<span class="shock-pill">⚡ ${esc(s.shockTag)}</span>` : ""}
-        <button class="inspect-btn" data-inspect="${esc(s.sigKey)}">Inspect in Visuals →</button>
-      </div>
-    </article>`;
-  }).join("");
+  $("#propsKpiTotal").textContent = String(playable.length);
+  $("#propsKpiBreakdown").textContent = `${cMental} Mental+ · ${cReas} Reasonable · ${cSmall} Small`;
+  $("#propsKpiHotL10").textContent = String(hotL10.length);
+  $("#propsKpiPlayers").textContent = String(uniqPlayers);
 
-  box.querySelectorAll("[data-inspect]").forEach((btn) =>
-    btn.addEventListener("click", () => openSignalInVisuals(btn.dataset.inspect))
-  );
+  const topByL10 = [...playable].sort((a, b) => compareByL10(a, b, true))[0];
+  if (topByL10 && getPropL10Stats(topByL10).hasData) {
+    const tl = getPropL10Stats(topByL10);
+    $("#propsKpiTopHit").textContent = `${tl.hits}/${tl.n} (${Math.round(tl.rate * 100)}%)`;
+    $("#propsKpiTopSub").textContent = topByL10.pickLabel;
+  } else {
+    $("#propsKpiTopHit").textContent = "—";
+    $("#propsKpiTopSub").textContent = "Tap any player card for full breakdown";
+  }
+
+  state.propsStatFilter = buildSubcatSelectOptions($("#propsStatSelect"), state.propsSportFilter, "PROP", state.propsStatFilter);
+
+  const q = state.propsSearch.trim().toLowerCase();
+  const list = sortSignalList(allProps.filter((s) => {
+    if (state.propsSportFilter !== "ALL" && s.sport !== state.propsSportFilter) return false;
+    if (state.propsStatFilter !== "ALL" && getSignalSubcat(s) !== state.propsStatFilter) return false;
+    if (state.propsSideFilter !== "ALL" && s.liveCategory !== state.propsSideFilter) return false;
+    if (state.propsTierFilter !== "ALL") {
+      if (s.liveTier !== state.propsTierFilter) return false;
+    } else if (!state.propsShowPass && !s.livePlayable) {
+      return false;
+    }
+    if (q && !`${s.playerName} ${s.playerTeam || ""} ${s.matchup} ${s.pickLabel} ${s.statType} ${s.sport}`.toLowerCase().includes(q)) return false;
+    return true;
+  }), state.propsSortBy);
+
+  const box = $("#propsCards");
+  if (!list.length) {
+    box.innerHTML = `<div class="empty-card">
+      <strong style="color:var(--text);display:block;margin-bottom:6px;">No player prop edges match your current filters</strong>
+      Toggle <strong>Include Pass</strong> above to browse every live NBA, NHL, and NFL player profile card on today's slate.
+    </div>`;
+    return;
+  }
+
+  box.innerHTML = list.map(renderPlayerProfileCardHtml).join("");
+  bindClickableInspect(box);
 }
 
 /* ==================== TAB 2: MATCHUPS (EVERY GAME TODAY) ==================== */
@@ -598,7 +851,7 @@ function renderMatchups() {
 
   const box = $("#matchupsContainer");
   if (!games.length) {
-    box.innerHTML = `<div class="empty-card">No upcoming pre-game matchups left today. Live &amp; settled games are hidden — check <strong>Record &amp; Lab</strong> for any verified locked picks.</div>`;
+    box.innerHTML = `<div class="empty-card">No upcoming pre-game matchups left today. Live &amp; settled games are hidden — check <strong>Results &amp; Lab</strong> for any verified locked picks.</div>`;
     return;
   }
 
@@ -620,7 +873,7 @@ function renderMatchups() {
           const badgeHtml = s.livePlayable
             ? `<span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span><span class="tier-pill ${s.tierCls}">${esc(s.liveTier)}</span>`
             : `<span class="cat-badge ${s.liveCatCls}" title="Target buy price ≤ ${fmtPct(maxBuy, 1)}">${esc(s.liveCatLabel)}</span>`;
-          return `<div class="gm-row">
+          return `<div class="gm-row clickable-card" data-inspect="${esc(s.sigKey)}" role="button" tabindex="0">
             <div class="gm-left">
               <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? s.statType : s.marketType)}</span>
               <span class="gm-pick">${esc(s.pickLabel)}</span>
@@ -632,7 +885,7 @@ function renderMatchups() {
               <span class="${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "No Ask"}</span>
               ${!s.livePlayable && s.liveCategory === "LIKELY_WINNER_OVERPRICED" ? `<span class="muted">Buy ≤ ${fmtPct(maxBuy, 1)}</span>` : ""}
               ${badgeHtml}
-              <button class="inspect-btn" data-inspect="${esc(s.sigKey)}">Visuals →</button>
+              <span class="card-cta-hint">Details →</span>
             </div>
           </div>`;
         }).join("")
@@ -681,12 +934,7 @@ function renderMatchups() {
       renderMatchups();
     });
   });
-  box.querySelectorAll("[data-inspect]").forEach((btn) =>
-    btn.addEventListener("click", (e) => {
-      e.stopPropagation();
-      openSignalInVisuals(btn.dataset.inspect);
-    })
-  );
+  bindClickableInspect(box);
 }
 
 /* ==================== TAB 3: VISUALS STUDIO ==================== */
@@ -743,7 +991,15 @@ function renderVisuals() {
   const netEdge = vCls.edge;
   const maxBuy = calcMaxBuy(adjProb, state.theta);
 
-  if ($("#visSportLogo")) $("#visSportLogo").innerHTML = sportLogoHtml(sig.sport);
+  const backBtn = $("#visBackBtn");
+  if (backBtn) {
+    const prevLbl = TAB_TITLES[state.prevTab] || "Board";
+    backBtn.textContent = `← Back to ${prevLbl}`;
+    backBtn.classList.toggle("hidden", !state.prevTab || state.prevTab === "visuals");
+  }
+  if ($("#visSportLogo")) {
+    $("#visSportLogo").innerHTML = sig.marketCat === "PROP" ? playerAvatarHtml(sig, "sm") : sportLogoHtml(sig.sport);
+  }
   if ($("#visMarketEyebrow")) {
     const sub = sig.marketCat === "PROP" ? `PLAYER PROP · ${sig.statType || sig.marketType}` : `GAME LINE · ${sig.marketType}`;
     $("#visMarketEyebrow").textContent = `1 · ${sig.sport} ${sub} · LIVE PRICE CHECK`;
@@ -1652,7 +1908,7 @@ function renderShocks() {
     const oppName = sh.oppTeam || String(sh.matchup || "").replace(sh.team || "", "").replace(/\s*(at|vs\.?|@)\s*/i, "").trim() || "Opponent";
     const tmHtml = (sh.teammates || []).map((t) => `<span class="tm-chip">${esc(t.player)} ${esc(t.boostLabel)}</span>`).join("");
 
-    return `<article class="sig-card ${sh.severity === "HIGH" ? "is-mental" : ""}">
+    return `<article class="sig-card ${sh.severity === "HIGH" ? "is-mental" : ""} ${sh.linkedSigKey ? "clickable-card" : ""}" ${sh.linkedSigKey ? `data-inspect="${esc(sh.linkedSigKey)}" role="button" tabindex="0"` : ""}>
       <div class="card-head">
         <div class="card-tags">
           <span class="league-chip">${sportLogoHtml(sh.sport)}<span>${esc(sh.sport)}</span></span>
@@ -1684,14 +1940,12 @@ function renderShocks() {
 
       <div class="card-foot">
         <span class="muted" style="font-size:12.5px;">${esc(sh.matchup)}</span>
-        ${sh.linkedSigKey ? `<button class="inspect-btn" data-inspect="${esc(sh.linkedSigKey)}">Inspect Game in Visuals →</button>` : ""}
+        ${sh.linkedSigKey ? `<span class="card-cta-hint">Inspect Game →</span>` : ""}
       </div>
     </article>`;
   }).join("");
 
-  box.querySelectorAll("[data-inspect]").forEach((btn) =>
-    btn.addEventListener("click", () => openSignalInVisuals(btn.dataset.inspect))
-  );
+  bindClickableInspect(box);
 }
 
 /* ==================== TAB 5: OPEN RESULTS STUDIO & ENGINE LAB (100% ROI % · LIVE HOVER) ==================== */
@@ -2651,12 +2905,61 @@ function bindEvents() {
   $("#refreshBtn").addEventListener("click", onSyncClick);
   $("#refreshBtnMobile")?.addEventListener("click", onSyncClick);
 
-  $$("#tierGuideBar .tg-chip").forEach((btn) => btn.addEventListener("click", () => {
-    state.tierFilter = btn.dataset.tierFilter;
-    $$("#tierGuideBar .tg-chip").forEach((x) => x.classList.toggle("active", x === btn));
-    if (state.tab !== "board") switchTab("board");
-    renderBoard();
+  $("#mobileShocksBtn")?.addEventListener("click", () => switchTab("shocks"));
+
+  $("#visBackBtn")?.addEventListener("click", () => {
+    const target = (state.prevTab && state.prevTab !== "visuals") ? state.prevTab : "board";
+    switchTab(target, state.prevScrollY || 0);
+  });
+
+  const syncTierChips = (tierVal) => {
+    $$("#tierGuideBar .tg-chip, #boardMobileTierBar .tg-chip").forEach((x) =>
+      x.classList.toggle("active", x.dataset.tierFilter === tierVal)
+    );
+  };
+  $$("#tierGuideBar .tg-chip, #boardMobileTierBar .tg-chip").forEach((btn) => btn.addEventListener("click", () => {
+    const tv = btn.dataset.tierFilter;
+    if (state.tab === "props") {
+      state.propsTierFilter = tv;
+      $$("#propsMobileTierBar .tg-chip").forEach((x) => x.classList.toggle("active", x.dataset.propsTier === tv));
+      syncTierChips(tv);
+      renderProps();
+    } else {
+      state.tierFilter = tv;
+      syncTierChips(tv);
+      if (state.tab !== "board") switchTab("board");
+      renderBoard();
+    }
   }));
+
+  $$("#propsMobileTierBar .tg-chip").forEach((btn) => btn.addEventListener("click", () => {
+    state.propsTierFilter = btn.dataset.propsTier;
+    $$("#propsMobileTierBar .tg-chip").forEach((x) => x.classList.toggle("active", x === btn));
+    renderProps();
+  }));
+
+  $("#propsStatSelect")?.addEventListener("change", (e) => {
+    state.propsStatFilter = e.target.value;
+    renderProps();
+  });
+  $$("#propsSideCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    $$("#propsSideCtrl .seg").forEach((x) => x.classList.remove("active"));
+    btn.classList.add("active");
+    state.propsSideFilter = btn.dataset.pside;
+    renderProps();
+  }));
+  $("#propsSortSelect")?.addEventListener("change", (e) => {
+    state.propsSortBy = e.target.value;
+    renderProps();
+  });
+  $("#propsShowPassToggle")?.addEventListener("change", (e) => {
+    state.propsShowPass = e.target.checked;
+    renderProps();
+  });
+  $("#propsSearch")?.addEventListener("input", (e) => {
+    state.propsSearch = e.target.value;
+    renderProps();
+  });
 
   $$("#boardCatCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
     $$("#boardCatCtrl .seg").forEach((x) => x.classList.remove("active"));

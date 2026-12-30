@@ -26,7 +26,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba"
-USER_AGENT = "MentalModels-QuantBrain/4.4"
+USER_AGENT = "MentalModels-QuantBrain/4.5"
 OUT_PATH = Path("public/data/nba_brain.json")
 
 ABBR_ALIAS = {
@@ -404,6 +404,7 @@ def fetch_recent_players(games: list[dict], max_games: int = 260) -> tuple[dict,
                     rows_out.append({
                         "date_iso": g["date_iso"],
                         "in_ir_win": g["espn_id"] in ir_win_ids,
+                        "id": str(ath.get("id") or ""),
                         "name": nm,
                         "key": norm_name(nm),
                         "pos": str(ath.get("position", {}).get("abbreviation", "")),
@@ -468,6 +469,7 @@ def fetch_recent_players(games: list[dict], max_games: int = 260) -> tuple[dict,
         ]
 
         profiles[pk] = {
+            "id": last.get("id", ""),
             "name": last["name"],
             "pos": last["pos"],
             "team": last["team"],
@@ -539,7 +541,7 @@ def main() -> int:
     team_map = build_team_summary(games, teams, sos_raw, sos_off, sos_def, today_cst)
 
     payload = {
-        "version": "4.4.0",
+        "version": "4.5.0",
         "sport": "NBA",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

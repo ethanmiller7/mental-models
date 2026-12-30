@@ -242,7 +242,6 @@ async function fetchNflBoxscorePlayers(espnId) {
     for (const tm of (j.boxscore?.players || [])) {
       for (const grp of (tm.statistics || [])) {
         const gname = String(grp.name || "").toLowerCase();
-        if (gname !== "passing" && gname !== "rushing" && gname !== "receiving") continue;
         const labels = (grp.labels || grp.keys || []).map((x) => String(x).toUpperCase());
         const iYds = labels.indexOf("YDS"), iTd = labels.indexOf("TD"), iRec = labels.indexOf("REC");
         for (const row of (grp.athletes || [])) {
@@ -250,6 +249,8 @@ async function fetchNflBoxscorePlayers(espnId) {
           const st = row.stats || [];
           if (!nm || !st.length) continue;
           const pk = norm(nm);
+          // Index EVERY active player across ALL stat groups (fumbles, returns, defensive, etc.)
+          // so active players with 0 offensive yards grade accurately instead of falsely Voiding as DNP!
           if (!map[pk]) map[pk] = { name: nm, dnp: false, passYds: 0, rushYds: 0, recYds: 0, receptions: 0, scrimTd: 0 };
           const num = (idx) => (idx >= 0 && idx < st.length && isFinite(Number(st[idx]))) ? Number(st[idx]) : 0;
           if (gname === "passing") map[pk].passYds += num(iYds);

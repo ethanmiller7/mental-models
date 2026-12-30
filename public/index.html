@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.4.1" />
+  <link rel="stylesheet" href="/styles.css?v=4.5.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -45,6 +45,11 @@
           <span class="rail-icon">◈</span>
           <span>Board</span>
           <span class="rail-count mono" id="navCountBoard">0</span>
+        </button>
+        <button class="rail-btn" data-tab="props" role="tab" aria-selected="false">
+          <span class="rail-icon">◎</span>
+          <span>Props</span>
+          <span class="rail-count mono" id="navCountProps">0</span>
         </button>
         <button class="rail-btn" data-tab="matchups" role="tab" aria-selected="false">
           <span class="rail-icon">◫</span>
@@ -104,6 +109,7 @@
           <button class="tg-chip tg-pass" data-tier-filter="ALL">ALL</button>
         </div>
         <div class="mobile-tools">
+          <button class="mobile-shocks-btn" id="mobileShocksBtn" title="Live Injury &amp; Scratch Shocks">⚡ <span id="mobileShockCount" class="mono">0</span></button>
           <select id="feeTierSelectMobile" class="fee-select mono" aria-label="Polymarket US Fee Tier Mobile">
             <option value="0.11" selected>Fee 0.11</option>
             <option value="0.10">Fee 0.10</option>
@@ -144,12 +150,20 @@
             </div>
           </div>
 
+          <div class="mobile-tier-rail" id="boardMobileTierBar">
+            <button class="tg-chip tg-pass active" data-tier-filter="ALL">All Tiers</button>
+            <button class="tg-chip tg-abs" data-tier-filter="ABSOLUTELY MENTAL">Abs. Mental 9.5%+</button>
+            <button class="tg-chip tg-mental" data-tier-filter="MENTAL">Mental 6.0%+</button>
+            <button class="tg-chip tg-reas" data-tier-filter="REASONABLE EDGE">Reasonable 3.5%+</button>
+            <button class="tg-chip tg-small" data-tier-filter="SMALL EDGE">Small 1.5%+</button>
+          </div>
+
           <div class="filter-bar">
             <div class="sport-pills" id="boardSportPills"></div>
             <div class="filter-right">
               <div class="seg-ctrl" id="boardCatCtrl">
-                <button class="seg active" data-cat="ALL">All Markets</button>
-                <button class="seg" data-cat="GAME_LINE">Game Lines</button>
+                <button class="seg active" data-cat="GAME_LINE">Game Lines</button>
+                <button class="seg" data-cat="ALL">All Markets</button>
                 <button class="seg" data-cat="PROP">Player Props</button>
               </div>
               <select id="boardSubcatSelect" class="sort-select mono" aria-label="Filter Board Subcategory">
@@ -162,6 +176,8 @@
               </div>
               <select id="boardSortSelect" class="sort-select mono" aria-label="Sort Board">
                 <option value="EDGE" selected>Sort: Best Edge</option>
+                <option value="L10_DESC">Sort: Highest L10 Hit Rate</option>
+                <option value="L10_ASC">Sort: Lowest L10 Hit Rate</option>
                 <option value="ROI">Sort: Best ROI</option>
                 <option value="WIN_PROB">Sort: Highest Win %</option>
                 <option value="ASK_LOW">Sort: Lowest Ask</option>
@@ -182,12 +198,80 @@
           </div>
         </section>
 
+        <!-- ==================== TAB 1B: PLAYER PROPS SHOWROOM (PLAYER PROFILE CARDS) ==================== -->
+        <section class="view" id="view-props">
+          <div class="kpi-strip">
+            <div class="kpi-box">
+              <div class="kpi-lbl">Actionable Props</div>
+              <div class="kpi-val mono" id="propsKpiTotal">0</div>
+              <div class="kpi-sub" id="propsKpiBreakdown">0 Mental+ · 0 Reasonable · 0 Small</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Hot L10 Heaters (70%+)</div>
+              <div class="kpi-val mono pos" id="propsKpiHotL10">0</div>
+              <div class="kpi-sub" id="propsKpiHotMeta">Cashed 7+ of last 10 games</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Active Prop Players</div>
+              <div class="kpi-val mono" id="propsKpiPlayers">0</div>
+              <div class="kpi-sub">NBA · NHL · NFL pre-game slates</div>
+            </div>
+            <div class="kpi-box">
+              <div class="kpi-lbl">Top L10 Hit Rate</div>
+              <div class="kpi-val mono" id="propsKpiTopHit">—</div>
+              <div class="kpi-sub" id="propsKpiTopSub">Tap any player card for full breakdown</div>
+            </div>
+          </div>
+
+          <div class="mobile-tier-rail" id="propsMobileTierBar">
+            <button class="tg-chip tg-pass active" data-props-tier="ALL">All Tiers</button>
+            <button class="tg-chip tg-abs" data-props-tier="ABSOLUTELY MENTAL">Abs. Mental 9.5%+</button>
+            <button class="tg-chip tg-mental" data-props-tier="MENTAL">Mental 6.0%+</button>
+            <button class="tg-chip tg-reas" data-props-tier="REASONABLE EDGE">Reasonable 3.5%+</button>
+            <button class="tg-chip tg-small" data-props-tier="SMALL EDGE">Small 1.5%+</button>
+          </div>
+
+          <div class="filter-bar">
+            <div class="sport-pills" id="propsSportPills"></div>
+            <div class="filter-right">
+              <select id="propsStatSelect" class="sort-select mono" aria-label="Filter Prop Stat">
+                <option value="ALL" selected>All Prop Stats</option>
+              </select>
+              <div class="seg-ctrl" id="propsSideCtrl">
+                <button class="seg active" data-pside="ALL">All Plays</button>
+                <button class="seg" data-pside="FAVORITE_EDGE">Favorites</button>
+                <button class="seg" data-pside="UNDERDOG_VALUE">Underdog Value</button>
+              </div>
+              <select id="propsSortSelect" class="sort-select mono" aria-label="Sort Player Props">
+                <option value="EDGE" selected>Sort: Best Edge</option>
+                <option value="L10_DESC">Sort: Highest L10 Hit Rate</option>
+                <option value="L10_ASC">Sort: Lowest L10 Hit Rate</option>
+                <option value="ROI">Sort: Best ROI</option>
+                <option value="WIN_PROB">Sort: Highest Win %</option>
+                <option value="ASK_LOW">Sort: Lowest Ask</option>
+                <option value="TIME">Sort: Tip-Off Time</option>
+                <option value="SPORT">Sort: Sport (A–Z)</option>
+                <option value="SUBCAT">Sort: Stat Type</option>
+              </select>
+              <label class="toggle-inline">
+                <input type="checkbox" id="propsShowPassToggle" />
+                <span>Include Pass</span>
+              </label>
+              <input type="search" id="propsSearch" class="search-input" placeholder="Search player, team, or stat..." autocomplete="off" />
+            </div>
+          </div>
+
+          <div class="cards-grid" id="propsCards">
+            <div class="empty-card">Loading today's live player prop profiles...</div>
+          </div>
+        </section>
+
         <!-- ==================== TAB 2: MATCHUPS (EVERY GAME TODAY) ==================== -->
         <section class="view" id="view-matchups">
           <div class="view-intro">
             <div>
               <h2>Every Matchup Today</h2>
-              <p>Strictly <strong>pre-game matchups only</strong> (live &amp; settled games vanish automatically at tip-off; verified locked picks move to <strong>Record &amp; Lab</strong>).</p>
+              <p>Strictly <strong>pre-game matchups only</strong> (live &amp; settled games vanish automatically at tip-off; verified locked picks move to <strong>Results &amp; Lab</strong>).</p>
             </div>
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;width:100%;">
               <div class="sport-pills" id="matchupSportPills"></div>
@@ -223,6 +307,7 @@
         <!-- ==================== TAB 3: VISUALS STUDIO (CALM & INTERACTIVE) ==================== -->
         <section class="view" id="view-visuals">
           <div class="visuals-toolbar">
+            <button class="vis-back-btn hidden" id="visBackBtn">← Back</button>
             <div class="vis-pick-wrap">
               <label class="mini-lbl" for="visPickSelect">INSPECTING PICK</label>
               <select id="visPickSelect" class="vis-select"></select>
@@ -708,14 +793,14 @@
   <!-- MOBILE FLOATING GLASS DOCK -->
   <nav class="mobile-dock" aria-label="Mobile Navigation">
     <button class="dock-btn active" data-tab="board"><span>◈</span><small>Board</small></button>
+    <button class="dock-btn" data-tab="props"><span>◎</span><small>Props</small></button>
     <button class="dock-btn" data-tab="matchups"><span>◫</span><small>Matchups</small></button>
     <button class="dock-btn" data-tab="visuals"><span>◉</span><small>Visuals</small></button>
-    <button class="dock-btn" data-tab="shocks"><span>⚡</span><small>Shocks</small></button>
     <button class="dock-btn" data-tab="lab"><span>⟐</span><small>Results</small></button>
   </nav>
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.4.1"></script>
+  <script type="module" src="/app.js?v=4.5.0"></script>
 </body>
 </html>
