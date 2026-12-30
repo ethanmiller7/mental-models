@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.1.0" />
+  <link rel="stylesheet" href="/styles.css?v=4.2.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -344,222 +344,316 @@
           </div>
         </section>
 
-        <!-- ==================== TAB 5: RECORD & SELF-LEARNING LAB ==================== -->
+        <!-- ==================== TAB 5: OPEN RESULTS STUDIO & ENGINE LAB ==================== -->
         <section class="view" id="view-lab">
-          <div class="kpi-strip">
+          <!-- HEADER & SUB-TAB NAVIGATION -->
+          <div class="lab-top-header">
+            <div>
+              <h2>Results &amp; Performance Studio</h2>
+              <p>Filter any sport, line, player prop, edge tier, or date range — every number, chart, and table updates together.</p>
+            </div>
+            <div class="lab-subtabs" id="labSubtabCtrl" role="tablist" aria-label="Results Sections">
+              <button class="lab-subtab active" data-labtab="OVERVIEW">Overview &amp; Charts</button>
+              <button class="lab-subtab" data-labtab="BREAKDOWN">Full Breakdown</button>
+              <button class="lab-subtab" data-labtab="LEDGER">Pick Ledger</button>
+              <button class="lab-subtab" data-labtab="ENGINE">Engine &amp; Learning</button>
+            </div>
+          </div>
+
+          <!-- UNIVERSAL LIVE FILTER BAR (Applies Across Overview, Breakdown & Ledger!) -->
+          <div class="results-filter-panel" id="labFilterPanel">
+            <div class="rf-row">
+              <div class="sport-pills" id="labSportPills"></div>
+              <div class="rf-right">
+                <div class="seg-ctrl" id="labDateCtrl">
+                  <button class="seg active" data-labdate="ALL">All Time</button>
+                  <button class="seg" data-labdate="TODAY">Today</button>
+                  <button class="seg" data-labdate="7D">7D</button>
+                  <button class="seg" data-labdate="30D">30D</button>
+                </div>
+                <button class="ghost-btn" id="labResetFiltersBtn">Reset</button>
+              </div>
+            </div>
+            <div class="rf-row">
+              <div class="seg-ctrl" id="labCatCtrl">
+                <button class="seg active" data-labcat="ALL">All Markets</button>
+                <button class="seg" data-labcat="GAME_LINE">Game Lines</button>
+                <button class="seg" data-labcat="PROP">Player Props</button>
+              </div>
+              <select id="labSubcatFilter" class="sort-select mono" aria-label="Filter Exact Line or Stat">
+                <option value="ALL">All Lines &amp; Props</option>
+              </select>
+              <select id="labTierFilter" class="sort-select mono" aria-label="Filter Edge Tier">
+                <option value="ALL">All Edge Tiers</option>
+                <option value="ABSOLUTELY MENTAL">Absolutely Mental</option>
+                <option value="MENTAL">Mental</option>
+                <option value="REASONABLE EDGE">Reasonable Edge</option>
+                <option value="SMALL EDGE">Small Edge</option>
+              </select>
+              <select id="labSideFilter" class="sort-select mono" aria-label="Filter Side Type">
+                <option value="ALL">Favs &amp; Dogs</option>
+                <option value="FAVORITE_EDGE">Favorite Edges Only</option>
+                <option value="UNDERDOG_VALUE">Underdog Values Only</option>
+              </select>
+              <input type="search" id="labSearchInput" class="search-input" placeholder="Search team, player, or pick..." autocomplete="off" />
+            </div>
+            <div class="rf-status-bar">
+              <span class="mono muted" id="labSliceSummary">Viewing All Sports · All Markets · All Time</span>
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="tag-amethyst mono" id="labSliceCountPill">0 settled · 0 pending</span>
+                <button class="ghost-btn" id="labExportCsvBtn" title="Download filtered picks as CSV">Export CSV</button>
+              </div>
+            </div>
+          </div>
+
+          <!-- KPI STRIP (Always Live-Synced to Active Filter Slice!) -->
+          <div class="kpi-strip" id="labKpiStrip">
             <div class="kpi-box">
-              <div class="kpi-lbl">All-Time Record</div>
+              <div class="kpi-lbl">Record &amp; Win Rate</div>
               <div class="kpi-val mono" id="labRecord">0-0</div>
-              <div class="kpi-sub" id="labWinMeta">Pending: 0 · Stake-free</div>
+              <div class="kpi-sub" id="labWinMeta">Pending: 0 · 0 Void</div>
             </div>
             <div class="kpi-box">
-              <div class="kpi-lbl">Fee-Adjusted Flat ROI</div>
-              <div class="kpi-val mono" id="labRoi">-</div>
-              <div class="kpi-sub" id="labRoiSub">Net of selected Polymarket fee</div>
+              <div class="kpi-lbl">Net Profit &amp; Flat ROI</div>
+              <div class="kpi-val mono" id="labRoi">0.00u</div>
+              <div class="kpi-sub" id="labRoiSub">Flat 1u/pick after Polymarket fee</div>
             </div>
             <div class="kpi-box">
               <div class="kpi-lbl">Closing Line Value (CLV)</div>
               <div class="kpi-val mono" id="labClv">-</div>
-              <div class="kpi-sub">Entry ask vs. pre-tip close</div>
+              <div class="kpi-sub" id="labClvSub">Did we beat the final pre-game price?</div>
             </div>
             <div class="kpi-box">
-              <div class="kpi-lbl">Model vs. Poly Brier</div>
-              <div class="kpi-val mono" id="labBrier">BUILDING</div>
-              <div class="kpi-sub" id="labBrierSub">Lower score = sharper predictions</div>
+              <div class="kpi-lbl">Streak &amp; Avg Edge</div>
+              <div class="kpi-val mono" id="labStreak">-</div>
+              <div class="kpi-sub" id="labStreakSub">Current streak &amp; locked edge</div>
             </div>
           </div>
 
-          <!-- RESULTS PERFORMANCE VISUALS SUITE -->
-          <div class="results-vis-grid">
+          <!-- ==================== SUB-TAB 1: OVERVIEW & CHARTS ==================== -->
+          <div class="lab-pane" id="labPane-OVERVIEW">
+            <!-- CHART 1: CUMULATIVE PROFIT OR DAILY PROFIT BARS (FULL WIDTH, SPACIOUS) -->
             <div class="vis-card">
               <div class="vis-card-head">
                 <div>
-                  <div class="mini-lbl">CUMULATIVE PERFORMANCE</div>
-                  <h3>Flat-Unit Equity Curve</h3>
+                  <div class="mini-lbl">1 · PROFIT TIMELINE (1 UNIT PER LOCKED PICK)</div>
+                  <h3 id="labProfitHeadline">Cumulative Profit Curve</h3>
                 </div>
-                <span class="mono muted" id="labEquityMeta">Awaiting settled picks</span>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <span class="mono muted" id="labEquityMeta">Awaiting settled picks</span>
+                  <div class="seg-ctrl" id="labProfitModeCtrl">
+                    <button class="seg active" data-pmode="CUMULATIVE">Cumulative Line</button>
+                    <button class="seg" data-pmode="DAILY">Daily Bars</button>
+                  </div>
+                </div>
               </div>
               <div class="sim-svg-wrap" id="labEquitySvg"></div>
             </div>
 
+            <!-- CHART 2 & 3 SIDE BY SIDE -->
+            <div class="results-vis-grid">
+              <!-- INTERACTIVE GROUPING EXPLORER (CLICK ANY ROW TO DRILL DOWN!) -->
+              <div class="vis-card">
+                <div class="vis-card-head">
+                  <div>
+                    <div class="mini-lbl">2 · COMPARE ANY SLICE (CLICK A ROW TO FILTER)</div>
+                    <h3 id="labCompareTitle">Profit &amp; Win Rate by Sport</h3>
+                  </div>
+                  <div class="seg-ctrl" id="labGroupCtrl">
+                    <button class="seg active" data-lgroup="SPORT">Sport</button>
+                    <button class="seg" data-lgroup="SUBCAT">Line / Stat</button>
+                    <button class="seg" data-lgroup="TIER">Tier</button>
+                    <button class="seg" data-lgroup="SIDE">Fav vs Dog</button>
+                  </div>
+                </div>
+                <div class="compare-bars-wrap" id="labCompareBars"></div>
+              </div>
+
+              <!-- PLAIN-ENGLISH ACCURACY CHECK (PREDICTED VS ACTUAL WIN %) -->
+              <div class="vis-card">
+                <div class="vis-card-head">
+                  <div>
+                    <div class="mini-lbl">3 · HONESTY CHECK (PREDICTED VS. ACTUAL)</div>
+                    <h3>Are Our Win % Predictions Accurate?</h3>
+                  </div>
+                  <span class="mono muted" id="labCalMeta">Purple = Predicted · Bar = Actual</span>
+                </div>
+                <p class="plain-note" style="margin-top:-4px;">Compares what the model predicted would win against what actually won in each confidence bracket.</p>
+                <div class="accuracy-bands-wrap" id="labCalSvg"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ==================== SUB-TAB 2: FULL BREAKDOWN ==================== -->
+          <div class="lab-pane hidden" id="labPane-BREAKDOWN">
             <div class="vis-card">
               <div class="vis-card-head">
                 <div>
-                  <div class="mini-lbl">SPORT-BY-SPORT EDGE</div>
-                  <h3>Net ROI &amp; Win Rate by League</h3>
+                  <div class="mini-lbl">COMPLETE CATEGORY EXPLORER · CLICK ANY ROW TO FILTER</div>
+                  <h3>Every Sport, Game Line, Player Prop &amp; Tier</h3>
                 </div>
-                <span class="mono muted" id="labSportPerfMeta">6 active sports</span>
-              </div>
-              <div class="sport-perf-wrap" id="labSportPerfSvg"></div>
-            </div>
-
-            <div class="vis-card vis-card-wide">
-              <div class="vis-card-head">
-                <div>
-                  <div class="mini-lbl">PROBABILITY ACCURACY AUDIT</div>
-                  <h3>Model Calibration Reliability (Predicted Win % vs. Actual Win %)</h3>
-                </div>
-                <span class="mono muted" id="labCalMeta">Closer to dashed 45° line = sharper calibration</span>
-              </div>
-              <div class="sim-svg-wrap" id="labCalSvg"></div>
-            </div>
-          </div>
-
-          <!-- 3-STEP SELF-LEARNING EXPLAINER -->
-          <div class="vis-card">
-            <div class="vis-card-head">
-              <div>
-                <div class="mini-lbl">SELF-LEARNING ENGINE</div>
-                <h3>How Mental Models Improves Automatically</h3>
-              </div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;"><div class="seg-ctrl" id="labGenSportCtrl"></div><span class="tag-mint mono" id="labActiveGenTag">GEN 1 ACTIVE</span></div>
-            </div>
-            <div class="steps-3">
-              <div class="step-box">
-                <div class="step-num mono">01</div>
-                <h4>Lock &amp; Track Close</h4>
-                <p>Every pre-tip edge locks into Cloudflare D1 automatically and records Polymarket's final price right before tip-off.</p>
-              </div>
-              <div class="step-box">
-                <div class="step-num mono">02</div>
-                <h4>Auto-Grade Finals</h4>
-                <p>An hourly Worker cron pulls official ESPN final scores, grades every locked pick, and measures Model vs. Polymarket Brier accuracy.</p>
-              </div>
-              <div class="step-box">
-                <div class="step-num mono">03</div>
-                <h4>Safe Weight Retraining</h4>
-                <p>Across all 6 active sports (NBA/NHL 15g · NFL/CFB 12g · Tennis 20m · MCBB 25g), rolling Ridge updates refine weights with zero selection bias.</p>
-              </div>
-            </div>
-
-            <div class="gen-strip" id="labGenButtons"></div>
-            <div class="gen-detail" id="labGenDetail"></div>
-          </div>
-
-          <!-- GRANULAR PER-SPORT CATEGORY & SUBCATEGORY RESULTS + SELF-LEARNING STATUS -->
-          <div class="vis-card">
-            <div class="vis-card-head">
-              <div>
-                <div class="mini-lbl">PER-SPORT RESULTS &amp; CATEGORY SELF-LEARNING</div>
-                <h3>Game Lines &amp; Player Props Subcategory Breakdown</h3>
-              </div>
-              <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
-                <div class="sport-pills" id="labBreakdownSports"></div>
-                <select id="labSubcatSort" class="sort-select mono" aria-label="Sort Subcategories">
-                  <option value="DEFAULT" selected>Sort: Default</option>
-                  <option value="ROI">Sort: Best ROI</option>
+                <select id="labSubcatSort" class="sort-select mono" aria-label="Sort Breakdown Rows">
+                  <option value="UNITS" selected>Sort: Best Profit (Units)</option>
+                  <option value="ROI">Sort: Best ROI %</option>
                   <option value="WIN_PCT">Sort: Best Win %</option>
                   <option value="VOLUME">Sort: Most Picks</option>
                   <option value="CLV">Sort: Best CLV</option>
+                  <option value="DEFAULT">Sort: Default Order</option>
                 </select>
               </div>
-            </div>
-            <p class="plain-note" style="margin-bottom:4px;">
-              Every sport is tracked separately across its exact Game Line and Player Prop subcategories. Once a subcategory reaches <strong>15+ settled picks</strong>, Empirical Bayes self-learning automatically tunes its market anchor and calibration bias.
-            </p>
-            <div class="subcat-fav-strip" id="labFavDogStrip"></div>
-            <div class="split-2" id="labSubcatColumns">
-              <div class="subcat-box" id="labLinesSubBox"></div>
-              <div class="subcat-box" id="labPropsSubBox"></div>
-            </div>
-          </div>
-
-          <!-- $0 QUOTA HEALTH + QUANT BRAINS STATUS -->
-          <div class="vis-card">
-            <div class="vis-card-head">
-              <div>
-                <div class="mini-lbl">$0 SUSTAINABILITY · FULL-SLATE TRAINING · QUANT BRAINS</div>
-                <h3>Quota Health &amp; Automated Learning Engines</h3>
+              <div class="subcat-fav-strip" id="labFavDogStrip"></div>
+              <div class="split-2">
+                <div class="subcat-box" id="labLinesSubBox"></div>
+                <div class="subcat-box" id="labPropsSubBox"></div>
               </div>
-              <span class="tag-mint mono" id="labQuotaBadge">$0 SAFE</span>
             </div>
-            <div class="tier-stats" id="labQuotaStats"></div>
+
+            <div class="split-2">
+              <div class="vis-card">
+                <div class="vis-card-head">
+                  <div>
+                    <div class="mini-lbl">LEAGUE PERFORMANCE</div>
+                    <h3>Breakdown by Sport</h3>
+                  </div>
+                </div>
+                <div class="sport-perf-wrap" id="labBreakSportsBox"></div>
+              </div>
+              <div class="vis-card">
+                <div class="vis-card-head">
+                  <div>
+                    <div class="mini-lbl">EDGE TIER PERFORMANCE</div>
+                    <h3>Breakdown by Confidence Tier</h3>
+                  </div>
+                </div>
+                <div class="tier-stats" id="labTierStats"></div>
+              </div>
+            </div>
           </div>
 
-          <!-- 6-SPORT MODULAR STATUS + TIER ACCURACY -->
-          <div class="split-2">
+          <!-- ==================== SUB-TAB 3: PICK LEDGER ==================== -->
+          <div class="lab-pane hidden" id="labPane-LEDGER">
             <div class="vis-card">
               <div class="vis-card-head">
                 <div>
-                  <div class="mini-lbl">MODULAR 6-SPORT ROSTER</div>
-                  <h3>Active &amp; Plug-In Engines</h3>
+                  <div class="mini-lbl">COMPLETE AUDITABLE LEDGER</div>
+                  <h3>Every Locked Pick in This Slice</h3>
+                </div>
+                <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
+                  <div class="seg-ctrl" id="labResCtrl">
+                    <button class="seg active" data-labres="ALL">All</button>
+                    <button class="seg" data-labres="SETTLED">Settled</button>
+                    <button class="seg" data-labres="Win">Wins</button>
+                    <button class="seg" data-labres="Loss">Losses</button>
+                    <button class="seg" data-labres="Pending">Pending</button>
+                    <button class="seg" data-labres="Void">Void</button>
+                  </div>
+                  <select id="labLedgerSort" class="sort-select mono" aria-label="Sort Ledger">
+                    <option value="NEWEST" selected>Sort: Newest First</option>
+                    <option value="OLDEST">Sort: Oldest First</option>
+                    <option value="PROFIT_DESC">Sort: Biggest Profit</option>
+                    <option value="PROFIT_ASC">Sort: Biggest Loss</option>
+                    <option value="EDGE_DESC">Sort: Highest Edge</option>
+                    <option value="PROB_DESC">Sort: Highest Win %</option>
+                    <option value="CLV_DESC">Sort: Best CLV</option>
+                  </select>
+                  <span class="mono muted" id="labLedgerCount">0 picks</span>
                 </div>
               </div>
-              <div class="sport-roster" id="labSportRoster"></div>
-            </div>
-
-            <div class="vis-card">
-              <div class="vis-card-head">
-                <div>
-                  <div class="mini-lbl">VALIDATION BY EDGE TIER</div>
-                  <h3>Tier Accuracy (Fee-Adjusted)</h3>
-                </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>Sport</th>
+                      <th>Date</th>
+                      <th>Pick &amp; Matchup</th>
+                      <th>Line / Stat</th>
+                      <th>Tier</th>
+                      <th class="num">Model %</th>
+                      <th class="num">Entry → Close</th>
+                      <th class="num">CLV</th>
+                      <th>Score / Stat</th>
+                      <th>Result</th>
+                      <th class="num">Profit</th>
+                    </tr>
+                  </thead>
+                  <tbody id="labLedgerBody"></tbody>
+                </table>
               </div>
-              <div class="tier-stats" id="labTierStats"></div>
             </div>
           </div>
 
-          <!-- PUBLIC RECORD TABLE -->
-          <div class="vis-card">
-            <div class="vis-card-head">
-              <div>
-                <div class="mini-lbl">PUBLIC VALIDATION LEDGER</div>
-                <h3>Locked Picks History (Stake-Free)</h3>
+          <!-- ==================== SUB-TAB 4: ENGINE & SELF-LEARNING ==================== -->
+          <div class="lab-pane hidden" id="labPane-ENGINE">
+            <!-- SELF-LEARNING GENERATIONS -->
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">AUTOMATIC SELF-LEARNING ENGINE</div>
+                  <h3>Model Generations &amp; Full-Slate Retraining</h3>
+                </div>
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div class="seg-ctrl" id="labGenSportCtrl"></div>
+                  <span class="tag-mint mono" id="labActiveGenTag">GEN 1 ACTIVE</span>
+                </div>
               </div>
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <select id="labLedgerSportFilter" class="sort-select mono" aria-label="Filter Ledger Sport">
-                  <option value="ALL" selected>All Sports</option>
-                  <option value="NBA">NBA</option>
-                  <option value="MCBB">MCBB</option>
-                  <option value="NHL">NHL</option>
-                  <option value="CFB">CFB</option>
-                  <option value="NFL">NFL</option>
-                  <option value="TENNIS">Tennis</option>
-                </select>
-                <select id="labLedgerCatFilter" class="sort-select mono" aria-label="Filter Ledger Category">
-                  <option value="ALL" selected>All Markets</option>
-                  <option value="GAME_LINE">Game Lines</option>
-                  <option value="PROP">Player Props</option>
-                </select>
-                <select id="labLedgerSubcatFilter" class="sort-select mono" aria-label="Filter Ledger Subcategory">
-                  <option value="ALL" selected>All Subcategories</option>
-                </select>
-                <select id="labLedgerResFilter" class="sort-select mono" aria-label="Filter Ledger Result">
-                  <option value="ALL" selected>All Results</option>
-                  <option value="Pending">Pending</option>
-                  <option value="Win">Win</option>
-                  <option value="Loss">Loss</option>
-                  <option value="Void">Void</option>
-                </select>
-                <select id="labLedgerSort" class="sort-select mono" aria-label="Sort Ledger">
-                  <option value="NEWEST" selected>Sort: Newest</option>
-                  <option value="EDGE">Sort: Best Edge</option>
-                  <option value="MODEL">Sort: Model Win %</option>
-                  <option value="CLV">Sort: Best CLV</option>
-                  <option value="SPORT">Sort: Sport</option>
-                  <option value="SUBCAT">Sort: Subcategory</option>
-                </select>
-                <span class="mono muted" id="labLedgerCount">0 picks</span>
+              <div class="steps-3">
+                <div class="step-box">
+                  <div class="step-num mono">01</div>
+                  <h4>Lock &amp; Track Closing Price</h4>
+                  <p>Playable edges lock automatically inside each sport's pre-game window and record Polymarket's final closing price right before start.</p>
+                </div>
+                <div class="step-box">
+                  <div class="step-num mono">02</div>
+                  <h4>Auto-Grade Official Finals</h4>
+                  <p>An hourly Worker grades every game line and player prop from official ESPN finals &amp; boxscores and measures prediction sharpness.</p>
+                </div>
+                <div class="step-box">
+                  <div class="step-num mono">03</div>
+                  <h4>Unlimited Rolling Retraining</h4>
+                  <p>Across all 6 sports (NBA/NHL 15g · NFL/CFB 12g · Tennis 20m · MCBB 25g), rolling Ridge updates tune weights with zero selection bias.</p>
+                </div>
               </div>
+              <div class="gen-strip" id="labGenButtons"></div>
+              <div class="gen-detail" id="labGenDetail"></div>
             </div>
-            <div class="table-wrap">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>Date</th>
-                    <th>Sport</th>
-                    <th>Pick</th>
-                    <th>Tier</th>
-                    <th class="num">Model</th>
-                    <th class="num">Entry Ask</th>
-                    <th class="num">Close Ask</th>
-                    <th class="num">CLV</th>
-                    <th>Gen</th>
-                    <th>Result</th>
-                  </tr>
-                </thead>
-                <tbody id="labLedgerBody"></tbody>
-              </table>
+
+            <!-- $0 QUOTA HEALTH + ALL 6 QUANT BRAINS -->
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">$0 CLOUDFLARE HEADROOM · ALL 6 QUANT BRAINS</div>
+                  <h3>Quota Health &amp; Out-of-Sample Brain Backtests</h3>
+                </div>
+                <span class="tag-mint mono" id="labQuotaBadge">$0 SAFE</span>
+              </div>
+              <div class="tier-stats" id="labQuotaStats"></div>
+            </div>
+
+            <!-- 6-SPORT ENGINE ROSTER + MODEL VS POLYMARKET SHARPNESS -->
+            <div class="split-2">
+              <div class="vis-card">
+                <div class="vis-card-head">
+                  <div>
+                    <div class="mini-lbl">6-SPORT ARCHITECTURE</div>
+                    <h3>Active Engines &amp; Markets</h3>
+                  </div>
+                </div>
+                <div class="sport-roster" id="labSportRoster"></div>
+              </div>
+              <div class="vis-card">
+                <div class="vis-card-head">
+                  <div>
+                    <div class="mini-lbl">PREDICTION SHARPNESS (BRIER SCORE)</div>
+                    <h3>Model vs. Polymarket Market Accuracy</h3>
+                  </div>
+                </div>
+                <div class="kpi-box" style="background:rgba(7,10,19,0.68);">
+                  <div class="kpi-lbl">Locked Picks Brier (Lower = Better)</div>
+                  <div class="kpi-val mono" id="labBrier">BUILDING</div>
+                  <div class="kpi-sub" id="labBrierSub">Needs 5+ settled picks to compare</div>
+                </div>
+                <p class="plain-note">Brier score measures probability accuracy from 0.00 (perfect) to 0.25 (coin flip). Beating Polymarket's closing Brier proves genuine long-term edge.</p>
+              </div>
             </div>
           </div>
         </section>
@@ -578,6 +672,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.1.0"></script>
+  <script type="module" src="/app.js?v=4.2.0"></script>
 </body>
 </html>

@@ -451,7 +451,7 @@ function finalizeBucket(b, cal = null) {
 
 export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
   const [recRes, gensRes, trainBySportRes, catCalMap, quota] = await Promise.all([
-    db.prepare("SELECT * FROM public_record ORDER BY locked_at DESC LIMIT 600").all(),
+    db.prepare("SELECT * FROM public_record ORDER BY locked_at DESC LIMIT 1500").all(),
     db.prepare("SELECT * FROM model_generations ORDER BY sport ASC, gen_num ASC LIMIT 80").all(),
     db.prepare(
       `SELECT sport,
@@ -617,10 +617,11 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
     summary: g.summary || ""
   }));
 
-  const recentPicks = rows.slice(0, 120).map((r) => ({
-    recKey: r.rec_key, date: r.date_iso, sport: r.sport,
+  const recentPicks = rows.map((r) => ({
+    recKey: r.rec_key, date: r.date_iso, sport: String(r.sport || "NBA").toUpperCase(),
     marketCat: r.market_cat, marketType: r.market_type, statType: r.stat_type || "",
-    matchup: r.matchup, pickLabel: r.pick_label,
+    playerName: r.player_name || "", lineVal: r.line_val != null ? Number(r.line_val) : null,
+    side: r.side || "", matchup: r.matchup, pickLabel: r.pick_label,
     tier: r.tier_at_lock, signalCategory: r.signal_category || "FAVORITE_EDGE",
     modelProb: Number(r.model_prob), entryAsk: Number(r.entry_ask),
     closeAsk: r.close_ask != null ? Number(r.close_ask) : null,
@@ -628,6 +629,8 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
     netEdge: Number(r.net_edge_at_lock),
     generation: Number(r.generation_num || 1),
     lockReason: r.lock_reason || "LINEUP_WINDOW",
+    lockedAt: Number(r.locked_at || 0),
+    gradedAt: r.graded_at != null ? Number(r.graded_at) : null,
     result: r.result, finalScore: r.final_score || ""
   }));
 

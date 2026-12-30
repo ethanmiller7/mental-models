@@ -25,13 +25,19 @@ const state = {
   whatIfActive: false,
   showMath: false,
   selectedGen: null,
-  labBreakdownSport: "NBA",
+  labSubtab: "OVERVIEW",
+  labSport: "ALL",
+  labDate: "ALL",
+  labCat: "ALL",
+  labSubcat: "ALL",
+  labTier: "ALL",
+  labSide: "ALL",
+  labSearch: "",
+  labRes: "ALL",
+  labProfitMode: "CUMULATIVE",
+  labCompareGroup: "SPORT",
   labGenSport: "NBA",
-  labSubcatSort: "DEFAULT",
-  labLedgerSport: "ALL",
-  labLedgerCat: "ALL",
-  labLedgerSubcat: "ALL",
-  labLedgerRes: "ALL",
+  labSubcatSort: "UNITS",
   labLedgerSort: "NEWEST",
   expandedGames: new Set(),
   board: null,
@@ -1377,267 +1383,567 @@ function renderShocks() {
   );
 }
 
-/* ==================== RESULTS TAB VISUALS SUITE ==================== */
+/* ==================== TAB 5: OPEN RESULTS STUDIO & ENGINE LAB ==================== */
 
-function renderLabVisuals(r) {
-  // 1) Cumulative Flat-Unit Equity Curve
-  const eqBox = $("#labEquitySvg");
-  const eqMeta = $("#labEquityMeta");
-  const curve = Array.isArray(r.equityCurve) ? r.equityCurve : [];
-  if (eqBox) {
-    if (curve.length < 2) {
-      if (eqMeta) eqMeta.textContent = `${curve.length} settled · Builds automatically overnight`;
-      eqBox.innerHTML = `<div style="padding:26px 12px;text-align:center;color:var(--muted);font-size:13px;">
-        Your cumulative flat-unit P&amp;L curve will plot here automatically as locked picks grade overnight (<strong>${r.pending || 0}</strong> pending).
-      </div>`;
-    } else {
-      const lastU = curve[curve.length - 1].cumUnits;
-      if (eqMeta) eqMeta.innerHTML = `<strong class="${lastU >= 0 ? "pos" : "neg"}">${lastU >= 0 ? "+" : ""}${lastU.toFixed(2)}u</strong> across ${curve.length} settled`;
-      const W = 540, H = 195, padL = 44, padR = 16, padT = 18, padB = 26;
-      const ys = [0, ...curve.map((p) => p.cumUnits)];
-      const minY = Math.min(-0.5, ...ys), maxY = Math.max(0.5, ...ys);
-      const sx = (i) => padL + (i / curve.length) * (W - padL - padR);
-      const sy = (v) => padT + (1 - (v - minY) / (maxY - minY || 1)) * (H - padT - padB);
-      const y0 = sy(0);
-      const pts = [{ n: 0, cumUnits: 0 }, ...curve];
-      const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${sx(i).toFixed(1)} ${sy(p.cumUnits).toFixed(1)}`).join(" ");
-      const fillPath = `${linePath} L ${sx(curve.length).toFixed(1)} ${y0.toFixed(1)} L ${sx(0).toFixed(1)} ${y0.toFixed(1)} Z`;
-      const col = lastU >= 0 ? "#34D399" : "#F43F5E";
-      eqBox.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
-        <line x1="${padL}" y1="${y0.toFixed(1)}" x2="${W - padR}" y2="${y0.toFixed(1)}" stroke="#334155" stroke-dasharray="4 3"/>
-        <path d="${fillPath}" fill="${col}" opacity="0.16"/>
-        <path d="${linePath}" fill="none" stroke="${col}" stroke-width="2.4"/>
-        <circle cx="${sx(curve.length).toFixed(1)}" cy="${sy(lastU).toFixed(1)}" r="4.5" fill="${col}"/>
-        <text x="${padL - 6}" y="${(y0 + 4).toFixed(1)}" text-anchor="end" fill="#94A3B8" font-size="10.5" font-family="IBM Plex Mono">0u</text>
-        <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" fill="#34D399" font-size="10.5" font-family="IBM Plex Mono">+${maxY.toFixed(1)}u</text>
-        <text x="${padL - 6}" y="${H - padB + 4}" text-anchor="end" fill="#F43F5E" font-size="10.5" font-family="IBM Plex Mono">${minY.toFixed(1)}u</text>
-        <text x="${(W / 2).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">Settled Picks (1 → ${curve.length})</text>
-      </svg>`;
+function pickUnitDelta(p, theta) {
+  if (!p || (p.result !== "Win" && p.result !== "Loss")) return 0;
+  const eff = effectiveCost(Number(p.entryAsk), theta);
+  if (!isFinite(eff) || eff <= 0) return 0;
+  return p.result === "Win" ? ((1 / eff) - 1) : -1;
+}
+
+function getLabFilteredPicks(r) {
+  const all = Array.isArray(r?.recentPicks) ? r.recentPicks : [];
+  const todayIso = state.board?.dateIso || new Date().toISOString().slice(0, 10);
+  const nowMs = Date.now();
+  const q = state.labSearch.trim().toLowerCase();
+
+  return all.filter((p) => {
+    if (state.labSport !== "ALL" && p.sport !== state.labSport) return false;
+    if (state.labCat !== "ALL" && p.marketCat !== state.labCat) return false;
+    const sub = p.marketCat === "PROP" ? (p.statType || p.marketType) : p.marketType;
+    if (state.labSubcat !== "ALL" && sub !== state.labSubcat) return false;
+    if (state.labTier !== "ALL" && p.tier !== state.labTier) return false;
+    if (state.labSide !== "ALL" && (p.signalCategory || "FAVORITE_EDGE") !== state.labSide) return false;
+
+    if (state.labDate === "TODAY" && p.date !== todayIso) return false;
+    if (state.labDate === "7D" || state.labDate === "30D") {
+      const days = state.labDate === "7D" ? 7 : 30;
+      const pMs = p.lockedAt || Date.parse(`${p.date}T12:00:00Z`) || 0;
+      if (pMs && (nowMs - pMs) > days * 86400000) return false;
+    }
+
+    if (q) {
+      const hay = `${p.pickLabel} ${p.matchup} ${p.playerName || ""} ${p.sport} ${sub}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function summarizeSlice(picks, theta) {
+  let wins = 0, losses = 0, voids = 0, pending = 0;
+  let units = 0, clvSum = 0, clvCnt = 0, clvBeat = 0, edgeSum = 0, edgeCnt = 0;
+  const settledChrono = [];
+
+  for (const p of picks) {
+    if (p.netEdge != null && isFinite(p.netEdge)) { edgeSum += p.netEdge; edgeCnt++; }
+    if (p.result === "Pending") { pending++; continue; }
+    if (p.result === "Void") { voids++; continue; }
+    if (p.result === "Win" || p.result === "Loss") {
+      if (p.result === "Win") wins++; else losses++;
+      const u = pickUnitDelta(p, theta);
+      units += u;
+      if (p.clv != null && isFinite(p.clv)) {
+        clvSum += p.clv; clvCnt++;
+        if (p.clv > 0.0005) clvBeat++;
+      }
+      settledChrono.push({ ...p, unitDelta: u });
     }
   }
 
-  // 2) Sport-by-Sport Performance Bars (with Official League Logos!)
-  const spBox = $("#labSportPerfSvg");
+  settledChrono.sort((a, b) => Number(a.gradedAt || a.lockedAt || 0) - Number(b.gradedAt || b.lockedAt || 0));
+
+  let streakType = "", streakN = 0;
+  for (let i = settledChrono.length - 1; i >= 0; i--) {
+    const res = settledChrono[i].result;
+    if (!streakType) { streakType = res; streakN = 1; }
+    else if (res === streakType) streakN++;
+    else break;
+  }
+
+  const settled = wins + losses;
+  return {
+    wins, losses, voids, pending, settled, units,
+    winPct: settled ? (wins / settled) : null,
+    flatRoi: settled ? (units / settled) : null,
+    avgClv: clvCnt ? (clvSum / clvCnt) : null,
+    clvBeatPct: clvCnt ? (clvBeat / clvCnt) : null,
+    avgEdge: edgeCnt ? (edgeSum / edgeCnt) : null,
+    streakLabel: streakN ? `${streakN}${streakType === "Win" ? "W" : "L"}` : "-",
+    streakPos: streakType === "Win",
+    settledChrono
+  };
+}
+
+function buildPlainCalBadge(cal) {
+  if (!cal || !cal.settledN || cal.settledN < 15) {
+    return `<span class="cal-pill cal-learn" title="Auto-tuning turns on at 15 settled picks in this stat">Building (${cal?.settledN || 0}/15)</span>`;
+  }
+  if (cal.status === "TRUSTED") {
+    return `<span class="cal-pill cal-trust" title="Beating closing market · Model trusted slightly more">Outperforming Market</span>`;
+  }
+  if (cal.status === "DAMPENED") {
+    return `<span class="cal-pill cal-damp" title="Trailing closing market · Guardrail tightened automatically">Tightened Guardrail</span>`;
+  }
+  return `<span class="cal-pill cal-neutral" title="Calibrated on ${cal.settledN} settled picks">Balanced (${cal.settledN}g)</span>`;
+}
+
+function lookupSubcatCal(r, sport, marketCat, sub) {
+  const b = r?.sportBreakdown?.[sport];
+  if (!b) return null;
+  const list = marketCat === "PROP" ? (b.props?.subcats || []) : (b.lines?.subcats || []);
+  const hit = list.find((x) => x.label === sub);
+  return hit?.calibration || null;
+}
+
+function renderLabProfitChart(stats) {
+  const box = $("#labEquitySvg");
+  const meta = $("#labEquityMeta");
+  const head = $("#labProfitHeadline");
+  if (!box) return;
+
+  const chrono = stats.settledChrono;
+  if (state.labProfitMode === "DAILY") {
+    if (head) head.textContent = "Daily Profit & Loss (Units by Date)";
+    if (!chrono.length) {
+      if (meta) meta.textContent = `0 settled · ${stats.pending} pending`;
+      box.innerHTML = `<div style="padding:28px 12px;text-align:center;color:var(--muted);font-size:13px;">Daily profit bars will appear here as picks in this slice settle.</div>`;
+      return;
+    }
+    const byDay = new Map();
+    for (const p of chrono) {
+      const d = p.date || "Unknown";
+      if (!byDay.has(d)) byDay.set(d, { date: d, units: 0, wins: 0, losses: 0 });
+      const row = byDay.get(d);
+      row.units += p.unitDelta;
+      if (p.result === "Win") row.wins++; else row.losses++;
+    }
+    const days = Array.from(byDay.values()).sort((a, b) => a.date.localeCompare(b.date));
+    const maxAbs = Math.max(1.0, ...days.map((d) => Math.abs(d.units)));
+    if (meta) meta.innerHTML = `${days.length} day${days.length === 1 ? "" : "s"} · Net <strong class="${stats.units >= 0 ? "pos" : "neg"}">${stats.units >= 0 ? "+" : ""}${stats.units.toFixed(2)}u</strong>`;
+
+    const W = 760, H = 215, padL = 52, padR = 20, padT = 22, padB = 34;
+    const midY = padT + (H - padT - padB) / 2;
+    const halfH = (H - padT - padB) / 2;
+    const slotW = (W - padL - padR) / Math.max(1, days.length);
+    const bw = Math.min(54, Math.max(10, slotW * 0.62));
+
+    const barsSvg = days.map((d, i) => {
+      const cx = padL + (i + 0.5) * slotW;
+      const h = Math.max(4, (Math.abs(d.units) / maxAbs) * (halfH - 12));
+      const y = d.units >= 0 ? (midY - h) : midY;
+      const col = d.units >= 0 ? "#34D399" : "#F43F5E";
+      const valY = d.units >= 0 ? (y - 6) : (y + h + 13);
+      return `<g>
+        <rect x="${(cx - bw / 2).toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="5" fill="${col}" opacity="0.9">
+          <title>${esc(`${d.date}: ${d.wins}-${d.losses} (${d.units >= 0 ? "+" : ""}${d.units.toFixed(2)}u)`)}</title>
+        </rect>
+        <text x="${cx.toFixed(1)}" y="${valY.toFixed(1)}" text-anchor="middle" fill="${col}" font-size="10.5" font-weight="700" font-family="IBM Plex Mono">${d.units >= 0 ? "+" : ""}${d.units.toFixed(1)}u</text>
+        <text x="${cx.toFixed(1)}" y="${H - 10}" text-anchor="middle" fill="#8492A8" font-size="10" font-family="IBM Plex Mono">${esc(d.date.slice(5))}</text>
+      </g>`;
+    }).join("");
+
+    box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+      <line x1="${padL}" y1="${midY.toFixed(1)}" x2="${W - padR}" y2="${midY.toFixed(1)}" stroke="#334155" stroke-width="1.2" stroke-dasharray="4 3"/>
+      <text x="${padL - 8}" y="${(midY + 4).toFixed(1)}" text-anchor="end" fill="#94A3B8" font-size="10.5" font-family="IBM Plex Mono">0u</text>
+      <text x="${padL - 8}" y="${padT + 4}" text-anchor="end" fill="#34D399" font-size="10.5" font-family="IBM Plex Mono">+${maxAbs.toFixed(1)}u</text>
+      <text x="${padL - 8}" y="${H - padB + 4}" text-anchor="end" fill="#F43F5E" font-size="10.5" font-family="IBM Plex Mono">-${maxAbs.toFixed(1)}u</text>
+      ${barsSvg}
+    </svg>`;
+    return;
+  }
+
+  // Cumulative Profit Curve
+  if (head) head.textContent = "Cumulative Profit Curve (Units)";
+  if (chrono.length < 1) {
+    if (meta) meta.textContent = `0 settled · ${stats.pending} pending`;
+    box.innerHTML = `<div style="padding:28px 12px;text-align:center;color:var(--muted);font-size:13px;">
+      No settled picks in this filter slice yet (<strong>${stats.pending}</strong> pending). Once games finish, every pick plots on this profit curve.
+    </div>`;
+    return;
+  }
+
+  let running = 0, peak = 0;
+  const pts = [{ n: 0, u: 0, label: "Start" }];
+  for (let i = 0; i < chrono.length; i++) {
+    running += chrono[i].unitDelta;
+    if (running > peak) peak = running;
+    pts.push({
+      n: i + 1,
+      u: running,
+      label: `#${i + 1} [${chrono[i].sport}] ${chrono[i].pickLabel}: ${chrono[i].result} (${chrono[i].unitDelta >= 0 ? "+" : ""}${chrono[i].unitDelta.toFixed(2)}u) → Total ${running >= 0 ? "+" : ""}${running.toFixed(2)}u`
+    });
+  }
+
+  if (meta) {
+    meta.innerHTML = `Total <strong class="${running >= 0 ? "pos" : "neg"}">${running >= 0 ? "+" : ""}${running.toFixed(2)}u</strong> · Peak +${peak.toFixed(2)}u · ${chrono.length} settled`;
+  }
+
+  const W = 760, H = 215, padL = 54, padR = 24, padT = 20, padB = 32;
+  const minY = Math.min(-0.6, ...pts.map((p) => p.u));
+  const maxY = Math.max(0.6, ...pts.map((p) => p.u));
+  const sx = (i) => padL + (i / Math.max(1, chrono.length)) * (W - padL - padR);
+  const sy = (v) => padT + (1 - (v - minY) / (maxY - minY || 1)) * (H - padT - padB);
+  const y0 = sy(0);
+  const linePath = pts.map((p, i) => `${i === 0 ? "M" : "L"} ${sx(i).toFixed(1)} ${sy(p.u).toFixed(1)}`).join(" ");
+  const fillPath = `${linePath} L ${sx(chrono.length).toFixed(1)} ${y0.toFixed(1)} L ${sx(0).toFixed(1)} ${y0.toFixed(1)} Z`;
+  const col = running >= 0 ? "#34D399" : "#F43F5E";
+
+  const showDots = chrono.length <= 60;
+  const dotsSvg = showDots ? pts.slice(1).map((p, i) => `
+    <circle cx="${sx(i + 1).toFixed(1)}" cy="${sy(p.u).toFixed(1)}" r="4" fill="${chrono[i].result === "Win" ? "#34D399" : "#F43F5E"}" stroke="#070911" stroke-width="1.3">
+      <title>${esc(p.label)}</title>
+    </circle>`).join("") : `<circle cx="${sx(chrono.length).toFixed(1)}" cy="${sy(running).toFixed(1)}" r="5" fill="${col}" stroke="#FFF" stroke-width="1.5"/>`;
+
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    <defs><linearGradient id="eqGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="${col}" stop-opacity="0.30"/><stop offset="100%" stop-color="${col}" stop-opacity="0.02"/></linearGradient></defs>
+    <line x1="${padL}" y1="${padT}" x2="${W - padR}" y2="${padT}" stroke="rgba(148,163,184,0.09)"/>
+    <line x1="${padL}" y1="${y0.toFixed(1)}" x2="${W - padR}" y2="${y0.toFixed(1)}" stroke="#475569" stroke-width="1.2" stroke-dasharray="5 4"/>
+    <path d="${fillPath}" fill="url(#eqGrad)"/>
+    <path d="${linePath}" fill="none" stroke="${col}" stroke-width="2.5" stroke-linejoin="round"/>
+    ${dotsSvg}
+    <text x="${padL - 8}" y="${(y0 + 4).toFixed(1)}" text-anchor="end" fill="#94A3B8" font-size="10.5" font-family="IBM Plex Mono">0.0u</text>
+    <text x="${padL - 8}" y="${padT + 4}" text-anchor="end" fill="#34D399" font-size="10.5" font-family="IBM Plex Mono">+${maxY.toFixed(1)}u</text>
+    <text x="${padL - 8}" y="${H - padB + 4}" text-anchor="end" fill="#F43F5E" font-size="10.5" font-family="IBM Plex Mono">${minY.toFixed(1)}u</text>
+    <text x="${(W / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#8492A8" font-size="10.5" font-family="IBM Plex Mono">Chronological Settled Picks (1 → ${chrono.length} · Hover any dot for pick details)</text>
+  </svg>`;
+}
+
+function renderLabCompareExplorer(picks) {
+  const box = $("#labCompareBars");
+  const ttl = $("#labCompareTitle");
+  if (!box) return;
+
+  const grp = state.labCompareGroup;
+  const titles = {
+    SPORT: "Profit & Win Rate by Sport",
+    SUBCAT: "Profit & Win Rate by Exact Line / Stat",
+    TIER: "Profit & Win Rate by Edge Tier",
+    SIDE: "Favorite Edges vs. Underdog Values"
+  };
+  if (ttl) ttl.textContent = titles[grp] || titles.SPORT;
+
+  const buckets = new Map();
+  const addBucket = (key, label, filterType, filterVal, logoSport = "") => {
+    if (!buckets.has(key)) buckets.set(key, { key, label, filterType, filterVal, logoSport, wins: 0, losses: 0, pending: 0, units: 0 });
+    return buckets.get(key);
+  };
+
+  if (grp === "SPORT") {
+    for (const sp of (state.board?.sports || [])) addBucket(sp.id, sp.name, "SPORT", sp.id, sp.id);
+  } else if (grp === "TIER") {
+    ["ABSOLUTELY MENTAL", "MENTAL", "REASONABLE EDGE", "SMALL EDGE"].forEach((t) => addBucket(t, t, "TIER", t));
+  } else if (grp === "SIDE") {
+    addBucket("FAVORITE_EDGE", "Favorite Edges (50%+)", "SIDE", "FAVORITE_EDGE");
+    addBucket("UNDERDOG_VALUE", "Underdog Values (22–49%)", "SIDE", "UNDERDOG_VALUE");
+  }
+
+  for (const p of picks) {
+    let b;
+    if (grp === "SPORT") {
+      b = addBucket(p.sport, p.sport, "SPORT", p.sport, p.sport);
+    } else if (grp === "SUBCAT") {
+      const sub = p.marketCat === "PROP" ? (p.statType || p.marketType) : p.marketType;
+      const tag = p.marketCat === "PROP" ? `${sub} (Prop)` : `${sub} (Line)`;
+      b = addBucket(sub, tag, "SUBCAT", sub);
+    } else if (grp === "TIER") {
+      b = addBucket(p.tier, p.tier, "TIER", p.tier);
+    } else {
+      const sc = p.signalCategory || "FAVORITE_EDGE";
+      const lbl = sc === "UNDERDOG_VALUE" ? "Underdog Values (22–49%)" : "Favorite Edges (50%+)";
+      b = addBucket(sc, lbl, "SIDE", sc);
+    }
+    if (p.result === "Win") { b.wins++; b.units += pickUnitDelta(p, state.theta); }
+    else if (p.result === "Loss") { b.losses++; b.units += pickUnitDelta(p, state.theta); }
+    else if (p.result === "Pending") { b.pending++; }
+  }
+
+  const rows = Array.from(buckets.values())
+    .filter((b) => grp === "SPORT" || grp === "SIDE" || (b.wins + b.losses + b.pending) > 0)
+    .sort((a, b) => (b.units - a.units) || ((b.wins + b.losses) - (a.wins + a.losses)));
+
+  if (!rows.length) {
+    box.innerHTML = `<div class="empty-card" style="padding:20px;">No picks in this slice yet.</div>`;
+    return;
+  }
+
+  box.innerHTML = rows.map((row) => {
+    const n = row.wins + row.losses;
+    const wp = n ? (row.wins / n) : null;
+    const roi = n ? (row.units / n) : null;
+    const barW = wp != null ? Math.max(6, wp * 100) : 0;
+    const col = wp == null ? "#334155" : (row.units >= 0 ? "var(--mint)" : "var(--rose)");
+    return `<button class="cmp-row" data-drill-type="${esc(row.filterType)}" data-drill-val="${esc(row.filterVal)}" title="Click to filter Results to ${esc(row.label)}">
+      <div class="cmp-label">
+        ${row.logoSport ? sportLogoHtml(row.logoSport) : ""}
+        <span>${esc(row.label)}</span>
+      </div>
+      <div class="cmp-bar-wrap">
+        <div class="cmp-meta-line mono">
+          <span>${n ? `${row.wins}-${row.losses} (${fmtPct(wp, 1)})` : `0-0`}</span>
+          <span>${row.pending ? `${row.pending} pending` : `${n} settled`}</span>
+        </div>
+        <div class="sp-perf-bar-bg"><div class="sp-perf-bar-fill" style="width:${barW.toFixed(1)}%;background:${col}"></div></div>
+      </div>
+      <div class="cmp-right mono">
+        <strong class="${n ? (row.units >= 0 ? "pos" : "neg") : "muted"}" style="font-size:13.5px;">${n ? `${row.units >= 0 ? "+" : ""}${row.units.toFixed(2)}u` : "—"}</strong>
+        <span class="muted" style="font-size:11px;">${roi != null ? `${fmtSignedPct(roi, 1)} ROI` : "Awaiting finals"}</span>
+      </div>
+    </button>`;
+  }).join("");
+
+  box.querySelectorAll("[data-drill-type]").forEach((btn) => btn.addEventListener("click", () => {
+    const t = btn.dataset.drillType, v = btn.dataset.drillVal;
+    if (t === "SPORT") state.labSport = state.labSport === v ? "ALL" : v;
+    else if (t === "SUBCAT") state.labSubcat = state.labSubcat === v ? "ALL" : v;
+    else if (t === "TIER") state.labTier = state.labTier === v ? "ALL" : v;
+    else if (t === "SIDE") state.labSide = state.labSide === v ? "ALL" : v;
+    renderLab();
+  }));
+}
+
+function renderLabAccuracyCheck(stats) {
+  const box = $("#labCalSvg");
+  if (!box) return;
+
+  const bands = [
+    { label: "Underdogs (22–49%)", lo: 0, hi: 0.50, pred: 0, wins: 0, n: 0 },
+    { label: "Slight Favorites (50–59%)", lo: 0.50, hi: 0.60, pred: 0, wins: 0, n: 0 },
+    { label: "Solid Favorites (60–71%)", lo: 0.60, hi: 0.72, pred: 0, wins: 0, n: 0 },
+    { label: "Heavy Favorites (72%+)", lo: 0.72, hi: 1.01, pred: 0, wins: 0, n: 0 }
+  ];
+
+  for (const p of stats.settledChrono) {
+    const mp = Number(p.modelProb || 0.5);
+    const b = bands.find((x) => mp >= x.lo && mp < x.hi) || bands[1];
+    b.pred += mp;
+    if (p.result === "Win") b.wins++;
+    b.n++;
+  }
+
+  box.innerHTML = bands.map((b) => {
+    if (!b.n) {
+      return `<div class="acc-band">
+        <div class="acc-band-head"><strong style="color:#FFF">${esc(b.label)}</strong><span class="cal-pill cal-learn">No settled picks yet</span></div>
+      </div>`;
+    }
+    const predP = b.pred / b.n;
+    const actP = b.wins / b.n;
+    const diff = actP - predP;
+    let badgeHtml = `<span class="cal-pill cal-learn">Small sample (${b.n})</span>`;
+    if (b.n >= 5) {
+      if (Math.abs(diff) <= 0.05) badgeHtml = `<span class="cal-pill cal-neutral">Spot On (${b.n} picks)</span>`;
+      else if (diff > 0.05) badgeHtml = `<span class="cal-pill cal-trust">Beating Forecast (+${(diff * 100).toFixed(0)}%)</span>`;
+      else badgeHtml = `<span class="cal-pill cal-damp">Running Cold (${(diff * 100).toFixed(0)}%)</span>`;
+    }
+    return `<div class="acc-band">
+      <div class="acc-band-head">
+        <strong style="color:#FFF">${esc(b.label)}</strong>
+        <div style="display:flex;align-items:center;gap:8px;">
+          <span class="mono muted" style="font-size:11.5px;">${b.wins}-${b.n - b.wins}</span>
+          ${badgeHtml}
+        </div>
+      </div>
+      <div class="acc-bar-pair">
+        <div class="acc-bar-line mono">
+          <span class="muted">Predicted</span>
+          <div class="acc-track"><div class="acc-fill" style="width:${(predP * 100).toFixed(1)}%;background:var(--amethyst)"></div></div>
+          <span style="text-align:right;color:var(--amethyst-hi)">${fmtPct(predP, 0)}</span>
+        </div>
+        <div class="acc-bar-line mono">
+          <span class="muted">Actual</span>
+          <div class="acc-track"><div class="acc-fill" style="width:${(actP * 100).toFixed(1)}%;background:${actP >= predP - 0.03 ? "var(--mint)" : "var(--rose)"}"></div></div>
+          <span style="text-align:right;font-weight:800;color:${actP >= predP - 0.03 ? "var(--mint)" : "var(--rose)"}">${fmtPct(actP, 0)}</span>
+        </div>
+      </div>
+    </div>`;
+  }).join("");
+}
+
+function renderLabBreakdownPane(r, picks) {
+  // 1) Favorite vs Underdog Summary Strip
+  const favStats = summarizeSlice(picks.filter((p) => (p.signalCategory || "FAVORITE_EDGE") === "FAVORITE_EDGE"), state.theta);
+  const dogStats = summarizeSlice(picks.filter((p) => p.signalCategory === "UNDERDOG_VALUE"), state.theta);
+  const favDogHtml = (lbl, st, badgeCls) => `
+    <div class="roster-row" style="flex:1;min-width:250px;">
+      <span class="cat-badge ${badgeCls}">${esc(lbl)}</span>
+      <span class="mono">${st.wins}-${st.losses}${st.pending ? ` (${st.pending}p)` : ""} ·
+        <strong class="${st.units >= 0 ? "pos" : "neg"}">${st.settled ? `${st.units >= 0 ? "+" : ""}${st.units.toFixed(2)}u` : "—"}</strong>
+        ${st.flatRoi != null ? ` (${fmtSignedPct(st.flatRoi, 1)})` : ""}
+      </span>
+    </div>`;
+  $("#labFavDogStrip").innerHTML = favDogHtml("FAVORITE EDGES (50%+)", favStats, "cb-fav") + favDogHtml("UNDERDOG VALUES (22–49%)", dogStats, "cb-dog");
+
+  // 2) Build live Game Lines & Player Props breakdown from the filtered slice!
+  const lineMap = new Map(), propMap = new Map();
+  for (const p of picks) {
+    const isProp = p.marketCat === "PROP";
+    const sub = isProp ? (p.statType || p.marketType || "Prop") : (p.marketType || "ML");
+    const target = isProp ? propMap : lineMap;
+    if (!target.has(sub)) target.set(sub, { label: sub, marketCat: p.marketCat, sport: p.sport, wins: 0, losses: 0, pending: 0, units: 0, clvSum: 0, clvCnt: 0 });
+    const row = target.get(sub);
+    if (p.result === "Win") { row.wins++; row.units += pickUnitDelta(p, state.theta); }
+    else if (p.result === "Loss") { row.losses++; row.units += pickUnitDelta(p, state.theta); }
+    else if (p.result === "Pending") { row.pending++; }
+    if ((p.result === "Win" || p.result === "Loss") && p.clv != null && isFinite(p.clv)) { row.clvSum += p.clv; row.clvCnt++; }
+  }
+
+  const sortRows = (arr) => arr.sort((a, b) => {
+    const na = a.wins + a.losses, nb = b.wins + b.losses;
+    const ra = na ? a.units / na : -99, rb = nb ? b.units / nb : -99;
+    const wa = na ? a.wins / na : -1, wb = nb ? b.wins / nb : -1;
+    const ca = a.clvCnt ? a.clvSum / a.clvCnt : -99, cb = b.clvCnt ? b.clvSum / b.clvCnt : -99;
+    if (state.labSubcatSort === "ROI") return (rb - ra) || (nb - na);
+    if (state.labSubcatSort === "WIN_PCT") return (wb - wa) || (nb - na);
+    if (state.labSubcatSort === "VOLUME") return ((nb + b.pending) - (na + a.pending));
+    if (state.labSubcatSort === "CLV") return (cb - ca) || (nb - na);
+    if (state.labSubcatSort === "DEFAULT") return subcatRank(a.label) - subcatRank(b.label);
+    return (b.units - a.units) || (nb - na);
+  });
+
+  const renderBox = (el, title, mapObj) => {
+    const list = sortRows(Array.from(mapObj.values()));
+    const tot = summarizeSlice(picks.filter((p) => (title.includes("Props") ? p.marketCat === "PROP" : p.marketCat === "GAME_LINE")), state.theta);
+    el.innerHTML = `
+      <div class="subcat-parent">
+        <span>${esc(title)}</span>
+        <span class="mono" style="font-size:12.5px;">${tot.wins}-${tot.losses} · <strong class="${tot.units >= 0 ? "pos" : "neg"}">${tot.settled ? `${tot.units >= 0 ? "+" : ""}${tot.units.toFixed(2)}u` : "—"}</strong></span>
+      </div>
+      ${list.length ? list.map((row) => {
+        const n = row.wins + row.losses;
+        const cal = state.labSport !== "ALL" ? lookupSubcatCal(r, state.labSport, row.marketCat, row.label) : null;
+        return `<div class="subcat-row is-clickable" data-sub-drill="${esc(row.label)}" title="Click to filter to ${esc(row.label)}">
+          <div class="subcat-left">
+            <strong style="color:#FFF">${esc(row.label)}</strong>
+            ${cal ? buildPlainCalBadge(cal) : ""}
+          </div>
+          <div class="subcat-right mono">
+            <span>${row.wins}-${row.losses}${row.pending ? ` <span class="muted">(${row.pending}p)</span>` : ""}</span>
+            <strong class="${n ? (row.units >= 0 ? "pos" : "neg") : "muted"}">${n ? `${row.units >= 0 ? "+" : ""}${row.units.toFixed(2)}u` : "—"}</strong>
+            <span class="muted" style="font-size:11px;">${n ? fmtSignedPct(row.units / n, 1) : ""}</span>
+          </div>
+        </div>`;
+      }).join("") : `<div class="plain-note" style="padding:10px 0;">No picks in this category for your current filter.</div>`}`;
+
+    el.querySelectorAll("[data-sub-drill]").forEach((row) => row.addEventListener("click", () => {
+      const val = row.dataset.subDrill;
+      state.labSubcat = state.labSubcat === val ? "ALL" : val;
+      renderLab();
+    }));
+  };
+
+  renderBox($("#labLinesSubBox"), "Game Lines (ML · Spread · Total)", lineMap);
+  renderBox($("#labPropsSubBox"), "Player Props (Every Stat)", propMap);
+
+  // 3) Breakdown by Sport & by Edge Tier (live-computed from filtered picks!)
+  const spBox = $("#labBreakSportsBox");
   if (spBox) {
-    const list = r.sportSummary || [];
-    spBox.innerHTML = list.map((s) => {
-      const tot = Number(s.wins || 0) + Number(s.losses || 0);
-      const wp = tot ? (s.wins / tot) : null;
-      const barW = wp != null ? Math.max(8, wp * 100) : 0;
-      const barCol = wp == null ? "#334155" : (wp >= 0.54 ? "var(--mint)" : (wp >= 0.48 ? "var(--amethyst)" : "var(--rose)"));
-      const roiStr = s.flatRoi != null ? fmtSignedPct(s.flatRoi, 1) : "—";
-      return `<div class="sp-perf-row">
-        <div style="display:flex;align-items:center;gap:7px;font-weight:700;">${sportLogoHtml(s.sport || s.id)}<span>${esc(s.sport || s.id)}</span></div>
+    const sports = state.board?.sports || [];
+    spBox.innerHTML = sports.map((sp) => {
+      const st = summarizeSlice(picks.filter((p) => p.sport === sp.id), state.theta);
+      const barW = st.winPct != null ? Math.max(8, st.winPct * 100) : 0;
+      const barCol = st.winPct == null ? "#334155" : (st.units >= 0 ? "var(--mint)" : "var(--rose)");
+      return `<div class="sp-perf-row" style="cursor:pointer;" data-sp-drill="${esc(sp.id)}">
+        <div style="display:flex;align-items:center;gap:7px;font-weight:700;">${sportLogoHtml(sp.id)}<span>${esc(sp.name)}</span></div>
         <div class="sp-perf-bar-bg"><div class="sp-perf-bar-fill" style="width:${barW.toFixed(1)}%;background:${barCol}"></div></div>
         <div class="mono" style="font-size:11.5px;text-align:right;">
-          ${tot ? `${s.wins}-${s.losses} · <strong class="${(s.flatRoi || 0) >= 0 ? "pos" : "neg"}">${roiStr}</strong>` : `<span class="muted">0-0 (${s.pending || 0}p)</span>`}
+          ${st.settled ? `${st.wins}-${st.losses} · <strong class="${st.units >= 0 ? "pos" : "neg"}">${st.units >= 0 ? "+" : ""}${st.units.toFixed(2)}u</strong>` : `<span class="muted">0-0 (${st.pending}p)</span>`}
         </div>
       </div>`;
     }).join("");
+    spBox.querySelectorAll("[data-sp-drill]").forEach((row) => row.addEventListener("click", () => {
+      const sp = row.dataset.spDrill;
+      state.labSport = state.labSport === sp ? "ALL" : sp;
+      renderLab();
+    }));
   }
 
-  // 3) Model Calibration Reliability Curve (Predicted Win % vs Actual Win %)
-  const calBox = $("#labCalSvg");
-  const buckets = Array.isArray(r.calibrationBuckets) ? r.calibrationBuckets : [];
-  if (calBox) {
-    const populated = buckets.filter((b) => b.n >= 1);
-    const W = 760, H = 205, padL = 54, padR = 26, padT = 18, padB = 34;
-    const sx = (p) => padL + ((Math.max(0.20, Math.min(0.90, p)) - 0.20) / 0.70) * (W - padL - padR);
-    const sy = (p) => padT + (1 - (Math.max(0.0, Math.min(1.0, p)))) * (H - padT - padB);
-    const ptsSvg = populated.map((b) => {
-      const cx = sx(b.avgPred), cy = sy(b.actualWin);
-      const rDot = Math.min(11, 5 + Math.sqrt(b.n));
-      return `<g>
-        <circle cx="${cx.toFixed(1)}" cy="${cy.toFixed(1)}" r="${rDot.toFixed(1)}" fill="#A855F7" stroke="#FFF" stroke-width="1.5"/>
-        <text x="${cx.toFixed(1)}" y="${(cy - rDot - 5).toFixed(1)}" text-anchor="middle" fill="#E2E8F0" font-size="10.5" font-weight="700" font-family="IBM Plex Mono">${fmtPct(b.actualWin, 0)} (n=${b.n})</text>
-      </g>`;
-    }).join("");
-    const connectPath = populated.length >= 2
-      ? `<path d="${populated.map((b, i) => `${i === 0 ? "M" : "L"} ${sx(b.avgPred).toFixed(1)} ${sy(b.actualWin).toFixed(1)}`).join(" ")}" fill="none" stroke="#C084FC" stroke-width="2"/>`
-      : "";
-
-    calBox.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
-      <line x1="${sx(0.20).toFixed(1)}" y1="${sy(0.20).toFixed(1)}" x2="${sx(0.90).toFixed(1)}" y2="${sy(0.90).toFixed(1)}" stroke="#34D399" stroke-width="1.5" stroke-dasharray="6 4" opacity="0.7"/>
-      <text x="${(W - padR - 4).toFixed(1)}" y="${(sy(0.90) + 14).toFixed(1)}" text-anchor="end" fill="#34D399" font-size="10.5" font-family="IBM Plex Mono">Perfect 45° Calibration</text>
-      ${connectPath}${ptsSvg}
-      ${!populated.length ? `<text x="${(W / 2).toFixed(1)}" y="${(H / 2).toFixed(1)}" text-anchor="middle" fill="#8492A8" font-size="13" font-family="Inter,sans-serif">Calibration dots appear automatically once locked picks settle across probability tiers.</text>` : ""}
-      <text x="${padL - 8}" y="${padT + 4}" text-anchor="end" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">100%</text>
-      <text x="${padL - 8}" y="${sy(0.50).toFixed(1)}" text-anchor="end" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">50%</text>
-      <text x="${padL - 8}" y="${H - padB + 4}" text-anchor="end" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">0%</text>
-      <text x="${(W / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#7C8CA3" font-size="11" font-family="IBM Plex Mono">Model Predicted Win Probability (20% → 90%)</text>
-    </svg>`;
-  }
+  const tierOrder = ["ABSOLUTELY MENTAL", "MENTAL", "REASONABLE EDGE", "SMALL EDGE"];
+  $("#labTierStats").innerHTML = tierOrder.map((t) => {
+    const st = summarizeSlice(picks.filter((p) => p.tier === t), state.theta);
+    const cls = t === "ABSOLUTELY MENTAL" ? "tp-abs" : (t === "MENTAL" ? "tp-mental" : (t === "REASONABLE EDGE" ? "tp-reas" : "tp-small"));
+    return `<div class="roster-row" style="cursor:pointer;" data-tier-drill="${esc(t)}">
+      <span class="tier-pill ${cls}">${esc(t)}</span>
+      <span class="mono">${st.wins}-${st.losses}${st.pending ? ` (${st.pending}p)` : ""} ·
+        <strong class="${st.settled ? (st.units >= 0 ? "pos" : "neg") : "muted"}">${st.settled ? `${st.units >= 0 ? "+" : ""}${st.units.toFixed(2)}u` : "—"}</strong>
+        ${st.flatRoi != null ? ` (${fmtSignedPct(st.flatRoi, 1)})` : ""}
+      </span>
+    </div>`;
+  }).join("");
+  $("#labTierStats").querySelectorAll("[data-tier-drill]").forEach((row) => row.addEventListener("click", () => {
+    const t = row.dataset.tierDrill;
+    state.labTier = state.labTier === t ? "ALL" : t;
+    renderLab();
+  }));
 }
 
-/* ==================== TAB 5: RECORD & SELF-LEARNING LAB ==================== */
+function renderLabLedgerPane(picks) {
+  const list = picks
+    .filter((p) => {
+      if (state.labRes === "ALL") return true;
+      if (state.labRes === "SETTLED") return p.result === "Win" || p.result === "Loss";
+      return p.result === state.labRes;
+    })
+    .map((p) => ({ ...p, unitDelta: pickUnitDelta(p, state.theta) }))
+    .sort((a, b) => {
+      if (state.labLedgerSort === "OLDEST") return (a.lockedAt - b.lockedAt) || a.date.localeCompare(b.date);
+      if (state.labLedgerSort === "PROFIT_DESC") return b.unitDelta - a.unitDelta;
+      if (state.labLedgerSort === "PROFIT_ASC") return a.unitDelta - b.unitDelta;
+      if (state.labLedgerSort === "EDGE_DESC") return (b.netEdge || -9) - (a.netEdge || -9);
+      if (state.labLedgerSort === "PROB_DESC") return (b.modelProb || 0) - (a.modelProb || 0);
+      if (state.labLedgerSort === "CLV_DESC") return (b.clv ?? -9) - (a.clv ?? -9);
+      return (b.lockedAt - a.lockedAt) || b.date.localeCompare(a.date);
+    });
 
-function renderLab() {
-  const r = state.record;
-  if (!r) return;
+  if ($("#labLedgerCount")) $("#labLedgerCount").textContent = `${list.length} pick${list.length === 1 ? "" : "s"}`;
 
-  $("#labRecord").textContent = `${r.wins}-${r.losses}${r.voids ? `-${r.voids}` : ""}`;
-  $("#labWinMeta").textContent = `Win ${r.winPct != null ? fmtPct(r.winPct, 1) : "-"} · Pending: ${r.pending}`;
-  $("#labRoi").innerHTML = r.flatRoi != null
-    ? `<span class="${r.flatRoi >= 0 ? "pos" : "neg"}">${fmtSignedPct(r.flatRoi, 1)}</span>`
-    : "-";
-  $("#labRoiSub").textContent = `Net of ${state.theta} Polymarket fee`;
-  $("#labClv").innerHTML = r.avgClv != null
-    ? `<span class="${r.avgClv >= 0 ? "pos" : "neg"}">${fmtSignedPct(r.avgClv, 2)}</span>`
-    : "-";
+  $("#labLedgerBody").innerHTML = list.length ? list.map((p) => {
+    const rCls = p.result === "Win" ? "res-win" : (p.result === "Loss" ? "res-loss" : (p.result === "Void" ? "res-void" : "res-pend"));
+    const tCls = p.tier === "ABSOLUTELY MENTAL" ? "tp-abs" : (p.tier === "MENTAL" ? "tp-mental" : (p.tier === "REASONABLE EDGE" ? "tp-reas" : "tp-small"));
+    const sub = p.marketCat === "PROP" ? (p.statType || p.marketType) : p.marketType;
+    const isSettled = p.result === "Win" || p.result === "Loss";
+    const profHtml = isSettled
+      ? `<strong class="${p.unitDelta >= 0 ? "pos" : "neg"}">${p.unitDelta >= 0 ? "+" : ""}${p.unitDelta.toFixed(2)}u</strong>`
+      : `<span class="muted">—</span>`;
+    return `<tr>
+      <td><span class="league-chip">${sportLogoHtml(p.sport)}<span>${esc(p.sport)}</span></span></td>
+      <td class="mono">${esc(p.date)}</td>
+      <td><strong style="color:#FFF">${esc(p.pickLabel)}</strong><div class="muted" style="font-size:11.5px;">${esc(p.matchup)}</div></td>
+      <td><span class="cat-chip">${esc(sub)}</span></td>
+      <td><span class="tier-pill ${tCls}" style="font-size:9.5px;padding:3px 6px;">${esc(p.tier)}</span></td>
+      <td class="num mono">${fmtPct(p.modelProb, 1)}</td>
+      <td class="num mono">${fmtPct(p.entryAsk, 1)}${p.closeAsk != null ? ` → ${fmtPct(p.closeAsk, 1)}` : ""}</td>
+      <td class="num mono ${p.clv != null ? (p.clv >= 0 ? "pos" : "neg") : "muted"}">${p.clv != null ? fmtSignedPct(p.clv, 1) : "—"}</td>
+      <td class="mono" style="font-size:11.5px;">${esc(p.finalScore || "—")}</td>
+      <td class="${rCls}">${esc(p.result)}</td>
+      <td class="num mono">${profHtml}</td>
+    </tr>`;
+  }).join("") : `<tr><td colspan="11" class="muted" style="text-align:center;padding:28px;">No locked picks match your current filters.</td></tr>`;
+}
 
+function renderLabEnginePane(r) {
+  const reg = state.board?.sports || [];
+  const fbs = r.fullSlateBySport || {};
+  const qd = r.quota;
+  const qbs = r.quantBrains || {};
+
+  // 1) Brier Sharpness Box
   if (r.modelBrier != null && r.polyBrier != null && r.settled >= 5) {
     const better = r.modelBrier < r.polyBrier;
     $("#labBrier").innerHTML = `<span class="${better ? "pos" : "neg"}">${r.modelBrier.toFixed(4)}</span>`;
-    $("#labBrierSub").textContent = `vs Poly ${r.polyBrier.toFixed(4)} (${better ? "Model sharper" : "Calibrating"})`;
+    $("#labBrierSub").textContent = `vs. Polymarket Close ${r.polyBrier.toFixed(4)} (${better ? "Model is sharper!" : "Calibrating"})`;
   } else {
     $("#labBrier").textContent = "BUILDING";
-    $("#labBrierSub").textContent = `${r.settled} / 5 graded picks needed`;
+    $("#labBrierSub").textContent = `${r.settled || 0} / 5 graded picks needed`;
   }
 
-  renderLabVisuals(r);
-
-  // 1) Granular Per-Sport Category & Subcategory Breakdown (strictly separated by sport!)
-  const reg = state.board?.sports || [];
-  const breakdownMap = r.sportBreakdown || {};
-  const sportList = reg.length ? reg : Object.values(breakdownMap).map((x) => ({ id: x.sport, name: x.name, color: "#64748B", active: x.active }));
-
-  if (!breakdownMap[state.labBreakdownSport]) state.labBreakdownSport = "NBA";
-  $("#labBreakdownSports").innerHTML = sportList.map((sp) => `
-    <button class="sp-pill ${state.labBreakdownSport === sp.id ? "active" : ""} ${sp.active ? "" : "soon"}" data-lab-sport="${esc(sp.id)}">
-      ${sportLogoHtml(sp.id)}<span>${esc(sp.name)}</span>${sp.active ? "" : " · Soon"}
-    </button>
-  `).join("");
-
-  $$("#labBreakdownSports [data-lab-sport]").forEach((btn) => btn.addEventListener("click", () => {
-    state.labBreakdownSport = btn.dataset.labSport;
-    renderLab();
-  }));
-
-  const sb = breakdownMap[state.labBreakdownSport];
-  const renderCalPill = (cal) => {
-    if (!cal) return `<span class="cal-pill cal-learn">LEARN 0/15</span>`;
-    const st = cal.status || "LEARNING";
-    if (st === "TRUSTED") {
-      return `<span class="cal-pill cal-trust" title="Beating PM-US Brier · Anchor ${cal.mktAnchorDelta >= 0 ? "+" : ""}${(cal.mktAnchorDelta * 100).toFixed(1)}% · Bias ${cal.probBias >= 0 ? "+" : ""}${(cal.probBias * 100).toFixed(1)}%">AUTO: TRUSTED</span>`;
-    }
-    if (st === "DAMPENED") {
-      return `<span class="cal-pill cal-damp" title="Trailing PM-US Brier · Tightened Anchor +${(cal.mktAnchorDelta * 100).toFixed(1)}% · Bias ${cal.probBias >= 0 ? "+" : ""}${(cal.probBias * 100).toFixed(1)}%">AUTO: DAMPENED</span>`;
-    }
-    if (st === "NEUTRAL") {
-      return `<span class="cal-pill cal-neutral" title="Calibrated on ${cal.settledN} settled picks">AUTO: TUNED</span>`;
-    }
-    return `<span class="cal-pill cal-learn" title="Category auto-tuning activates at 15 settled picks">LEARN ${cal.settledN || 0}/15</span>`;
-  };
-
-  const renderSubRow = (row) => {
-    const pendTxt = row.pending ? ` <span class="muted">(${row.pending}p)</span>` : "";
-    const roiTxt = row.flatRoi != null
-      ? `<strong class="${row.flatRoi >= 0 ? "pos" : "neg"}">${fmtSignedPct(row.flatRoi, 1)}</strong>`
-      : `<span class="muted">-</span>`;
-    const clvTxt = row.avgClv != null
-      ? `<span class="${row.avgClv >= 0 ? "pos" : "neg"}">${fmtSignedPct(row.avgClv, 1)}</span>`
-      : `<span class="muted">-</span>`;
-    return `<div class="subcat-row">
-      <div class="subcat-left">
-        <strong style="color:var(--text);">${esc(row.label)}</strong>
-        ${renderCalPill(row.cal)}
-      </div>
-      <div class="subcat-right mono">
-        <span>${row.wins}-${row.losses}${pendTxt}</span>
-        <span>Win ${row.winPct != null ? fmtPct(row.winPct, 1) : "-"}</span>
-        <span>ROI ${roiTxt}</span>
-        <span>CLV ${clvTxt}</span>
-      </div>
-    </div>`;
-  };
-
-  const sortSubcatRows = (arr) => {
-    const copy = [...arr];
-    const mode = state.labSubcatSort || "DEFAULT";
-    if (mode === "ROI") return copy.sort((a, b) => (b.flatRoi ?? -99) - (a.flatRoi ?? -99));
-    if (mode === "WIN_PCT") return copy.sort((a, b) => (b.winPct ?? -1) - (a.winPct ?? -1));
-    if (mode === "VOLUME") return copy.sort((a, b) => ((b.wins + b.losses + b.pending) - (a.wins + a.losses + a.pending)));
-    if (mode === "CLV") return copy.sort((a, b) => (b.avgClv ?? -99) - (a.avgClv ?? -99));
-    return copy;
-  };
-
-  if (sb) {
-    const renderFavCard = (obj) => `
-      <div class="roster-row">
-        <strong style="color:var(--text);font-size:13px;">${esc(sb.name)} · ${esc(obj.label)}</strong>
-        <span class="mono">${obj.wins}-${obj.losses} · Win ${obj.winPct != null ? fmtPct(obj.winPct, 1) : "-"} · ROI <strong class="${(obj.flatRoi || 0) >= 0 ? "pos" : "neg"}">${obj.flatRoi != null ? fmtSignedPct(obj.flatRoi, 1) : "-"}</strong></span>
-      </div>`;
-    $("#labFavDogStrip").innerHTML = renderFavCard(sb.favorites) + renderFavCard(sb.underdogs);
-
-    const gl = sb.gameLines;
-    $("#labLinesSubBox").innerHTML = `
-      <div class="subcat-parent">
-        <div>
-          <div class="mini-lbl">${esc(sb.name)} GAME LINES</div>
-          <strong>${gl.wins}-${gl.losses}${gl.pending ? ` (${gl.pending} pending)` : ""}</strong>
-        </div>
-        <div class="mono" style="font-size:12.5px;">
-          ROI <strong class="${(gl.flatRoi || 0) >= 0 ? "pos" : "neg"}">${gl.flatRoi != null ? fmtSignedPct(gl.flatRoi, 1) : "-"}</strong>
-        </div>
-      </div>
-      ${sortSubcatRows(sb.lineSubs || []).map(renderSubRow).join("")}
-    `;
-
-    if (sb.hasProps && sb.playerProps) {
-      const pp = sb.playerProps;
-      $("#labPropsSubBox").innerHTML = `
-        <div class="subcat-parent">
-          <div>
-            <div class="mini-lbl">${esc(sb.name)} PLAYER PROPS</div>
-            <strong>${pp.wins}-${pp.losses}${pp.pending ? ` (${pp.pending} pending)` : ""}</strong>
-          </div>
-          <div class="mono" style="font-size:12.5px;">
-            ROI <strong class="${(pp.flatRoi || 0) >= 0 ? "pos" : "neg"}">${pp.flatRoi != null ? fmtSignedPct(pp.flatRoi, 1) : "-"}</strong>
-          </div>
-        </div>
-        ${sortSubcatRows(sb.propSubs || []).map(renderSubRow).join("")}
-      `;
-    } else {
-      $("#labPropsSubBox").innerHTML = `
-        <div class="subcat-parent">
-          <div>
-            <div class="mini-lbl">${esc(sb.name)} PLAYER PROPS</div>
-            <strong class="muted">Game Lines Only</strong>
-          </div>
-        </div>
-        <div class="muted" style="font-size:13px;padding:12px 4px;line-height:1.5;">
-          ${esc(sb.name)} strictly tracks Game Lines (${esc((sb.lineSubs || []).map((x) => x.label).join(" · "))}) — no Player Props are listed or modeled for this sport.
-        </div>
-      `;
-    }
+  // 2) Quota & All 6 Quant Brains
+  if ($("#labQuotaBadge") && qd) {
+    const pct = Math.round((Number(qd.estWrites || 0) / 100000) * 1000) / 10;
+    $("#labQuotaBadge").textContent = `${pct}% OF FREE D1 CAP`;
   }
-
-  // 2) $0 Quota Health & Multi-Sport Python Quant Brains Telemetry
-  const qd = r.quota || state.board?.quota || null;
-  const estWrites = qd ? Number(qd.estWrites || 0) : 0;
-  const writePct = ((estWrites / 100000) * 100).toFixed(2);
-  const fbs = r.fullSlateBySport || {};
-  const qbs = r.quantBrains || {};
-  const fmtBrainRow = (sp, bObj) => {
-    const fs = fbs[sp] || { totalTracked: 0, gradedGames: 0 };
-    const statusHtml = bObj?.active
-      ? `ACTIVE · ${bObj.gamesAnalyzed}g · ${bObj.teamCount}t${bObj.playerCount ? ` · ${bObj.playerCount}p` : ""} · Backtest ${bObj.backtest?.accuracy != null ? fmtPct(bObj.backtest.accuracy, 1) : "-"} (Brier ${bObj.backtest?.brier != null ? bObj.backtest.brier.toFixed(4) : "-"})`
-      : `READY · Run ${sp} GitHub Action once to activate`;
-    return `<div class="roster-row">
-      <span>${esc(sp)} Quant Brain &amp; Full-Slate Log (${fs.gradedGames}/${fs.totalTracked} graded)</span>
-      <span class="mono ${bObj?.active ? "pos" : "muted"}">${statusHtml}</span>
+  const fmtBrainRow = (sp, qb) => `
+    <div class="roster-row">
+      <div style="display:flex;align-items:center;gap:8px;">${sportLogoHtml(sp)}<strong>${esc(sp)} Quant Brain</strong></div>
+      <span class="mono">${qb?.active
+        ? `<span class="pos">ACTIVE</span> · ${qb.gamesAnalyzed}g · ${qb.backtest?.accuracy != null ? `${fmtPct(qb.backtest.accuracy, 1)} acc · Brier ${qb.backtest.brier}` : "Active"}`
+        : `<span class="muted">PENDING RUN</span>`}</span>
     </div>`;
-  };
-
-  $("#labQuotaBadge").textContent = estWrites < 50000 ? `$0 SAFE · ${writePct}% D1` : `WATCH QUOTA · ${writePct}%`;
   $("#labQuotaStats").innerHTML = `
     <div class="roster-row">
-      <span>D1 Daily Writes (Free Cap: 100,000 · 1-Row Snapshots)</span>
-      <span class="mono pos">${estWrites.toLocaleString()} / 100,000 (${writePct}%)</span>
-    </div>
-    <div class="roster-row">
-      <span>Last Scan Subrequests (Cap: 50 · Round-Robin 1 Sport/Tick)</span>
-      <span class="mono">${qd ? `${qd.lastSubreqs} / 50 (${qd.lastSport || "NBA"} · ${qd.scans} scans today)` : "Awaiting scan"}</span>
+      <span><strong>Daily Cloudflare D1 Writes (Free Cap: 100,000/day)</strong></span>
+      <span class="mono">${qd ? `${Number(qd.estWrites || 0).toLocaleString()} / 100,000 (${qd.scans} scans today)` : "Awaiting scan"}</span>
     </div>
     ${fmtBrainRow("NBA", qbs.NBA || r.quantBrain)}
     ${fmtBrainRow("MCBB", qbs.MCBB)}
@@ -1647,7 +1953,7 @@ function renderLab() {
     ${fmtBrainRow("TENNIS", qbs.TENNIS)}
   `;
 
-  // 3) Model Generations (Per-Sport Switcher: NBA / MCBB)
+  // 3) Model Generations Switcher
   const activeSportIds = reg.filter((x) => x.active).map((x) => x.id);
   const genSports = activeSportIds.length ? activeSportIds : ["NBA", "MCBB", "NHL", "CFB", "NFL", "TENNIS"];
   if (!genSports.includes(state.labGenSport)) state.labGenSport = genSports[0];
@@ -1664,15 +1970,12 @@ function renderLab() {
   const gens = (r.generations || []).filter((g) => g.sport === state.labGenSport);
   if (gens.length) {
     const latest = gens[gens.length - 1];
+    if (!state.selectedGen || !gens.some((g) => g.genNum === state.selectedGen)) state.selectedGen = latest.genNum;
     $("#labActiveGenTag").textContent = `${state.labGenSport} GEN ${latest.genNum} ACTIVE`;
-    if (!state.selectedGen || !gens.some((g) => g.genNum === state.selectedGen)) {
-      state.selectedGen = latest.genNum;
-    }
 
     $("#labGenButtons").innerHTML = gens.map((g) =>
-      `<button class="gen-btn ${g.genNum === state.selectedGen ? "active" : ""}" data-gen="${g.genNum}">Gen ${g.genNum}${g.genNum === latest.genNum ? " · Active" : ""}</button>`
+      `<button class="gen-btn ${g.genNum === state.selectedGen ? "active" : ""}" data-gen="${g.genNum}">Gen ${g.genNum} (${g.settledN}g)</button>`
     ).join("");
-
     $$("#labGenButtons .gen-btn").forEach((b) => b.addEventListener("click", () => {
       state.selectedGen = Number(b.dataset.gen);
       renderLab();
@@ -1682,90 +1985,166 @@ function renderLab() {
     const w = gObj.weights || {};
     const fsSp = fbs[state.labGenSport] || { gradedGames: 0 };
     const reqBatch = state.labGenSport === "MCBB" ? 25 : (state.labGenSport === "TENNIS" ? 20 : ((state.labGenSport === "CFB" || state.labGenSport === "NFL") ? 12 : 15));
+    const remToNext = Math.max(0, (latest.settledN + reqBatch) - (fsSp.gradedGames || 0));
+
     const deltasHtml = (gObj.deltas || []).length
-      ? gObj.deltas.map((d) => `<div class="roster-row">
-          <span><strong>${esc(d.label)}</strong> <span class="muted mono">${d.from} → ${d.to}</span></span>
-          <span class="tier-pill ${d.delta > 0 ? "tp-reas" : "tp-pass"}">${esc(d.direction)}</span>
-        </div>`).join("")
+      ? gObj.deltas.map((d) => `
+          <div class="roster-row">
+            <span><strong>${esc(d.label)}</strong> · ${d.from} → ${d.to}</span>
+            <span class="mono ${d.delta >= 0 ? "pos" : "neg"}">${d.delta >= 0 ? "+" : ""}${d.delta} (${esc(d.direction)})</span>
+          </div>`).join("")
       : `<div class="roster-row">
-          <span class="muted">${esc(state.labGenSport)} Priors: SOS Net ×${w.w_net_rating ?? 0.72} · HCA +${w.w_home_court ?? 2.20} · Form ×${w.w_recent_form ?? 0.30} · Rest +${w.w_rest_fatigue ?? 1.40}</span>
-          <span class="mono muted">${fsSp.gradedGames}/${reqBatch} full-slate games to Gen ${latest.genNum + 1}</span>
+          <span class="muted">${esc(state.labGenSport)} Priors: SOS Net ×${w.w_net_rating ?? 0.95} · Home/Surface ${w.w_home_court ?? 2.20} · Form ×${w.w_recent_form ?? 0.25}</span>
+          <span class="mono muted">${fsSp.gradedGames || 0} graded · ${remToNext} more to Gen ${latest.genNum + 1}</span>
         </div>`;
 
     $("#labGenDetail").innerHTML = `
-      <div style="font-size:14px;color:var(--text);font-weight:600;">${esc(gObj.summary)}</div>
+      <div class="card-head">
+        <strong>${esc(state.labGenSport)} Generation ${gObj.genNum}</strong>
+        <span class="mono muted">${gObj.settledN} settled full-slate games · Brier: ${gObj.modelBrier != null ? gObj.modelBrier.toFixed(4) : "Baseline"}${gObj.avgClv != null ? ` · CLV ${fmtSignedPct(gObj.avgClv, 2)}` : ""}</span>
+      </div>
+      <p class="plain-note">${esc(gObj.summary || "")}</p>
       ${deltasHtml}
     `;
   }
 
   // 4) 6-Sport Modular Roster
   $("#labSportRoster").innerHTML = (r.sportSummary || []).map((s) => {
-    const meta = reg.find((x) => x.id === s.sport) || { name: s.sport, color: "#64748B", markets: [] };
+    const meta = reg.find((x) => x.id === s.sport) || { name: s.sport, markets: [] };
     return `<div class="roster-row">
-      <div>
-        <div style="display:flex;align-items:center;gap:8px;">
-          ${sportLogoHtml(s.sport)}
-          <strong>${esc(meta.name)}</strong>
-          <span class="cat-chip">${esc((meta.markets || []).join(" · "))}</span>
-        </div>
+      <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+        ${sportLogoHtml(s.sport)}
+        <strong>${esc(meta.name)}</strong>
+        <span class="cat-chip">${esc((meta.markets || []).join(" · "))}</span>
       </div>
-      <div class="mono" style="font-size:12.5px;">
-        ${s.active
-          ? `<span class="pos">ACTIVE</span> · ${s.wins}-${s.losses} (${s.pending} pend)`
-          : `<span class="muted">PLUG-IN READY</span>`}
+      <div class="mono" style="font-size:12px;">
+        <span class="pos">ACTIVE</span> · ${s.wins}-${s.losses} (${s.pending} pend)
       </div>
     </div>`;
   }).join("");
+}
 
-  // 5) Tier Accuracy
-  $("#labTierStats").innerHTML = (r.tierSummary || []).map((t) => {
-    const cls = t.tier === "ABSOLUTELY MENTAL" ? "tp-abs" : (t.tier === "MENTAL" ? "tp-mental" : (t.tier === "REASONABLE EDGE" ? "tp-reas" : "tp-small"));
-    return `<div class="roster-row">
-      <span class="tier-pill ${cls}">${esc(t.tier)}</span>
-      <span class="mono">${t.wins}-${t.losses} · ROI <strong class="${(t.flatRoi || 0) >= 0 ? "pos" : "neg"}">${t.flatRoi != null ? fmtSignedPct(t.flatRoi, 1) : "-"}</strong></span>
-    </div>`;
-  }).join("");
+function exportLabCsv() {
+  const r = state.record;
+  if (!r) return;
+  const picks = getLabFilteredPicks(r);
+  if (!picks.length) { toast("No picks in current filter to export", "err"); return; }
+  const headers = ["Date", "Sport", "Category", "Stat", "Matchup", "Pick", "Tier", "SideType", "ModelProb", "EntryAsk", "CloseAsk", "CLV", "NetEdge", "FinalScore", "Result", "ProfitUnits"];
+  const escCsv = (v) => `"${String(v ?? "").replace(/"/g, '""')}"`;
+  const lines = [
+    headers.join(","),
+    ...picks.map((p) => [
+      p.date, p.sport, p.marketCat, p.statType || p.marketType, p.matchup, p.pickLabel,
+      p.tier, p.signalCategory, p.modelProb, p.entryAsk, p.closeAsk ?? "", p.clv ?? "",
+      p.netEdge, p.finalScore, p.result, pickUnitDelta(p, state.theta).toFixed(4)
+    ].map(escCsv).join(","))
+  ];
+  const blob = new Blob([lines.join("\n")], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `mental-models-results-${state.labSport.toLowerCase()}-${new Date().toISOString().slice(0, 10)}.csv`;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  URL.revokeObjectURL(url);
+  toast(`Exported ${picks.length} picks to CSV`);
+}
 
-  // 6) Public Validation Ledger (Full Sport + Category + Subcategory + Result Filtering & Sorting)
-  state.labLedgerSubcat = buildSubcatSelectOptions($("#labLedgerSubcatFilter"), state.labLedgerSport, state.labLedgerCat, state.labLedgerSubcat);
-  const allPicks = r.recentPicks || [];
-  const picks = allPicks
-    .filter((p) => {
-      if (state.labLedgerSport !== "ALL" && p.sport !== state.labLedgerSport) return false;
-      if (state.labLedgerCat !== "ALL" && p.marketCat !== state.labLedgerCat) return false;
-      if (state.labLedgerSubcat !== "ALL" && getSignalSubcat(p) !== state.labLedgerSubcat) return false;
-      if (state.labLedgerRes !== "ALL" && p.result !== state.labLedgerRes) return false;
-      return true;
-    })
-    .sort((a, b) => {
-      const m = state.labLedgerSort || "NEWEST";
-      if (m === "EDGE") return (b.netEdge ?? -9) - (a.netEdge ?? -9);
-      if (m === "MODEL") return (b.modelProb ?? 0) - (a.modelProb ?? 0);
-      if (m === "CLV") return (b.clv ?? -9) - (a.clv ?? -9);
-      if (m === "SPORT") return a.sport.localeCompare(b.sport) || ((b.netEdge ?? -9) - (a.netEdge ?? -9));
-      if (m === "SUBCAT") return subcatRank(getSignalSubcat(a)) - subcatRank(getSignalSubcat(b)) || ((b.netEdge ?? -9) - (a.netEdge ?? -9));
-      return 0; // default server order is locked_at DESC (newest first)
-    });
-  $("#labLedgerCount").textContent = `${picks.length} locked picks`;
-  $("#labLedgerBody").innerHTML = picks.length
-    ? picks.map((p) => {
-        const tCls = p.tier === "ABSOLUTELY MENTAL" ? "tp-abs" : (p.tier === "MENTAL" ? "tp-mental" : (p.tier === "REASONABLE EDGE" ? "tp-reas" : "tp-small"));
-        const resCls = p.result === "Win" ? "pos" : (p.result === "Loss" ? "neg" : "muted");
-        const subTag = p.marketCat === "PROP" ? (p.statType || p.marketType) : p.marketType;
-        return `<tr>
-          <td class="mono">${esc(p.date)}</td>
-          <td class="mono">${esc(p.sport)} <span class="muted" style="font-size:11px;">· ${esc(subTag)}</span></td>
-          <td style="color:var(--text);font-weight:600;">${esc(p.pickLabel)} <span class="muted" style="font-weight:400;">(${esc(p.matchup)})</span></td>
-          <td><span class="tier-pill ${tCls}">${esc(p.tier)}</span></td>
-          <td class="num">${fmtPct(p.modelProb, 1)}</td>
-          <td class="num" style="color:var(--cyan)">${fmtPct(p.entryAsk, 1)}</td>
-          <td class="num">${fmtPct(p.closeAsk, 1)}</td>
-          <td class="num ${p.clv != null ? (p.clv >= 0 ? "pos" : "neg") : ""}">${p.clv != null ? fmtSignedPct(p.clv, 1) : "-"}</td>
-          <td class="mono">G${p.generation} <span class="muted" style="font-size:11px;">· ${esc(String(p.lockReason || "LINEUP").split("_")[0])}</span></td>
-          <td class="mono ${resCls}" style="font-weight:700;">${esc(p.result)}${p.finalScore ? ` · ${esc(p.finalScore)}` : ""}</td>
-        </tr>`;
-      }).join("")
-    : `<tr><td colspan="10" style="text-align:center;padding:24px;" class="muted">Locked pre-tip edges will appear here automatically as each sport enters its lock window.</td></tr>`;
+function renderLab() {
+  const r = state.record;
+  if (!r) return;
+
+  // Toggle active sub-tab panes & hide Filter Bar only when inspecting System Engine tab
+  const isEngine = state.labSubtab === "ENGINE";
+  $$("#labSubtabCtrl .lab-subtab").forEach((b) => b.classList.toggle("active", b.dataset.labtab === state.labSubtab));
+  ["OVERVIEW", "BREAKDOWN", "LEDGER", "ENGINE"].forEach((t) => {
+    const el = $(`#labPane-${t}`);
+    if (el) el.classList.toggle("hidden", t !== state.labSubtab);
+  });
+  $("#labFilterPanel")?.classList.toggle("hidden", isEngine);
+  $("#labKpiStrip")?.classList.toggle("hidden", isEngine);
+
+  // Sync Sport Filter Pills (with official logos!)
+  const sports = state.board?.sports || [];
+  if ($("#labSportPills")) {
+    $("#labSportPills").innerHTML = [
+      `<button class="sp-pill ${state.labSport === "ALL" ? "active" : ""}" data-lsport="ALL">All Sports</button>`,
+      ...sports.map((sp) => `<button class="sp-pill ${state.labSport === sp.id ? "active" : ""}" data-lsport="${esc(sp.id)}">${sportLogoHtml(sp.id)}<span>${esc(sp.name)}</span></button>`)
+    ].join("");
+    $$("#labSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
+      state.labSport = btn.dataset.lsport;
+      renderLab();
+    }));
+  }
+
+  // Sync Subcategory dropdown & filter controls
+  state.labSubcat = buildSubcatSelectOptions($("#labSubcatFilter"), state.labSport, state.labCat, state.labSubcat);
+  if ($("#labTierFilter")) $("#labTierFilter").value = state.labTier;
+  if ($("#labSideFilter")) $("#labSideFilter").value = state.labSide;
+  $$("#labDateCtrl .seg").forEach((b) => b.classList.toggle("active", b.dataset.labdate === state.labDate));
+  $$("#labCatCtrl .seg").forEach((b) => b.classList.toggle("active", b.dataset.labcat === state.labCat));
+  $$("#labResCtrl .seg").forEach((b) => b.classList.toggle("active", b.dataset.labres === state.labRes));
+  $$("#labProfitModeCtrl .seg").forEach((b) => b.classList.toggle("active", b.dataset.pmode === state.labProfitMode));
+  $$("#labGroupCtrl .seg").forEach((b) => b.classList.toggle("active", b.dataset.lgroup === state.labCompareGroup));
+
+  const filteredPicks = getLabFilteredPicks(r);
+  const stats = summarizeSlice(filteredPicks, state.theta);
+
+  // Slice Summary Pill
+  const parts = [
+    state.labSport === "ALL" ? "All Sports" : state.labSport,
+    state.labSubcat !== "ALL" ? state.labSubcat : (state.labCat === "ALL" ? "All Markets" : (state.labCat === "PROP" ? "Player Props" : "Game Lines")),
+    state.labTier !== "ALL" ? state.labTier : null,
+    state.labSide !== "ALL" ? (state.labSide === "FAVORITE_EDGE" ? "Favorites" : "Underdogs") : null,
+    state.labDate === "ALL" ? "All Time" : state.labDate
+  ].filter(Boolean);
+  if ($("#labSliceSummary")) $("#labSliceSummary").textContent = `Viewing: ${parts.join(" · ")}${state.labSearch ? ` · "${state.labSearch}"` : ""}`;
+  if ($("#labSliceCountPill")) $("#labSliceCountPill").textContent = `${stats.settled} settled · ${stats.pending} pending`;
+
+  // Update Live KPI Strip for Active Slice!
+  $("#labRecord").textContent = `${stats.wins}-${stats.losses}${stats.voids ? `-${stats.voids}` : ""}`;
+  $("#labWinMeta").textContent = `${stats.winPct != null ? `${fmtPct(stats.winPct, 1)} Win Rate` : "No finals yet"} · ${stats.pending} Pending`;
+
+  $("#labRoi").innerHTML = stats.settled
+    ? `<span class="${stats.units >= 0 ? "pos" : "neg"}">${stats.units >= 0 ? "+" : ""}${stats.units.toFixed(2)}u</span>`
+    : "0.00u";
+  $("#labRoiSub").textContent = stats.flatRoi != null
+    ? `${fmtSignedPct(stats.flatRoi, 1)} Flat ROI (net of ${state.theta} fee)`
+    : `Flat 1u/pick net of ${state.theta} fee`;
+
+  $("#labClv").innerHTML = stats.avgClv != null
+    ? `<span class="${stats.avgClv >= 0 ? "pos" : "neg"}">${fmtSignedPct(stats.avgClv, 2)}</span>`
+    : "-";
+  if ($("#labClvSub")) {
+    $("#labClvSub").textContent = stats.clvBeatPct != null
+      ? `Beat closing price on ${fmtPct(stats.clvBeatPct, 0)} of graded picks`
+      : "Compares entry ask vs. pre-game close";
+  }
+
+  if ($("#labStreak")) {
+    $("#labStreak").innerHTML = stats.streakLabel !== "-"
+      ? `<span class="${stats.streakPos ? "pos" : "neg"}">${esc(stats.streakLabel)}</span>`
+      : "-";
+  }
+  if ($("#labStreakSub")) {
+    $("#labStreakSub").textContent = stats.avgEdge != null
+      ? `Avg locked net edge: ${fmtSignedPct(stats.avgEdge, 1)}`
+      : "Current settled streak & avg edge";
+  }
+
+  // Render active sub-tab
+  if (state.labSubtab === "OVERVIEW") {
+    renderLabProfitChart(stats);
+    renderLabCompareExplorer(filteredPicks);
+    renderLabAccuracyCheck(stats);
+  } else if (state.labSubtab === "BREAKDOWN") {
+    renderLabBreakdownPane(r, filteredPicks);
+  } else if (state.labSubtab === "LEDGER") {
+    renderLabLedgerPane(filteredPicks);
+  } else {
+    renderLabEnginePane(r);
+  }
 }
 
 /* ==================== EVENTS & BOOT ==================== */
@@ -1858,24 +2237,57 @@ function bindEvents() {
     state.matchupSortBy = e.target.value;
     renderMatchups();
   });
+  $$("#labSubtabCtrl .lab-subtab").forEach((btn) => btn.addEventListener("click", () => {
+    state.labSubtab = btn.dataset.labtab;
+    renderLab();
+  }));
+  $$("#labDateCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    state.labDate = btn.dataset.labdate;
+    renderLab();
+  }));
+  $$("#labCatCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    state.labCat = btn.dataset.labcat;
+    state.labSubcat = "ALL";
+    renderLab();
+  }));
+  $$("#labResCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    state.labRes = btn.dataset.labres;
+    renderLab();
+  }));
+  $$("#labProfitModeCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    state.labProfitMode = btn.dataset.pmode;
+    renderLab();
+  }));
+  $$("#labGroupCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    state.labCompareGroup = btn.dataset.lgroup;
+    renderLab();
+  }));
+  $("#labSubcatFilter")?.addEventListener("change", (e) => {
+    state.labSubcat = e.target.value;
+    renderLab();
+  });
+  $("#labTierFilter")?.addEventListener("change", (e) => {
+    state.labTier = e.target.value;
+    renderLab();
+  });
+  $("#labSideFilter")?.addEventListener("change", (e) => {
+    state.labSide = e.target.value;
+    renderLab();
+  });
+  $("#labSearchInput")?.addEventListener("input", (e) => {
+    state.labSearch = e.target.value;
+    renderLab();
+  });
+  $("#labResetFiltersBtn")?.addEventListener("click", () => {
+    state.labSport = "ALL"; state.labDate = "ALL"; state.labCat = "ALL";
+    state.labSubcat = "ALL"; state.labTier = "ALL"; state.labSide = "ALL";
+    state.labRes = "ALL"; state.labSearch = "";
+    if ($("#labSearchInput")) $("#labSearchInput").value = "";
+    renderLab();
+  });
+  $("#labExportCsvBtn")?.addEventListener("click", exportLabCsv);
   $("#labSubcatSort")?.addEventListener("change", (e) => {
     state.labSubcatSort = e.target.value;
-    renderLab();
-  });
-  $("#labLedgerSportFilter")?.addEventListener("change", (e) => {
-    state.labLedgerSport = e.target.value;
-    renderLab();
-  });
-  $("#labLedgerCatFilter")?.addEventListener("change", (e) => {
-    state.labLedgerCat = e.target.value;
-    renderLab();
-  });
-  $("#labLedgerSubcatFilter")?.addEventListener("change", (e) => {
-    state.labLedgerSubcat = e.target.value;
-    renderLab();
-  });
-  $("#labLedgerResFilter")?.addEventListener("change", (e) => {
-    state.labLedgerRes = e.target.value;
     renderLab();
   });
   $("#labLedgerSort")?.addEventListener("change", (e) => {
