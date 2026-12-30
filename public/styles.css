@@ -1981,3 +1981,61 @@ input[type="range"]::-moz-range-thumb {
     width: 118px;
   }
 }
+
+
+/* ========================= V4.8.0 PROJECTION ACCURACY STUDIO ========================= */
+
+.acc-mode-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.acc-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  letter-spacing: 0.04em;
+  padding: 3px 8px;
+  border-radius: 999px;
+  white-space: nowrap;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+.acc-pill.bullseye {
+  background: rgba(52, 211, 153, 0.18);
+  color: var(--mint);
+  border: 1px solid rgba(52, 211, 153, 0.45);
+}
+.acc-pill.close {
+  background: rgba(168, 85, 247, 0.18);
+  color: var(--amethyst-hi);
+  border: 1px solid rgba(168, 85, 247, 0.42);
+}
+.acc-pill.off {
+  background: rgba(148, 163, 184, 0.12);
+  color: var(--muted);
+  border: 1px solid var(--border);
+}
+.proj-inline-sub {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--amethyst-hi);
+  margin-top: 2px;
+}
+.acc-dot {
+  cursor: pointer;
+  transition: r 0.12s ease;
+}
+.acc-dot:hover {
+  stroke: #FFF;
+  stroke-width: 2;
+}
+
+@media (max-width: 820px) {
+  .acc-mode-bar {
+    gap: 8px;
+  }
+}

@@ -455,6 +455,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
       trainKey: `NHL|${dateIso}|${espnId || `${awayAbbr}_${homeAbbr}`}`,
       dateIso, sport: "NHL", espnId, matchup: matchupStr, homeTeam, awayTeam,
       rawHomeProb: r4(pois.pHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin: projGoalDiff,
+      projAwayScore: projScore.away, projHomeScore: projScore.home, projTotal: projScore.total,
       pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null,
       features: featureVec, startMs
     });

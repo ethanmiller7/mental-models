@@ -379,8 +379,8 @@ export async function runUniversalLockEngine(db, {
             matchup, pick_label, player_name, stat_type, side, line_val,
             tier_at_lock, signal_category, model_prob, entry_ask, close_ask,
             net_edge_at_lock, features_json, generation_num, result, final_score,
-            start_ms, locked_at, graded_at, lock_reason
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', '', ?, ?, NULL, ?)`
+            start_ms, locked_at, graded_at, lock_reason, proj_mu, proj_score
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', '', ?, ?, NULL, ?, ?, ?)`
         ).bind(
           recKey, dateIso, sp, s.marketCat || "GAME_LINE", s.marketType || "ML",
           s.espnId || "", s.pmSlug || "", s.matchup || "", s.pickLabel || "",
@@ -388,7 +388,9 @@ export async function runUniversalLockEngine(db, {
           s.lineVal != null && isFinite(Number(s.lineVal)) ? Number(s.lineVal) : null,
           cls.tier, cls.category, r4(s.modelProb), r4(ask), r4(ask),
           cls.netEdge, JSON.stringify(s.featureVec || {}), genNum,
-          Number(s.startMs || 0), nowMs, lInfo.lockReason
+          Number(s.startMs || 0), nowMs, lInfo.lockReason,
+          s.projMu != null && isFinite(Number(s.projMu)) ? Number(s.projMu) : null,
+          s.projScore?.display || (s.marketCat === "PROP" && s.projMu != null ? `Proj ${Number(s.projMu).toFixed(1)} ${s.statType || ""}`.trim() : "")
         )
       );
       // Immediately mark slot locked so even same-scan duplicates are impossible!

@@ -406,6 +406,7 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
       trainKey: `NFL|${dateIso}|${espnId || `${awayAbbr}_${homeAbbr}`}`,
       dateIso, sport: "NFL", espnId, matchup: matchupStr, homeTeam, awayTeam,
       rawHomeProb: r4(rawHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin,
+      projAwayScore: projScore.away, projHomeScore: projScore.home, projTotal: projScore.total,
       pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null, features: featureVec, startMs
     });
 

@@ -119,9 +119,12 @@ export async function ensureSchema(db) {
       raw_home_prob REAL NOT NULL, cal_home_prob REAL NOT NULL, proj_home_margin REAL NOT NULL,
       pm_home_close REAL, features_json TEXT NOT NULL DEFAULT '{}',
       home_won INTEGER, actual_home_margin INTEGER,
+      proj_away_score REAL, proj_home_score REAL, proj_total REAL,
+      actual_away_score INTEGER, actual_home_score INTEGER, actual_total INTEGER,
       start_ms INTEGER NOT NULL DEFAULT 0, updated_at INTEGER NOT NULL, graded_at INTEGER
     )`),
     db.prepare("CREATE INDEX IF NOT EXISTS idx_train_sport_graded ON training_games(sport, graded_at)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_train_graded_at ON training_games(graded_at DESC)"),
     db.prepare(`CREATE TABLE IF NOT EXISTS model_generations (
       sport TEXT NOT NULL DEFAULT 'NBA', gen_num INTEGER NOT NULL,
       created_at INTEGER NOT NULL, settled_n INTEGER NOT NULL DEFAULT 0,
@@ -145,9 +148,22 @@ export async function ensureSchema(db) {
     "player_name TEXT DEFAULT ''",
     "stat_type TEXT DEFAULT ''",
     "side TEXT DEFAULT ''",
-    "signal_category TEXT DEFAULT 'FAVORITE_EDGE'"
+    "signal_category TEXT DEFAULT 'FAVORITE_EDGE'",
+    "proj_mu REAL",
+    "proj_score TEXT DEFAULT ''",
+    "actual_val REAL"
   ]) {
     try { await db.prepare(`ALTER TABLE public_record ADD COLUMN ${colDef}`).run(); } catch {}
+  }
+  for (const colDef of [
+    "proj_away_score REAL",
+    "proj_home_score REAL",
+    "proj_total REAL",
+    "actual_away_score INTEGER",
+    "actual_home_score INTEGER",
+    "actual_total INTEGER"
+  ]) {
+    try { await db.prepare(`ALTER TABLE training_games ADD COLUMN ${colDef}`).run(); } catch {}
   }
 
   // Seed Gen 1 baselines for every active sport (NBA & MCBB) without touching existing records
@@ -294,17 +310,24 @@ export async function saveSportSlateSnapshot(db, sport, dateIso, { matchups, sig
   ];
 
   for (const tg of (trainingGames || [])) {
+    const pAway = tg.projAwayScore != null && isFinite(Number(tg.projAwayScore)) ? Number(tg.projAwayScore) : null;
+    const pHome = tg.projHomeScore != null && isFinite(Number(tg.projHomeScore)) ? Number(tg.projHomeScore) : null;
+    const pTot = tg.projTotal != null && isFinite(Number(tg.projTotal)) ? Number(tg.projTotal) : null;
     stmts.push(db.prepare(
       `INSERT INTO training_games (
         train_key, date_iso, sport, espn_id, matchup, home_team, away_team,
         raw_home_prob, cal_home_prob, proj_home_margin, pm_home_close,
+        proj_away_score, proj_home_score, proj_total,
         features_json, start_ms, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
       ON CONFLICT(train_key) DO UPDATE SET
         raw_home_prob = excluded.raw_home_prob,
         cal_home_prob = excluded.cal_home_prob,
         proj_home_margin = excluded.proj_home_margin,
         pm_home_close = COALESCE(excluded.pm_home_close, training_games.pm_home_close),
+        proj_away_score = COALESCE(excluded.proj_away_score, training_games.proj_away_score),
+        proj_home_score = COALESCE(excluded.proj_home_score, training_games.proj_home_score),
+        proj_total = COALESCE(excluded.proj_total, training_games.proj_total),
         features_json = excluded.features_json,
         updated_at = excluded.updated_at
       WHERE training_games.graded_at IS NULL`
@@ -312,6 +335,7 @@ export async function saveSportSlateSnapshot(db, sport, dateIso, { matchups, sig
       tg.trainKey, dateIso, tg.sport, tg.espnId || "", tg.matchup, tg.homeTeam, tg.awayTeam,
       Number(tg.rawHomeProb), Number(tg.calHomeProb), Number(tg.projHomeMargin),
       tg.pmHomeClose != null && isFinite(Number(tg.pmHomeClose)) ? Number(tg.pmHomeClose) : null,
+      pAway, pHome, pTot,
       JSON.stringify(tg.features || {}), Number(tg.startMs || 0), now
     ));
   }
@@ -489,7 +513,7 @@ function finalizeBucket(b, cal = null) {
 }
 
 export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
-  const [recRes, allTimeAgg, slateSizesRes, gensRes, trainBySportRes, catCalMap, quota] = await Promise.all([
+  const [recRes, allTimeAgg, slateSizesRes, gradedGamesRes, gensRes, trainBySportRes, catCalMap, quota] = await Promise.all([
     db.prepare("SELECT * FROM public_record ORDER BY locked_at DESC LIMIT 1500").all(),
     db.prepare(
       `SELECT
@@ -504,6 +528,7 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
        FROM public_record`
     ).first(),
     db.prepare("SELECT key, LENGTH(value) AS bytes, updated_at FROM kv_state WHERE key LIKE 'SLATE_%'").all(),
+    db.prepare("SELECT train_key, date_iso, sport, matchup, home_team, away_team, cal_home_prob, proj_home_margin, proj_away_score, proj_home_score, proj_total, pm_home_close, home_won, actual_home_margin, actual_away_score, actual_home_score, actual_total, graded_at FROM training_games WHERE graded_at IS NOT NULL AND home_won IS NOT NULL ORDER BY graded_at DESC LIMIT 600").all(),
     db.prepare("SELECT * FROM model_generations ORDER BY sport ASC, gen_num ASC LIMIT 80").all(),
     db.prepare(
       `SELECT sport,
@@ -683,7 +708,31 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
     lockReason: r.lock_reason || "LINEUP_WINDOW",
     lockedAt: Number(r.locked_at || 0),
     gradedAt: r.graded_at != null ? Number(r.graded_at) : null,
+    projMu: r.proj_mu != null && isFinite(Number(r.proj_mu)) ? Number(r.proj_mu) : null,
+    projScore: r.proj_score || "",
+    actualVal: r.actual_val != null && isFinite(Number(r.actual_val)) ? Number(r.actual_val) : null,
     result: r.result, finalScore: r.final_score || ""
+  }));
+
+  const gradedGames = (gradedGamesRes?.results || []).map((g) => ({
+    trainKey: g.train_key,
+    date: g.date_iso,
+    sport: String(g.sport || "NBA").toUpperCase(),
+    matchup: g.matchup,
+    homeTeam: g.home_team,
+    awayTeam: g.away_team,
+    calHomeProb: Number(g.cal_home_prob || 0.5),
+    projHomeMargin: g.proj_home_margin != null ? Number(g.proj_home_margin) : null,
+    projAwayScore: g.proj_away_score != null ? Number(g.proj_away_score) : null,
+    projHomeScore: g.proj_home_score != null ? Number(g.proj_home_score) : null,
+    projTotal: g.proj_total != null ? Number(g.proj_total) : null,
+    pmHomeClose: g.pm_home_close != null ? Number(g.pm_home_close) : null,
+    homeWon: g.home_won != null ? Number(g.home_won) : null,
+    actualHomeMargin: g.actual_home_margin != null ? Number(g.actual_home_margin) : null,
+    actualAwayScore: g.actual_away_score != null ? Number(g.actual_away_score) : null,
+    actualHomeScore: g.actual_home_score != null ? Number(g.actual_home_score) : null,
+    actualTotal: g.actual_total != null ? Number(g.actual_total) : null,
+    gradedAt: g.graded_at != null ? Number(g.graded_at) : null
   }));
 
   const fullSlateBySport = {};
@@ -737,6 +786,6 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
       modelBrier: fullSlateBySport.NBA?.modelBrier ?? null,
       polyBrier: fullSlateBySport.NBA?.polyBrier ?? null
     },
-    quota, generations, recentPicks
+    quota, generations, recentPicks, gradedGames
   };
 }

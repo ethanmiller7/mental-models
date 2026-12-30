@@ -236,6 +236,7 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
       trainKey: `CFB|${dateIso}|${espnId || `${awayId}_${homeId}`}`,
       dateIso, sport: "CFB", espnId, matchup: matchupStr, homeTeam, awayTeam,
       rawHomeProb: r4(rawHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin,
+      projAwayScore: projScore.away, projHomeScore: projScore.home, projTotal: projScore.total,
       pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null, features: featureVec, startMs
     });
 

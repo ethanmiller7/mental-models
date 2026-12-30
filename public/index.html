@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.7.0" />
+  <link rel="stylesheet" href="/styles.css?v=4.8.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -567,6 +567,7 @@
             </div>
             <div class="lab-subtabs" id="labSubtabCtrl" role="tablist" aria-label="Results Sections">
               <button class="lab-subtab active" data-labtab="OVERVIEW">Overview &amp; Charts</button>
+              <button class="lab-subtab" data-labtab="ACCURACY">🎯 Accuracy</button>
               <button class="lab-subtab" data-labtab="BREAKDOWN">Full Breakdown</button>
               <button class="lab-subtab" data-labtab="LEDGER">Pick Ledger</button>
               <button class="lab-subtab" data-labtab="ENGINE">Engine &amp; Learning</button>
@@ -693,6 +694,98 @@
                 </div>
                 <p class="plain-note" style="margin-top:-4px;">Compares what the model predicted would win against what actually won in each confidence bracket.</p>
                 <div class="accuracy-bands-wrap" id="labCalSvg"></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- ==================== SUB-TAB 1B: HOW CLOSE WAS IT? (PROJECTION ACCURACY) ==================== -->
+          <div class="lab-pane hidden" id="labPane-ACCURACY">
+            <div class="acc-mode-bar">
+              <div class="seg-ctrl" id="labAccScopeCtrl">
+                <button class="seg active" data-accscope="GAMES">All Games (Full Slate)</button>
+                <button class="seg" data-accscope="PICKS">Locked Picks &amp; Props</button>
+              </div>
+              <div class="seg-ctrl" id="labAccMetricCtrl">
+                <button class="seg active" data-accmetric="MARGIN">Margin Accuracy</button>
+                <button class="seg" data-accmetric="TOTAL">Total Points / Goals</button>
+              </div>
+              <select id="labAccSort" class="sort-select mono" aria-label="Sort Accuracy Table">
+                <option value="NEWEST" selected>Sort: Newest First</option>
+                <option value="CLOSEST">Sort: Closest Bullseyes</option>
+                <option value="BIGGEST_MISS">Sort: Biggest Misses</option>
+              </select>
+            </div>
+
+            <div class="kpi-strip">
+              <div class="kpi-box">
+                <div class="kpi-lbl">Avg Miss (MAE)</div>
+                <div class="kpi-val mono" id="accKpiMae">—</div>
+                <div class="kpi-sub" id="accKpiMaeSub">Average distance from actual result</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-lbl">Directional Bias</div>
+                <div class="kpi-val mono" id="accKpiBias">—</div>
+                <div class="kpi-sub" id="accKpiBiasSub">Checks if projections skew high or low</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-lbl">Bullseye / Close Rate</div>
+                <div class="kpi-val mono pos" id="accKpiClose">—</div>
+                <div class="kpi-sub" id="accKpiCloseSub">Landed right on or near target</div>
+              </div>
+              <div class="kpi-box">
+                <div class="kpi-lbl" id="accKpiFourthLbl">Straight-Up Winner %</div>
+                <div class="kpi-val mono" id="accKpiFourth">—</div>
+                <div class="kpi-sub" id="accKpiFourthSub">How often model's favorite won outright</div>
+              </div>
+            </div>
+
+            <div class="results-vis-grid">
+              <div class="vis-card">
+                <div class="vis-card-head">
+                  <div>
+                    <div class="mini-lbl" id="accScatterEyebrow">PROJECTED VS. ACTUAL SCATTER</div>
+                    <h3 id="accScatterTitle">How Close Were Model Projections?</h3>
+                  </div>
+                  <span class="mono muted" id="accScatterMeta">Hover or tap any dot</span>
+                </div>
+                <div class="sim-svg-wrap chart-stage" id="accScatterSvg"></div>
+              </div>
+
+              <div class="vis-card">
+                <div class="vis-card-head">
+                  <div>
+                    <div class="mini-lbl" id="accGroupEyebrow">ACCURACY BY LEAGUE</div>
+                    <h3 id="accGroupTitle">Avg Miss &amp; Benchmark by Sport</h3>
+                  </div>
+                  <span class="mono muted" id="accGroupMeta">Click any row to filter</span>
+                </div>
+                <div class="compare-bars-wrap" id="accGroupBars"></div>
+              </div>
+            </div>
+
+            <div class="vis-card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">SIDE-BY-SIDE PROJECTION AUDIT</div>
+                  <h3 id="accTableTitle">Projected vs. Actual Results</h3>
+                </div>
+                <span class="mono muted" id="accTableCount">0 graded</span>
+              </div>
+              <div class="table-wrap">
+                <table class="data-table">
+                  <thead>
+                    <tr id="accTableHeadRow">
+                      <th>Sport</th>
+                      <th>Date</th>
+                      <th>Matchup / Pick</th>
+                      <th class="num">Projected</th>
+                      <th class="num">Actual Final</th>
+                      <th class="num">Miss</th>
+                      <th>Closeness</th>
+                    </tr>
+                  </thead>
+                  <tbody id="accTableBody"></tbody>
+                </table>
               </div>
             </div>
           </div>
@@ -884,6 +977,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.7.0"></script>
+  <script type="module" src="/app.js?v=4.8.0"></script>
 </body>
 </html>

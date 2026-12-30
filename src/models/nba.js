@@ -688,6 +688,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         rawHomeProb: r4(rawHomeWin),
         calHomeProb: r4(calHomeWin),
         projHomeMargin,
+        projAwayScore: projScore.away, projHomeScore: projScore.home, projTotal: projScore.total,
         pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null,
         features: featureVec,
         startMs

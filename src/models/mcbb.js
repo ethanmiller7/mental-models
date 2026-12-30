@@ -271,6 +271,7 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
       trainKey: `MCBB|${dateIso}|${espnId || `${awayId}_${homeId}`}`,
       dateIso, sport: "MCBB", espnId, matchup: matchupStr, homeTeam, awayTeam,
       rawHomeProb: r4(rawHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin,
+      projAwayScore: projScore.away, projHomeScore: projScore.home, projTotal: projScore.total,
       pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null,
       features: featureVec, startMs
     });

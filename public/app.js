@@ -1,5 +1,5 @@
 /**
- * public/app.js - Mental Models V4.7.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V4.8.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
@@ -42,6 +42,9 @@ const state = {
   showMath: false,
   selectedGen: null,
   labSubtab: "OVERVIEW",
+  labAccScope: "GAMES",
+  labAccMetric: "MARGIN",
+  labAccSort: "NEWEST",
   labSport: "ALL",
   labDate: "ALL",
   labCat: "ALL",
@@ -2941,7 +2944,15 @@ function renderLabLedgerPane(picks) {
       <td class="num mono ${p.clv != null ? (p.clv >= 0 ? "pos" : "neg") : "muted"}">${p.clv != null ? fmtSignedPct(p.clv, 1) : "—"}</td>
       <td class="mono">${(() => {
         const sd = formatSettledScoreDetail(p);
-        return `<div class="score-cell-wrap"><span class="score-main">${esc(sd.main)}</span>${sd.diff ? `<span class="score-diff-pill ${sd.tone}">${esc(sd.diff)}</span>` : ""}</div>`;
+        let projLine = "";
+        if (p.projMu != null && isFinite(p.projMu)) {
+          if (p.marketCat === "PROP") projLine = `Proj ${p.projMu.toFixed(1)} ${p.statType || ""}`.trim();
+          else if (p.marketType === "Total") projLine = `Proj Tot ${p.projMu.toFixed(1)}`;
+          else projLine = p.projScore || `Proj ${p.projMu >= 0 ? "+" : ""}${p.projMu.toFixed(1)}`;
+        } else if (p.projScore) {
+          projLine = p.projScore;
+        }
+        return `<div class="score-cell-wrap"><span class="score-main">${esc(sd.main)}</span>${sd.diff ? `<span class="score-diff-pill ${sd.tone}">${esc(sd.diff)}</span>` : ""}${projLine ? `<span class="proj-inline-sub">${esc(projLine)}</span>` : ""}</div>`;
       })()}</td>
       <td class="${rCls}">${esc(p.result)}</td>
       <td class="num mono">${retHtml}</td>
@@ -2952,6 +2963,361 @@ function renderLabLedgerPane(picks) {
     if ($("#labSearchInput")) $("#labSearchInput").value = state.labSearch;
     renderLab();
   }));
+}
+
+/* ---------- SUB-TAB 1B: HOW CLOSE WAS IT? (PROJECTION ACCURACY STUDIO) ---------- */
+
+function getAccuracyThresholds(sport, metric, statType = "") {
+  const sp = String(sport || "NBA").toUpperCase();
+  const st = String(statType || "").toUpperCase();
+  if (metric === "PROP") {
+    if (st === "PASS YDS") return { bull: 20, close: 40, unit: "yds" };
+    if (st === "RUSH YDS" || st === "REC YDS") return { bull: 10, close: 22, unit: "yds" };
+    if (st === "PRA") return { bull: 3.5, close: 7.0, unit: "PRA" };
+    if (st === "PTS") return { bull: 2.5, close: 5.5, unit: "pts" };
+    if (st === "SAVES") return { bull: 2.5, close: 5.0, unit: "sv" };
+    if (st === "REB" || st === "AST" || st === "RECEPTIONS") return { bull: 1.2, close: 2.5, unit: statType || "stat" };
+    return { bull: 0.75, close: 1.5, unit: statType || "stat" };
+  }
+  if (sp === "NHL") return { bull: 1.0, close: 2.0, unit: "goals" };
+  if (sp === "TENNIS") return { bull: 0.5, close: 1.5, unit: "sets" };
+  if (sp === "CFB") return { bull: 4.5, close: 9.5, unit: "pts" };
+  if (sp === "NFL") return { bull: 3.5, close: 7.5, unit: "pts" };
+  return { bull: 3.5, close: 7.5, unit: "pts" };
+}
+
+function renderAccScatterPlot(points, xLabel, yLabel, unitStr) {
+  const box = $("#accScatterSvg");
+  const meta = $("#accScatterMeta");
+  if (!box) return;
+  if (!points.length) {
+    if (meta) meta.textContent = "0 graded points";
+    box.innerHTML = `<div style="padding:28px 12px;text-align:center;color:var(--muted);font-size:13px;">
+      Projected vs. Actual points will appear here automatically as games and props finish!
+    </div>`;
+    return;
+  }
+
+  const shown = points.slice(0, 260);
+  if (meta) meta.textContent = `${shown.length} graded · Dashed line = exact hit · Hover any dot`;
+
+  const allVals = shown.flatMap((p) => [p.proj, p.actual]);
+  const loRaw = Math.min(...allVals);
+  const hiRaw = Math.max(...allVals);
+  const span = Math.max(2, hiRaw - loRaw);
+  const lo = loRaw - span * 0.08;
+  const hi = hiRaw + span * 0.08;
+
+  const W = 540, H = 240, padL = 48, padR = 20, padT = 18, padB = 34;
+  const sx = (v) => padL + ((v - lo) / (hi - lo || 1)) * (W - padL - padR);
+  const sy = (v) => padT + (1 - ((v - lo) / (hi - lo || 1))) * (H - padT - padB);
+
+  const dotsSvg = shown.map((p, idx) => {
+    const col = p.tier === "bullseye" ? "#34D399" : (p.tier === "close" ? "#A855F7" : "#64748B");
+    const rad = p.tier === "bullseye" ? 5.2 : 4.2;
+    return `<circle class="acc-dot" data-acc-idx="${idx}" cx="${sx(p.proj).toFixed(1)}" cy="${sy(p.actual).toFixed(1)}" r="${rad}" fill="${col}" fill-opacity="0.88" stroke="#070911" stroke-width="1.2"/>`;
+  }).join("");
+
+  box.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+    <line x1="${sx(lo).toFixed(1)}" y1="${sy(lo).toFixed(1)}" x2="${sx(hi).toFixed(1)}" y2="${sy(hi).toFixed(1)}" stroke="#34D399" stroke-width="1.6" stroke-dasharray="5 4" opacity="0.78"/>
+    <text x="${(W - padR - 4).toFixed(1)}" y="${(padT + 12).toFixed(1)}" text-anchor="end" fill="#34D399" font-size="10" font-family="IBM Plex Mono">Exact Hit (Proj = Actual)</text>
+    ${dotsSvg}
+    <text x="${padL - 6}" y="${padT + 4}" text-anchor="end" fill="#7C8CA3" font-size="10" font-family="IBM Plex Mono">${hi.toFixed(0)}</text>
+    <text x="${padL - 6}" y="${H - padB + 4}" text-anchor="end" fill="#7C8CA3" font-size="10" font-family="IBM Plex Mono">${lo.toFixed(0)}</text>
+    <text x="${(W / 2).toFixed(1)}" y="${H - 8}" text-anchor="middle" fill="#8492A8" font-size="10.5" font-family="IBM Plex Mono">${esc(xLabel)} → (Actual on Vertical Axis)</text>
+  </svg>
+  <div class="chart-tooltip hidden" id="accScatterTooltip"></div>`;
+
+  const tip = box.querySelector("#accScatterTooltip");
+  box.querySelectorAll("[data-acc-idx]").forEach((dot) => {
+    const show = (ev) => {
+      const p = shown[Number(dot.dataset.accIdx)];
+      if (!p || !tip) return;
+      const errSigned = p.actual - p.proj;
+      tip.innerHTML = `
+        <div class="ct-head">
+          <span class="league-chip">${sportLogoHtml(p.sport)}<span>${esc(p.sport)}</span></span>
+          <span class="acc-pill ${p.tier}">${p.tier === "bullseye" ? "🎯 BULLSEYE" : (p.tier === "close" ? "✓ CLOSE" : "OFF")}</span>
+        </div>
+        <div class="ct-title">${esc(p.title)}</div>
+        <div class="ct-sub">${esc(p.sub || p.date)}</div>
+        <div class="ct-grid">
+          <div class="ct-stat"><span class="ct-stat-lbl">Projected</span><span class="ct-stat-val" style="color:var(--amethyst-hi)">${esc(p.projDisp)}</span></div>
+          <div class="ct-stat"><span class="ct-stat-lbl">Actual</span><span class="ct-stat-val">${esc(p.actDisp)}</span></div>
+        </div>
+        <div class="ct-sub mono">Miss: <strong class="${p.tier === "bullseye" ? "pos" : "muted"}">${errSigned >= 0 ? "+" : ""}${errSigned.toFixed(1)} ${esc(p.unit || unitStr)}</strong> (abs ${Math.abs(errSigned).toFixed(1)})</div>
+      `;
+      tip.classList.remove("hidden");
+      const rect = box.getBoundingClientRect();
+      const clientX = ev.touches?.[0]?.clientX ?? ev.clientX;
+      const relX = clientX - rect.left;
+      const flipLeft = relX > rect.width * 0.52;
+      tip.style.left = `${Math.max(8, Math.min(rect.width - 240, flipLeft ? relX - 236 : relX + 14))}px`;
+      tip.style.top = "10px";
+    };
+    dot.addEventListener("mouseenter", show);
+    dot.addEventListener("touchstart", show, { passive: true });
+    dot.addEventListener("mouseleave", () => tip?.classList.add("hidden"));
+  });
+}
+
+function renderLabAccuracyPane(r, filteredPicks) {
+  const isGames = state.labAccScope === "GAMES";
+  $$("#labAccScopeCtrl .seg").forEach((b) => b.classList.toggle("active", b.dataset.accscope === state.labAccScope));
+  $$("#labAccMetricCtrl .seg").forEach((b) => b.classList.toggle("active", b.dataset.accmetric === state.labAccMetric));
+  $("#labAccMetricCtrl")?.classList.toggle("hidden", !isGames);
+  if ($("#labAccSort")) $("#labAccSort").value = state.labAccSort;
+
+  const todayIso = state.board?.dateIso || getClientCstDateIso();
+  const nowMs = Date.now();
+  const q = state.labSearch.trim().toLowerCase();
+  const qbs = r.quantBrains || {};
+
+  // ==================== MODE A: ALL GAMES (FULL SLATE — INCLUDING PASS GAMES!) ====================
+  if (isGames) {
+    const rawGames = Array.isArray(r.gradedGames) ? r.gradedGames : [];
+    const wantTotal = state.labAccMetric === "TOTAL";
+    const games = rawGames.filter((g) => {
+      if (state.labSport !== "ALL" && g.sport !== state.labSport) return false;
+      if (state.labDate === "TODAY" && g.date !== todayIso) return false;
+      if (state.labDate === "7D" || state.labDate === "30D") {
+        const days = state.labDate === "7D" ? 7 : 30;
+        const gMs = g.gradedAt || Date.parse(`${g.date}T12:00:00Z`) || 0;
+        if (gMs && (nowMs - gMs) > days * 86400000) return false;
+      }
+      if (q && !`${g.matchup} ${g.homeTeam} ${g.awayTeam} ${g.sport}`.toLowerCase().includes(q)) return false;
+      if (wantTotal) {
+        return g.projTotal != null && g.actualTotal != null && g.sport !== "TENNIS";
+      }
+      return g.projHomeMargin != null && g.actualHomeMargin != null;
+    });
+
+    const evalRows = games.map((g) => {
+      const th = getAccuracyThresholds(g.sport, wantTotal ? "TOTAL" : "MARGIN");
+      const proj = wantTotal ? Number(g.projTotal) : Number(g.projHomeMargin);
+      const actual = wantTotal ? Number(g.actualTotal) : Number(g.actualHomeMargin);
+      const absErr = Math.abs(actual - proj);
+      const signedErr = actual - proj;
+      const tier = absErr <= th.bull ? "bullseye" : (absErr <= th.close ? "close" : "off");
+      const favWon = (g.calHomeProb >= 0.5 && g.homeWon === 1) || (g.calHomeProb < 0.5 && g.homeWon === 0);
+      const hasScores = g.projAwayScore != null && g.projHomeScore != null && g.actualAwayScore != null && g.actualHomeScore != null;
+      const projDisp = wantTotal
+        ? `${proj.toFixed(1)}`
+        : (hasScores ? `${g.projAwayScore}–${g.projHomeScore} (${proj >= 0 ? "+" : ""}${proj.toFixed(1)})` : `${proj >= 0 ? "+" : ""}${proj.toFixed(1)} HME`);
+      const actDisp = wantTotal
+        ? `${actual}`
+        : (hasScores ? `${g.actualAwayScore}–${g.actualHomeScore} (${actual >= 0 ? "+" : ""}${actual})` : `${actual >= 0 ? "+" : ""}${actual} HME`);
+      return {
+        ...g, proj, actual, absErr, signedErr, tier, favWon, unit: th.unit,
+        title: g.matchup, sub: `${g.date} · ${wantTotal ? "Game Total" : "Home Margin"}`,
+        projDisp, actDisp
+      };
+    });
+
+    const n = evalRows.length;
+    const mae = n ? (evalRows.reduce((a, b) => a + b.absErr, 0) / n) : null;
+    const bias = n ? (evalRows.reduce((a, b) => a + (b.proj - b.actual), 0) / n) : null;
+    const bullN = evalRows.filter((x) => x.tier === "bullseye").length;
+    const closeN = evalRows.filter((x) => x.tier === "bullseye" || x.tier === "close").length;
+    const suWins = evalRows.filter((x) => x.favWon).length;
+    const unitLbl = state.labSport === "NHL" ? "goals" : (state.labSport === "TENNIS" ? "sets" : "pts");
+    const brainMae = state.labSport !== "ALL" ? (qbs[state.labSport]?.backtest?.marginMae ?? qbs[state.labSport]?.backtest?.goalMae ?? null) : null;
+
+    $("#accKpiMae").textContent = mae != null ? `${mae.toFixed(2)} ${unitLbl}` : "—";
+    $("#accKpiMaeSub").textContent = !n
+      ? (wantTotal ? "Populates on games graded starting with v4.8" : "No graded games in this slice")
+      : (brainMae != null && !wantTotal ? `Backtest benchmark: ${brainMae} ${unitLbl} (${n} live games)` : `Across ${n} full-slate games (incl. PASS)`);
+
+    $("#accKpiBias").innerHTML = bias != null
+      ? `<span class="${Math.abs(bias) <= 1.2 ? "pos" : "muted"}">${bias >= 0 ? "+" : ""}${bias.toFixed(2)} ${unitLbl}</span>`
+      : "—";
+    $("#accKpiBiasSub").textContent = bias == null
+      ? "Checks if projections skew high or low"
+      : (Math.abs(bias) <= 1.2 ? "Spot-on unbiased center" : (bias > 0 ? "Projecting slightly higher than actual" : "Projecting slightly lower than actual"));
+
+    $("#accKpiClose").textContent = n ? `${fmtPct(closeN / n, 1)}` : "—";
+    $("#accKpiCloseSub").textContent = n ? `${bullN} 🎯 Bullseyes (${fmtPct(bullN / n, 0)}) · ${closeN}/${n} Close` : "Bullseye & Close hit rate";
+
+    $("#accKpiFourthLbl").textContent = "Straight-Up Winner %";
+    $("#accKpiFourth").textContent = n ? fmtPct(suWins / n, 1) : "—";
+    $("#accKpiFourthSub").textContent = n ? `${suWins}-${n - suWins} picking outright game winners` : "Full-slate winner accuracy";
+
+    $("#accScatterEyebrow").textContent = wantTotal ? "FULL-SLATE PROJECTED VS. ACTUAL TOTAL" : "FULL-SLATE PROJECTED VS. ACTUAL MARGIN";
+    $("#accScatterTitle").textContent = wantTotal ? "Projected Total vs. Final Combined Score" : "Projected Home Margin vs. Actual Margin";
+    renderAccScatterPlot(evalRows, wantTotal ? "Projected Total" : "Projected Margin", "Actual", unitLbl);
+
+    // Group by Sport
+    $("#accGroupEyebrow").textContent = "ACCURACY BY LEAGUE · CLICK TO FILTER";
+    $("#accGroupTitle").textContent = wantTotal ? "Avg Total Miss by Sport" : "Avg Margin Miss & Winner % by Sport";
+    const bySp = new Map();
+    for (const row of evalRows) {
+      if (!bySp.has(row.sport)) bySp.set(row.sport, { sport: row.sport, errSum: 0, suW: 0, n: 0, bull: 0, unit: row.unit });
+      const b = bySp.get(row.sport);
+      b.errSum += row.absErr; b.n++;
+      if (row.favWon) b.suW++;
+      if (row.tier === "bullseye") b.bull++;
+    }
+    const spRows = Array.from(bySp.values()).sort((a, b) => b.n - a.n);
+    const gBox = $("#accGroupBars");
+    if (gBox) {
+      gBox.innerHTML = spRows.length ? spRows.map((s) => {
+        const sMae = s.errSum / s.n;
+        const wp = s.suW / s.n;
+        const btMae = qbs[s.sport]?.backtest?.marginMae ?? qbs[s.sport]?.backtest?.goalMae ?? null;
+        return `<button class="cmp-row" data-acc-sp="${esc(s.sport)}">
+          <div class="cmp-label">${sportLogoHtml(s.sport)}<span>${esc(s.sport)}</span></div>
+          <div class="cmp-bar-wrap">
+            <div class="cmp-meta-line mono">
+              <span>Winner ${fmtPct(wp, 1)} (${s.suW}-${s.n - s.suW})</span>
+              <span>${s.bull} 🎯 bullseyes</span>
+            </div>
+            <div class="sp-perf-bar-bg"><div class="sp-perf-bar-fill" style="width:${Math.max(10, wp * 100).toFixed(1)}%;background:${wp >= 0.58 ? "var(--mint)" : "var(--amethyst)"}"></div></div>
+          </div>
+          <div class="cmp-right mono">
+            <strong style="color:#FFF;font-size:13px;">±${sMae.toFixed(2)} ${esc(s.unit)}</strong>
+            <span class="muted" style="font-size:11px;">${btMae != null && !wantTotal ? `BT ±${btMae}` : `${s.n} games`}</span>
+          </div>
+        </button>`;
+      }).join("") : `<div class="empty-card" style="padding:18px;">${wantTotal ? "Total score accuracy builds automatically on games graded after v4.8 deploy." : "No graded full-slate games in this slice yet."}</div>`;
+      gBox.querySelectorAll("[data-acc-sp]").forEach((btn) => btn.addEventListener("click", () => {
+        const sp = btn.dataset.accSp;
+        state.labSport = state.labSport === sp ? "ALL" : sp;
+        renderLab();
+      }));
+    }
+
+    // Side-by-side table
+    const sorted = [...evalRows].sort((a, b) => {
+      if (state.labAccSort === "CLOSEST") return a.absErr - b.absErr;
+      if (state.labAccSort === "BIGGEST_MISS") return b.absErr - a.absErr;
+      return (Number(b.gradedAt || 0) - Number(a.gradedAt || 0)) || b.date.localeCompare(a.date);
+    });
+    $("#accTableTitle").textContent = wantTotal ? "Projected Total vs. Actual Final Total" : "Projected Score / Margin vs. Final Result";
+    $("#accTableCount").textContent = `${sorted.length} graded game${sorted.length === 1 ? "" : "s"}`;
+    $("#accTableBody").innerHTML = sorted.length ? sorted.slice(0, 120).map((row) => `
+      <tr>
+        <td><span class="league-chip">${sportLogoHtml(row.sport)}<span>${esc(row.sport)}</span></span></td>
+        <td class="mono">${esc(row.date)}</td>
+        <td><strong style="color:#FFF">${esc(row.matchup)}</strong><div class="muted" style="font-size:11px;">Model Fav ${row.favWon ? "Won ✓" : "Lost"} · Home Win ${fmtPct(row.calHomeProb, 0)}</div></td>
+        <td class="num mono" style="color:var(--amethyst-hi)">${esc(row.projDisp)}</td>
+        <td class="num mono" style="color:#FFF;font-weight:700;">${esc(row.actDisp)}</td>
+        <td class="num mono ${row.tier === "bullseye" ? "pos" : "muted"}">±${row.absErr.toFixed(1)} ${esc(row.unit)}</td>
+        <td><span class="acc-pill ${row.tier}">${row.tier === "bullseye" ? "🎯 BULLSEYE" : (row.tier === "close" ? "✓ CLOSE" : "OFF")}</span></td>
+      </tr>`).join("") : `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">${wantTotal ? "Full projected & final totals start populating automatically on every game graded after v4.8 deploy. Switch to <strong>Margin Accuracy</strong> to view existing graded games now!" : "No graded games match your filters yet."}</td></tr>`;
+    return;
+  }
+
+  // ==================== MODE B: LOCKED PICKS & PLAYER PROPS ACCURACY ====================
+  const extractActualFallback = (p) => {
+    if (p.actualVal != null && isFinite(p.actualVal)) return Number(p.actualVal);
+    const raw = String(p.finalScore || "");
+    if (p.marketCat === "PROP") {
+      const m = raw.match(/^(\d+(?:\.\d+)?)\s+/);
+      return m ? Number(m[1]) : null;
+    }
+    if (p.marketType === "Total") {
+      const m = raw.match(/^Total\s+(\d+(?:\.\d+)?)/i);
+      return m ? Number(m[1]) : null;
+    }
+    return null;
+  };
+
+  const propRows = filteredPicks
+    .filter((p) => (p.result === "Win" || p.result === "Loss") && p.projMu != null && isFinite(p.projMu))
+    .map((p) => {
+      const actual = extractActualFallback(p);
+      if (actual == null || !isFinite(actual)) return null;
+      const isProp = p.marketCat === "PROP";
+      const sub = isProp ? (p.statType || p.marketType) : p.marketType;
+      const th = getAccuracyThresholds(p.sport, isProp ? "PROP" : (sub === "Total" ? "TOTAL" : "MARGIN"), sub);
+      const proj = Number(p.projMu);
+      const absErr = Math.abs(actual - proj);
+      const tier = absErr <= th.bull ? "bullseye" : (absErr <= th.close ? "close" : "off");
+      return {
+        ...p, sub, proj, actual, absErr, tier, unit: th.unit,
+        title: p.pickLabel, subLabel: `${p.date} · ${p.matchup}`,
+        projDisp: `${proj.toFixed(1)} ${th.unit}`,
+        actDisp: `${actual} ${th.unit}`
+      };
+    })
+    .filter(Boolean);
+
+  const n = propRows.length;
+  const mae = n ? (propRows.reduce((a, b) => a + b.absErr, 0) / n) : null;
+  const bias = n ? (propRows.reduce((a, b) => a + (b.proj - b.actual), 0) / n) : null;
+  const bullN = propRows.filter((x) => x.tier === "bullseye").length;
+  const closeN = propRows.filter((x) => x.tier === "bullseye" || x.tier === "close").length;
+  const winN = propRows.filter((x) => x.result === "Win").length;
+
+  $("#accKpiMae").textContent = mae != null ? `±${mae.toFixed(2)}` : "—";
+  $("#accKpiMaeSub").textContent = n ? `Avg miss across ${n} locked picks with saved projections` : "Populates automatically on picks locked starting v4.8";
+  $("#accKpiBias").innerHTML = bias != null
+    ? `<span class="${Math.abs(bias) <= 1.0 ? "pos" : "muted"}">${bias >= 0 ? "+" : ""}${bias.toFixed(2)}</span>`
+    : "—";
+  $("#accKpiBiasSub").textContent = bias == null ? "Projected minus Actual" : (bias > 0.5 ? "Projections running slightly high" : (bias < -0.5 ? "Projections running slightly low" : "Well-centered projections"));
+  $("#accKpiClose").textContent = n ? fmtPct(closeN / n, 1) : "—";
+  $("#accKpiCloseSub").textContent = n ? `${bullN} 🎯 Bullseyes · ${closeN}/${n} Close` : "Bullseye & Close hit rate";
+  $("#accKpiFourthLbl").textContent = "Locked Pick Win %";
+  $("#accKpiFourth").textContent = n ? fmtPct(winN / n, 1) : "—";
+  $("#accKpiFourthSub").textContent = n ? `${winN}-${n - winN} on tracked picks` : "Win rate on projection-tracked picks";
+
+  $("#accScatterEyebrow").textContent = "LOCKED PICKS & PROPS · PROJECTED VS. ACTUAL";
+  $("#accScatterTitle").textContent = "Player Prop & Game Line Projection Accuracy";
+  renderAccScatterPlot(propRows.map((x) => ({ ...x, sub: x.subLabel })), "Model Projection", "Actual", "");
+
+  // Group by exact Stat / Market Type
+  $("#accGroupEyebrow").textContent = "ACCURACY BY STAT / MARKET · CLICK TO FILTER";
+  $("#accGroupTitle").textContent = "Avg Miss by Prop Stat & Game Line";
+  const byStat = new Map();
+  for (const row of propRows) {
+    const k = `${row.sport}|${row.sub}`;
+    if (!byStat.has(k)) byStat.set(k, { key: k, sport: row.sport, sub: row.sub, errSum: 0, closeN: 0, n: 0, unit: row.unit });
+    const b = byStat.get(k);
+    b.errSum += row.absErr; b.n++;
+    if (row.tier === "bullseye" || row.tier === "close") b.closeN++;
+  }
+  const stRows = Array.from(byStat.values()).sort((a, b) => b.n - a.n);
+  const gBox = $("#accGroupBars");
+  if (gBox) {
+    gBox.innerHTML = stRows.length ? stRows.map((s) => {
+      const sMae = s.errSum / s.n;
+      const cr = s.closeN / s.n;
+      return `<button class="cmp-row" data-acc-sub="${esc(s.sub)}">
+        <div class="cmp-label">${sportLogoHtml(s.sport)}<span>${esc(s.sport)} ${esc(s.sub)}</span></div>
+        <div class="cmp-bar-wrap">
+          <div class="cmp-meta-line mono"><span>${fmtPct(cr, 0)} Close/Bullseye</span><span>${s.n} picks</span></div>
+          <div class="sp-perf-bar-bg"><div class="sp-perf-bar-fill" style="width:${Math.max(10, cr * 100).toFixed(1)}%;background:${cr >= 0.6 ? "var(--mint)" : "var(--amethyst)"}"></div></div>
+        </div>
+        <div class="cmp-right mono">
+          <strong style="color:#FFF;font-size:13px;">±${sMae.toFixed(2)} ${esc(s.unit)}</strong>
+          <span class="muted" style="font-size:11px;">Avg Miss</span>
+        </div>
+      </button>`;
+    }).join("") : `<div class="empty-card" style="padding:18px;">Player prop &amp; locked line projections save automatically on every new pick locked starting with <strong>v4.8</strong>. Switch to <strong>All Games (Full Slate)</strong> to view your existing graded games right now!</div>`;
+    gBox.querySelectorAll("[data-acc-sub]").forEach((btn) => btn.addEventListener("click", () => {
+      const sub = btn.dataset.accSub;
+      state.labSubcat = state.labSubcat === sub ? "ALL" : sub;
+      renderLab();
+    }));
+  }
+
+  const sorted = [...propRows].sort((a, b) => {
+    if (state.labAccSort === "CLOSEST") return a.absErr - b.absErr;
+    if (state.labAccSort === "BIGGEST_MISS") return b.absErr - a.absErr;
+    return (Number(b.gradedAt || b.lockedAt || 0) - Number(a.gradedAt || a.lockedAt || 0));
+  });
+  $("#accTableTitle").textContent = "Locked Picks & Player Props — Projected vs. Actual";
+  $("#accTableCount").textContent = `${sorted.length} tracked pick${sorted.length === 1 ? "" : "s"}`;
+  $("#accTableBody").innerHTML = sorted.length ? sorted.slice(0, 120).map((row) => `
+    <tr>
+      <td><span class="league-chip">${sportLogoHtml(row.sport)}<span>${esc(row.sport)}</span></span></td>
+      <td class="mono">${esc(row.date)}</td>
+      <td><strong style="color:#FFF">${esc(row.pickLabel)}</strong><div class="muted" style="font-size:11px;">${esc(row.matchup)} · <span class="${row.result === "Win" ? "pos" : "neg"}">${esc(row.result)}</span></div></td>
+      <td class="num mono" style="color:var(--amethyst-hi)">${esc(row.projDisp)}</td>
+      <td class="num mono" style="color:#FFF;font-weight:700;">${esc(row.actDisp)}</td>
+      <td class="num mono ${row.tier === "bullseye" ? "pos" : "muted"}">±${row.absErr.toFixed(1)} ${esc(row.unit)}</td>
+      <td><span class="acc-pill ${row.tier}">${row.tier === "bullseye" ? "🎯 BULLSEYE" : (row.tier === "close" ? "✓ CLOSE" : "OFF")}</span></td>
+    </tr>`).join("") : `<tr><td colspan="7" class="muted" style="text-align:center;padding:24px;">Every player prop &amp; game line locked after deploying v4.8 will automatically appear here with its exact Projected vs. Actual stat miss!</td></tr>`;
 }
 
 function renderLabEnginePane(r) {
@@ -3104,13 +3470,14 @@ function renderLab() {
   if (!r) return;
 
   const isEngine = state.labSubtab === "ENGINE";
+  const isAccuracy = state.labSubtab === "ACCURACY";
   $$("#labSubtabCtrl .lab-subtab").forEach((b) => b.classList.toggle("active", b.dataset.labtab === state.labSubtab));
-  ["OVERVIEW", "BREAKDOWN", "LEDGER", "ENGINE"].forEach((t) => {
+  ["OVERVIEW", "ACCURACY", "BREAKDOWN", "LEDGER", "ENGINE"].forEach((t) => {
     const el = $(`#labPane-${t}`);
     if (el) el.classList.toggle("hidden", t !== state.labSubtab);
   });
   $("#labFilterPanel")?.classList.toggle("hidden", isEngine);
-  $("#labKpiStrip")?.classList.toggle("hidden", isEngine);
+  $("#labKpiStrip")?.classList.toggle("hidden", isEngine || isAccuracy);
 
   const sports = state.board?.sports || [];
   if ($("#labSportPills")) {
@@ -3180,6 +3547,8 @@ function renderLab() {
     renderLabProfitChart(stats);
     renderLabCompareExplorer(filteredPicks);
     renderLabAccuracyCheck(stats);
+  } else if (state.labSubtab === "ACCURACY") {
+    renderLabAccuracyPane(r, filteredPicks);
   } else if (state.labSubtab === "BREAKDOWN") {
     renderLabBreakdownPane(r, filteredPicks);
   } else if (state.labSubtab === "LEDGER") {
@@ -3375,6 +3744,18 @@ function bindEvents() {
     state.shocksFreshFilter = btn.dataset.shfresh;
     renderShocks();
   }));
+  $$("#labAccScopeCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    state.labAccScope = btn.dataset.accscope;
+    renderLab();
+  }));
+  $$("#labAccMetricCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
+    state.labAccMetric = btn.dataset.accmetric;
+    renderLab();
+  }));
+  $("#labAccSort")?.addEventListener("change", (e) => {
+    state.labAccSort = e.target.value;
+    renderLab();
+  });
   $$("#labSubtabCtrl .lab-subtab").forEach((btn) => btn.addEventListener("click", () => {
     state.labSubtab = btn.dataset.labtab;
     renderLab();

@@ -251,6 +251,7 @@ export async function runTennisModel(db, dateIso, ymd, prevDateYmd, weights, bud
       dateIso, sport: "TENNIS", espnId: m.espnId, matchup: matchupStr,
       homeTeam: m.homeTeam, awayTeam: m.awayTeam,
       rawHomeProb: r4(rawHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin: r2(eloDiff / 50),
+      projAwayScore: projScore.away, projHomeScore: projScore.home, projTotal: projScore.total,
       pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null, features: featureVec, startMs: m.startMs
     });
 

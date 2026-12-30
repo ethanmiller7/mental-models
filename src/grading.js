@@ -32,10 +32,10 @@ function gradeGameLine(p, fg) {
     const tot = fg.awayScore + fg.homeScore;
     const ln = (p.line_val != null && isFinite(Number(p.line_val))) ? Number(p.line_val) : Number(tm[2]);
     const diff = r1(tot - ln);
-    if (Math.abs(diff) < 0.001) return { result: "Void", score: `Total ${tot} (Push vs ${ln} · ${fg.scoreStr})` };
+    if (Math.abs(diff) < 0.001) return { result: "Void", score: `Total ${tot} (Push vs ${ln} · ${fg.scoreStr})`, actualVal: tot };
     const isOver = storedSide === "over" ? true : (storedSide === "under" ? false : tm[1].toLowerCase() === "over");
     const win = isOver ? (tot > ln) : (tot < ln);
-    return { result: win ? "Win" : "Loss", score: `Total ${tot} (${sgn(diff)} vs ${ln} · ${fg.scoreStr})` };
+    return { result: win ? "Win" : "Loss", score: `Total ${tot} (${sgn(diff)} vs ${ln} · ${fg.scoreStr})`, actualVal: tot };
   }
 
   const sm = s.match(/^(.+?)\s+([+-]\d+(?:\.\d+)?)$/);
@@ -45,14 +45,14 @@ function gradeGameLine(p, fg) {
     const isHome = storedSide === "home" ? true : (storedSide === "away" ? false : tokMatch(norm(sm[1]), norm(fg.homeTeam)));
     const teamDiff = isHome ? (fg.homeScore - fg.awayScore) : (fg.awayScore - fg.homeScore);
     const coverBy = r1(teamDiff + ln);
-    if (Math.abs(coverBy) < 0.001) return { result: "Void", score: `${fg.scoreStr} (${sgn(teamDiff)} · Push)` };
+    if (Math.abs(coverBy) < 0.001) return { result: "Void", score: `${fg.scoreStr} (${sgn(teamDiff)} · Push)`, actualVal: teamDiff };
     const verdict = coverBy > 0 ? `Covered by ${Math.abs(coverBy)}` : `Missed by ${Math.abs(coverBy)}`;
-    return { result: coverBy > 0 ? "Win" : "Loss", score: `${fg.scoreStr} (${sgn(teamDiff)} · ${verdict})` };
+    return { result: coverBy > 0 ? "Win" : "Loss", score: `${fg.scoreStr} (${sgn(teamDiff)} · ${verdict})`, actualVal: teamDiff };
   }
 
   const mlTeam = norm(s.replace(/\s+ML$/i, ""));
   if (fg.homeScore === fg.awayScore) {
-    return { result: "Void", score: `Tie (${fg.scoreStr})` };
+    return { result: "Void", score: `Tie (${fg.scoreStr})`, actualVal: 0 };
   }
   const isHome = storedSide === "home" ? true : (storedSide === "away" ? false : tokMatch(mlTeam, norm(fg.homeTeam)));
   const teamDiff = isHome ? (fg.homeScore - fg.awayScore) : (fg.awayScore - fg.homeScore);
@@ -60,7 +60,7 @@ function gradeGameLine(p, fg) {
   const suffix = String(p.sport || "").toUpperCase() === "TENNIS"
     ? `(${fg.awayScore}-${fg.homeScore} sets)`
     : (win ? `(Won by ${teamDiff})` : `(Lost by ${Math.abs(teamDiff)})`);
-  return { result: win ? "Win" : "Loss", score: `${fg.scoreStr} ${suffix}` };
+  return { result: win ? "Win" : "Loss", score: `${fg.scoreStr} ${suffix}`, actualVal: teamDiff };
 }
 
 async function fetchEventBoxscorePlayers(espnId) {
@@ -134,9 +134,9 @@ function gradePlayerProp(p, boxMap) {
     actual = (stat === "DD" ? tens >= 2 : tens >= 3) ? 1 : 0;
   }
   if (!isFinite(actual)) return null;
-  if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)` };
+  if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)`, actualVal: actual };
   const win = side === "under" ? (actual < line) : (actual > line);
-  const diff = r1(actual - line); return { result: win ? "Win" : "Loss", score: `${actual} ${stat} (${sgn(diff)} vs ${line})` };
+  const diff = r1(actual - line); return { result: win ? "Win" : "Loss", score: `${actual} ${stat} (${sgn(diff)} vs ${line})`, actualVal: actual };
 }
 
 
@@ -221,9 +221,9 @@ function gradeNhlPlayerProp(p, boxMap) {
   else if (stLow === "saves") actual = row.saves;
 
   if (!isFinite(actual)) return null;
-  if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)` };
+  if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)`, actualVal: actual };
   const win = side === "under" ? (actual < line) : (actual > line);
-  const diff = r1(actual - line); return { result: win ? "Win" : "Loss", score: `${actual} ${stat} (${sgn(diff)} vs ${line})` };
+  const diff = r1(actual - line); return { result: win ? "Win" : "Loss", score: `${actual} ${stat} (${sgn(diff)} vs ${line})`, actualVal: actual };
 }
 
 
@@ -289,9 +289,9 @@ function gradeNflPlayerProp(p, boxMap) {
   else if (stLow === "anytime td") actual = row.scrimTd;
 
   if (!isFinite(actual)) return null;
-  if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)` };
+  if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)`, actualVal: actual };
   const win = side === "under" ? (actual < line) : (actual > line);
-  const diff = r1(actual - line); return { result: win ? "Win" : "Loss", score: `${actual} ${stat} (${sgn(diff)} vs ${line})` };
+  const diff = r1(actual - line); return { result: win ? "Win" : "Loss", score: `${actual} ${stat} (${sgn(diff)} vs ${line})`, actualVal: actual };
 }
 
 async function fetchFinishedTennisMatches(ymds, budget) {
@@ -669,9 +669,10 @@ async function gradeSport(db, sport, todayYmd, budget = null) {
         g = gradeNflPlayerProp(p, boxCache.get(fg.espnId));
       }
       if (!g) continue;
+      const actV = g.actualVal != null && isFinite(Number(g.actualVal)) ? Number(g.actualVal) : null;
       stmts.push(db.prepare(
-        "UPDATE public_record SET result = ?, final_score = ?, graded_at = ? WHERE rec_key = ?"
-      ).bind(g.result, g.score, now, p.rec_key));
+        "UPDATE public_record SET result = ?, final_score = ?, actual_val = ?, graded_at = ? WHERE rec_key = ?"
+      ).bind(g.result, g.score, actV, now, p.rec_key));
       gradedPicks++;
     }
 
@@ -690,9 +691,12 @@ async function gradeSport(db, sport, todayYmd, budget = null) {
       }
       const homeWon = fg.homeScore > fg.awayScore ? 1 : 0;
       const margin = fg.homeScore - fg.awayScore;
+      const aSc = isFinite(Number(fg.awayScore)) ? Number(fg.awayScore) : null;
+      const hSc = isFinite(Number(fg.homeScore)) ? Number(fg.homeScore) : null;
+      const totSc = (aSc != null && hSc != null) ? (aSc + hSc) : null;
       stmts.push(db.prepare(
-        "UPDATE training_games SET home_won = ?, actual_home_margin = ?, graded_at = ? WHERE train_key = ?"
-      ).bind(homeWon, margin, now, tg.train_key));
+        "UPDATE training_games SET home_won = ?, actual_home_margin = ?, actual_away_score = ?, actual_home_score = ?, actual_total = ?, graded_at = ? WHERE train_key = ?"
+      ).bind(homeWon, margin, aSc, hSc, totSc, now, tg.train_key));
       gradedTrain++;
     }
 
