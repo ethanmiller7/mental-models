@@ -17,6 +17,20 @@ import {
   r2, r3, r4, sgn, shrinkTowardMarket, tokMatch
 } from "../math.js";
 import { fetchPolymarketNba, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
+import { buildTeamBroadcastNuggets } from "../nuggets.js";
+
+function extractNbaPropLast10(pl, stat, line, pickOver) {
+  const raw = Array.isArray(pl?.last10) ? pl.last10 : [];
+  if (!raw.length) return [];
+  const keyMap = { PTS: "pts", REB: "reb", AST: "ast", "3PM": "tpm", PRA: "pra", DD: "dd", TD: "td" };
+  const k = keyMap[stat] || "pts";
+  return raw.map((g) => {
+    const v = Number(g[k] ?? 0);
+    const hit = (stat === "DD" || stat === "TD") ? (pickOver ? v >= 1 : v === 0) : (pickOver ? v > line : v < line);
+    return { d: g.d, o: g.o, v, hit: hit ? 1 : 0 };
+  });
+}
+
 
 const ESPN_NBA = "https://site.api.espn.com/apis/site/v2/sports/basketball/nba";
 const ESPN_STANDINGS = "https://site.api.espn.com/apis/v2/sports/basketball/nba/standings";
@@ -832,6 +846,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     }
 
     const bestPropByPlStat = new Map();
+    const propHeaters = [];
     for (const { pm } of primaryPropByPlStat.values()) {
       const pl = teamRoster.find((p) => !p.isOut && playerMatch(p.name, pm.playerNorm));
       if (!pl) continue;
@@ -933,7 +948,15 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           pmAsk: chosenAsk, pmBid: pm.bid0, pmSpread: pm.bboSpread,
           baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
           signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-          vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wholeN, sampleGames: sampleN, oppName: pl.oppName, injBoost: r2(pl.injBoost || 0) },
+          vis: (() => {
+            const pLast10 = extractNbaPropLast10(pl, pm.stat, pm.line, pickOver);
+            const hits = pLast10.filter((x) => x.hit === 1).length;
+            if (pickOver && pLast10.length >= 6 && hits >= Math.ceil(pLast10.length * 0.7)) {
+              const avg10 = r2(pLast10.reduce((a, b) => a + b.v, 0) / pLast10.length);
+              propHeaters.push({ player: pl.name, stat: pm.stat, target: wholeN, hits, n: pLast10.length, avg: avg10 });
+            }
+            return { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wholeN, sampleGames: sampleN, oppName: pl.oppName, injBoost: r2(pl.injBoost || 0), pLast10, l10Hits: hits, l10N: pLast10.length };
+          })(),
           distType, projMu: mu, projSigma: sigma,
           factors: [
             { label: "Player Baseline", impactPts: r2((baseVal - pm.line) * sDir), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} (line ${pm.line})` },
@@ -964,13 +987,25 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       homeScore: homeC.score != null && homeC.score !== "" ? Number(homeC.score) : null,
       venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
-      meta: {
-        projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
-        awayNet: aSt.netRating, homeNet: hSt.netRating,
-        awayPpg: aSt.ppg, homePpg: hSt.ppg,
-        awayB2b: b2bTeams.has(awayAbbr), homeB2b: b2bTeams.has(homeAbbr),
-        shockCount: gameShocks.length
-      }
+      meta: (() => {
+        const awayLast10 = Array.isArray(brainTeams?.[awayAbbr]?.last10) ? brainTeams[awayAbbr].last10 : [];
+        const homeLast10 = Array.isArray(brainTeams?.[homeAbbr]?.last10) ? brainTeams[homeAbbr].last10 : [];
+        propHeaters.sort((a, b) => (b.hits / b.n) - (a.hits / a.n));
+        const nuggets = buildTeamBroadcastNuggets({
+          sport: "NBA", awayTeam, homeTeam, awayAbbr, homeAbbr, awayLast10, homeLast10,
+          projTotal: projScore.total, projHomeMargin, venue: comp.venue?.fullName || "",
+          awayB2b: b2bTeams.has(awayAbbr), homeB2b: b2bTeams.has(homeAbbr),
+          awayGames4d: aSt.gamesLast4d || 0, homeGames4d: hSt.gamesLast4d || 0,
+          shocks: gameShocks, propHeaters
+        });
+        return {
+          projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
+          awayNet: aSt.netRating, homeNet: hSt.netRating,
+          awayPpg: aSt.ppg, homePpg: hSt.ppg,
+          awayB2b: b2bTeams.has(awayAbbr), homeB2b: b2bTeams.has(homeAbbr),
+          shockCount: gameShocks.length, awayLast10, homeLast10, nuggets
+        };
+      })()
     });
   }
 

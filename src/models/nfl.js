@@ -18,6 +18,20 @@ import {
   shrinkTowardMarket
 } from "../math.js";
 import { fetchPolymarketNfl, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
+import { buildTeamBroadcastNuggets } from "../nuggets.js";
+
+function extractNflPropLast10(pl, stat, line, pickOver) {
+  const raw = Array.isArray(pl?.last10) ? pl.last10 : [];
+  if (!raw.length) return [];
+  const keyMap = { "Pass Yds": "py", "Rush Yds": "ry", "Rec Yds": "cy", Receptions: "rec", "Anytime TD": "td" };
+  const k = keyMap[stat] || "ry";
+  return raw.map((g) => {
+    const v = Number(g[k] ?? 0);
+    const hit = pickOver ? v > line : v < line;
+    return { d: g.d, o: g.o, v, hit: hit ? 1 : 0 };
+  });
+}
+
 
 const ESPN_NFL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl";
 
@@ -493,6 +507,7 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
     });
 
     const primaryPropByPlStat = new Map();
+    const propHeaters = [];
     for (const pm of rawGameProps) {
       const askO = pm.is0Over ? pm.ask0 : pm.ask1;
       const askU = pm.is0Over ? pm.ask1 : pm.ask0;
@@ -578,7 +593,15 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
         pmAsk: chosenAsk, pmBid: pm.bid0, pmSpread: pm.bboSpread,
         baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
         signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-        vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wholeN, sampleGames: sampleN, oppName: pl.oppName, shapeK },
+        vis: (() => {
+          const pLast10 = extractNflPropLast10(pl, pm.stat, pm.line, pickOver);
+          const hits = pLast10.filter((x) => x.hit === 1).length;
+          if (pickOver && pLast10.length >= 5 && hits >= Math.ceil(pLast10.length * 0.7)) {
+            const avg10 = r2(pLast10.reduce((a, b) => a + b.v, 0) / pLast10.length);
+            propHeaters.push({ player: pl.name, stat: pm.stat, target: wholeN, hits, n: pLast10.length, avg: avg10 });
+          }
+          return { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wholeN, sampleGames: sampleN, oppName: pl.oppName, shapeK, pLast10, l10Hits: hits, l10N: pLast10.length };
+        })(),
         distType, projMu: mu, projSigma: sigma,
         factors: [
           { label: "Rolling Baseline", impactPts: r2((baseVal - pm.line) * sDir), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} over ${sampleN}g (line ${pm.line})` },
@@ -597,10 +620,21 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
       awayTeam, homeTeam, awayAbbr, homeAbbr, awayLogo, homeLogo, awayRecord, homeRecord,
       awayScore: null, homeScore: null, venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
-      meta: {
-        projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
-        awayNet: aBase.sosNet, homeNet: hBase.sosNet, shockCount: gameShocks.length
-      }
+      meta: (() => {
+        const awayLast10 = Array.isArray(aBase?.last10) ? aBase.last10 : [];
+        const homeLast10 = Array.isArray(hBase?.last10) ? hBase.last10 : [];
+        propHeaters.sort((a, b) => (b.hits / b.n) - (a.hits / a.n));
+        const nuggets = buildTeamBroadcastNuggets({
+          sport: "NFL", awayTeam, homeTeam, awayAbbr, homeAbbr, awayLast10, homeLast10,
+          projTotal: projScore.total, projHomeMargin, isNeutral, venue: comp.venue?.fullName || "",
+          awayDaysRest: aBase.daysRest ?? 7, homeDaysRest: hBase.daysRest ?? 7,
+          shocks: gameShocks, propHeaters
+        });
+        return {
+          projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
+          awayNet: aBase.sosNet, homeNet: hBase.sosNet, shockCount: gameShocks.length, awayLast10, homeLast10, nuggets
+        };
+      })()
     });
   }
 

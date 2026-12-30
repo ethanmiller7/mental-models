@@ -9,7 +9,7 @@
  */
 
 import { getActiveGeneration, getDefaultWeights } from "./db.js";
-import { SubrequestBudget, nextYmd, norm, playerMatch, prevYmd, r3, r4, tokMatch } from "./math.js";
+import { SubrequestBudget, nextYmd, norm, playerMatch, prevYmd, r1, r3, r4, sgn, tokMatch } from "./math.js";
 
 const ESPN_ENDPOINTS = {
   NBA:  (ymd) => `https://site.api.espn.com/apis/site/v2/sports/basketball/nba/scoreboard?dates=${ymd}`,
@@ -31,10 +31,11 @@ function gradeGameLine(p, fg) {
   if (tm) {
     const tot = fg.awayScore + fg.homeScore;
     const ln = (p.line_val != null && isFinite(Number(p.line_val))) ? Number(p.line_val) : Number(tm[2]);
-    if (Math.abs(tot - ln) < 0.001) return { result: "Void", score: `Total ${tot} (${fg.scoreStr})` };
+    const diff = r1(tot - ln);
+    if (Math.abs(diff) < 0.001) return { result: "Void", score: `Total ${tot} (Push vs ${ln} · ${fg.scoreStr})` };
     const isOver = storedSide === "over" ? true : (storedSide === "under" ? false : tm[1].toLowerCase() === "over");
     const win = isOver ? (tot > ln) : (tot < ln);
-    return { result: win ? "Win" : "Loss", score: `Total ${tot} (${fg.scoreStr})` };
+    return { result: win ? "Win" : "Loss", score: `Total ${tot} (${sgn(diff)} vs ${ln} · ${fg.scoreStr})` };
   }
 
   const sm = s.match(/^(.+?)\s+([+-]\d+(?:\.\d+)?)$/);
@@ -42,16 +43,24 @@ function gradeGameLine(p, fg) {
     const ln = (p.line_val != null && isFinite(Number(p.line_val)) && Number(p.line_val) !== 0) ? Number(p.line_val) : Number(sm[2]);
     // Trust stored `p.side` ("home" / "away") directly to eliminate college name ambiguity!
     const isHome = storedSide === "home" ? true : (storedSide === "away" ? false : tokMatch(norm(sm[1]), norm(fg.homeTeam)));
-    const margin = (isHome ? (fg.homeScore - fg.awayScore) : (fg.awayScore - fg.homeScore)) + ln;
-    if (Math.abs(margin) < 0.001) return { result: "Void", score: `Push (${fg.scoreStr})` };
-    return { result: margin > 0 ? "Win" : "Loss", score: fg.scoreStr };
+    const teamDiff = isHome ? (fg.homeScore - fg.awayScore) : (fg.awayScore - fg.homeScore);
+    const coverBy = r1(teamDiff + ln);
+    if (Math.abs(coverBy) < 0.001) return { result: "Void", score: `${fg.scoreStr} (${sgn(teamDiff)} · Push)` };
+    const verdict = coverBy > 0 ? `Covered by ${Math.abs(coverBy)}` : `Missed by ${Math.abs(coverBy)}`;
+    return { result: coverBy > 0 ? "Win" : "Loss", score: `${fg.scoreStr} (${sgn(teamDiff)} · ${verdict})` };
   }
 
   const mlTeam = norm(s.replace(/\s+ML$/i, ""));
+  if (fg.homeScore === fg.awayScore) {
+    return { result: "Void", score: `Tie (${fg.scoreStr})` };
+  }
   const isHome = storedSide === "home" ? true : (storedSide === "away" ? false : tokMatch(mlTeam, norm(fg.homeTeam)));
-  const homeWon = fg.homeScore > fg.awayScore;
-  const win = isHome ? homeWon : !homeWon;
-  return { result: win ? "Win" : "Loss", score: fg.scoreStr };
+  const teamDiff = isHome ? (fg.homeScore - fg.awayScore) : (fg.awayScore - fg.homeScore);
+  const win = teamDiff > 0;
+  const suffix = String(p.sport || "").toUpperCase() === "TENNIS"
+    ? `(${fg.awayScore}-${fg.homeScore} sets)`
+    : (win ? `(Won by ${teamDiff})` : `(Lost by ${Math.abs(teamDiff)})`);
+  return { result: win ? "Win" : "Loss", score: `${fg.scoreStr} ${suffix}` };
 }
 
 async function fetchEventBoxscorePlayers(espnId) {
@@ -127,7 +136,7 @@ function gradePlayerProp(p, boxMap) {
   if (!isFinite(actual)) return null;
   if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)` };
   const win = side === "under" ? (actual < line) : (actual > line);
-  return { result: win ? "Win" : "Loss", score: `${actual} ${stat}` };
+  const diff = r1(actual - line); return { result: win ? "Win" : "Loss", score: `${actual} ${stat} (${sgn(diff)} vs ${line})` };
 }
 
 
@@ -214,7 +223,7 @@ function gradeNhlPlayerProp(p, boxMap) {
   if (!isFinite(actual)) return null;
   if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)` };
   const win = side === "under" ? (actual < line) : (actual > line);
-  return { result: win ? "Win" : "Loss", score: `${actual} ${stat}` };
+  const diff = r1(actual - line); return { result: win ? "Win" : "Loss", score: `${actual} ${stat} (${sgn(diff)} vs ${line})` };
 }
 
 
@@ -281,7 +290,7 @@ function gradeNflPlayerProp(p, boxMap) {
   if (!isFinite(actual)) return null;
   if (Math.abs(actual - line) < 0.001) return { result: "Void", score: `${actual} ${stat} (Push)` };
   const win = side === "under" ? (actual < line) : (actual > line);
-  return { result: win ? "Win" : "Loss", score: `${actual} ${stat}` };
+  const diff = r1(actual - line); return { result: win ? "Win" : "Loss", score: `${actual} ${stat} (${sgn(diff)} vs ${line})` };
 }
 
 async function fetchFinishedTennisMatches(ymds, budget) {
@@ -587,9 +596,10 @@ export async function updateCategoryCalibrations(db) {
 }
 
 async function gradeSport(db, sport, todayYmd, budget = null) {
+  // Query newest-first so old postponed games can NEVER starve today's & yesterday's grading!
   const [pendingRes, ungradedTrainRes] = await Promise.all([
-    db.prepare("SELECT * FROM public_record WHERE result = 'Pending' AND sport = ? ORDER BY start_ms ASC LIMIT 80").bind(sport).all(),
-    db.prepare("SELECT * FROM training_games WHERE graded_at IS NULL AND sport = ? ORDER BY start_ms ASC LIMIT 120").bind(sport).all()
+    db.prepare("SELECT * FROM public_record WHERE result = 'Pending' AND sport = ? ORDER BY start_ms DESC LIMIT 80").bind(sport).all(),
+    db.prepare("SELECT * FROM training_games WHERE graded_at IS NULL AND sport = ? ORDER BY start_ms DESC LIMIT 120").bind(sport).all()
   ]);
 
   const pending = pendingRes.results || [];
@@ -597,22 +607,40 @@ async function gradeSport(db, sport, todayYmd, budget = null) {
   let gradedPicks = 0, gradedTrain = 0;
 
   if (pending.length || ungradedTrain.length) {
-    const ymdSet = new Set();
+    const now = Date.now();
+    const STALE_VOID_MS = 7 * 86400000;
+    const prevD = prevYmd(todayYmd);
+    const recentDates = new Set();
     for (const r of [...pending, ...ungradedTrain]) {
       const y = String(r.date_iso || "").replace(/-/g, "");
-      if (/^\d{8}$/.test(y)) ymdSet.add(y);
+      if (/^\d{8}$/.test(y)) recentDates.add(y);
     }
-    if (!ymdSet.size) ymdSet.add(todayYmd);
-    // Include adjacent day only if within 3-date cap (handles late-night UTC date rollover cleanly)
-    if (ymdSet.size < 3) ymdSet.add(prevYmd(todayYmd));
-    const fin = await fetchFinishedGamesForSport(sport, Array.from(ymdSet).slice(0, 3), budget);
-    const now = Date.now();
+    // Always prioritize today + yesterday first (if present or needed), plus 1 additional recent date
+    const ymdPriority = [];
+    if (recentDates.has(todayYmd)) ymdPriority.push(todayYmd);
+    if (recentDates.has(prevD)) ymdPriority.push(prevD);
+    for (const d of Array.from(recentDates).sort((a, b) => b.localeCompare(a))) {
+      if (!ymdPriority.includes(d) && ymdPriority.length < 3) ymdPriority.push(d);
+    }
+    if (!ymdPriority.length) ymdPriority.push(todayYmd);
+    if (ymdPriority.length < 3 && !ymdPriority.includes(prevD)) ymdPriority.push(prevD);
+
+    const fin = await fetchFinishedGamesForSport(sport, ymdPriority.slice(0, 3), budget);
     const stmts = [];
     const boxCache = new Map();
 
     for (const p of pending) {
       const fg = (p.espn_id && fin[`id:${p.espn_id}`]) || fin[`m:${norm(p.matchup)}`];
-      if (!fg) continue;
+      if (!fg) {
+        const sm = Number(p.start_ms || 0);
+        if (sm > 0 && (now - sm) > STALE_VOID_MS) {
+          stmts.push(db.prepare(
+            "UPDATE public_record SET result = 'Void', final_score = 'Postponed / Unplayed (Void)', graded_at = ? WHERE rec_key = ?"
+          ).bind(now, p.rec_key));
+          gradedPicks++;
+        }
+        continue;
+      }
       let g = null;
       if (p.market_cat === "GAME_LINE") {
         if (sport === "TENNIS" && fg.isWalkover) {
@@ -645,9 +673,15 @@ async function gradeSport(db, sport, todayYmd, budget = null) {
 
     for (const tg of ungradedTrain) {
       const fg = (tg.espn_id && fin[`id:${tg.espn_id}`]) || fin[`m:${norm(tg.matchup)}`];
-      if (!fg) continue;
-      if (sport === "TENNIS" && (fg.isWalkover || fg.isRetired)) {
-        stmts.push(db.prepare("UPDATE training_games SET home_won = NULL, actual_home_margin = NULL, graded_at = ? WHERE train_key = ?").bind(now, tg.train_key));
+      if (!fg) {
+        const sm = Number(tg.start_ms || 0);
+        if (sm > 0 && (now - sm) > STALE_VOID_MS) {
+          stmts.push(db.prepare("UPDATE training_games SET home_won = NULL, actual_home_margin = NULL, graded_at = ? WHERE train_key = ?").bind(now, tg.train_key));
+        }
+        continue;
+      }
+      if ((sport === "TENNIS" && (fg.isWalkover || fg.isRetired)) || fg.homeScore === fg.awayScore) {
+        stmts.push(db.prepare("UPDATE training_games SET home_won = NULL, actual_home_margin = 0, graded_at = ? WHERE train_key = ?").bind(now, tg.train_key));
         continue;
       }
       const homeWon = fg.homeScore > fg.awayScore ? 1 : 0;

@@ -29,7 +29,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_NFL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl"
-USER_AGENT = "MentalModels-QuantBrain/4.0.1"
+USER_AGENT = "MentalModels-QuantBrain/4.4.0"
 OUT_PATH = Path("public/data/nfl_brain.json")
 
 ABBR_ALIAS = {
@@ -346,7 +346,7 @@ def parse_num(val) -> float:
         return 0.0
 
 
-def fetch_recent_players(games: list[dict], max_games: int = 112) -> tuple[dict, dict]:
+def fetch_recent_players(games: list[dict], max_games: int = 160) -> tuple[dict, dict]:
     recent = games[-max_games:]
     ir_win_ids = {g["espn_id"] for g in games[-64:]}
     team_recent_gp = defaultdict(int)
@@ -361,6 +361,7 @@ def fetch_recent_players(games: list[dict], max_games: int = 112) -> tuple[dict,
         per_player: dict[str, dict] = {}
         for tm in (j.get("boxscore", {}).get("players") or []):
             t_ab = canon_abbr(tm.get("team", {}).get("abbreviation", ""))
+            opp_ab = g["away"] if t_ab == g["home"] else g["home"]
             for grp in (tm.get("statistics") or []):
                 gname = str(grp.get("name") or "").lower()
                 if gname not in ("passing", "rushing", "receiving"):
@@ -388,6 +389,7 @@ def fetch_recent_players(games: list[dict], max_games: int = 112) -> tuple[dict,
                             "key": pk,
                             "pos": str(ath.get("position", {}).get("abbreviation", "")),
                             "team": t_ab,
+                            "opp": opp_ab,
                             "pass_yds": 0.0, "pass_att": 0.0, "pass_td": 0.0,
                             "rush_yds": 0.0, "rush_car": 0.0, "rush_td": 0.0,
                             "rec_yds": 0.0,  "receptions": 0.0, "rec_td": 0.0,
@@ -458,6 +460,18 @@ def fetch_recent_players(games: list[dict], max_games: int = 112) -> tuple[dict,
             else:
                 pos = "WR"
 
+        last10 = [
+            {
+                "d": x["date_iso"][5:],
+                "o": x.get("opp", ""),
+                "py": int(round(x["pass_yds"])),
+                "ry": int(round(x["rush_yds"])),
+                "cy": int(round(x["rec_yds"])),
+                "rec": int(round(x["receptions"])),
+                "td": int(round(x["rush_td"] + x["rec_td"])),
+            }
+            for x in logs[-10:]
+        ]
         profiles[pk] = {
             "name": last["name"],
             "pos": pos,
@@ -472,6 +486,7 @@ def fetch_recent_players(games: list[dict], max_games: int = 112) -> tuple[dict,
             "gpTotal": gp,
             "gpRecent": gp_ir,
             "teamGpRecent": team_gp,
+            "last10": last10,
         }
 
     return profiles, dict(team_recent_gp)
@@ -488,21 +503,29 @@ def build_team_summary(
 ) -> dict:
     by_team = defaultdict(list)
     for g in games:
-        by_team[g["home"]].append((g["date_obj"], g["margin"]))
-        by_team[g["away"]].append((g["date_obj"], -g["margin"]))
+        by_team[g["home"]].append({
+            "date_obj": g["date_obj"], "d": g["date_iso"][5:], "o": g["away"],
+            "h": 2 if g.get("neutral") else 1, "pf": g["home_score"], "pa": g["away_score"], "m": g["margin"]
+        })
+        by_team[g["away"]].append({
+            "date_obj": g["date_obj"], "d": g["date_iso"][5:], "o": g["home"],
+            "h": 2 if g.get("neutral") else 0, "pf": g["away_score"], "pa": g["home_score"], "m": -g["margin"]
+        })
 
     out = {}
     for t in teams:
-        tg = sorted(by_team[t], key=lambda x: x[0])
+        tg = sorted(by_team[t], key=lambda x: x["date_obj"])
         l5 = tg[-5:]
-        days_rest = (today - tg[-1][0]).days if tg else 7
+        l10 = tg[-10:]
+        days_rest = (today - tg[-1]["date_obj"]).days if tg else 7
         out[t] = {
             "gp": len(tg),
             "sosNet": round(sos_net.get(t, 0.0) * m_scale, 2),
             "sosOff": sos_off.get(t, 22.5),
             "sosDef": sos_def.get(t, 22.5),
-            "l5Pct": round(sum(1 for x in l5 if x[1] > 0) / max(1, len(l5)), 3),
+            "l5Pct": round(sum(1 for x in l5 if x["m"] > 0) / max(1, len(l5)), 3),
             "daysRest": min(16, max(3, days_rest)),
+            "last10": [{"d": x["d"], "o": x["o"], "h": x["h"], "pf": x["pf"], "pa": x["pa"]} for x in l10],
         }
     return out
 
@@ -527,11 +550,11 @@ def main() -> int:
     m_scale = float(backtest.get("marginScale") or 1.0)
     emp_hca = round(max(0.8, min(3.2, hca_raw * m_scale)), 2)
 
-    players, team_recent_gp = fetch_recent_players(games, max_games=112)
+    players, team_recent_gp = fetch_recent_players(games, max_games=160)
     team_map = build_team_summary(games, teams, sos_raw, sos_off, sos_def, m_scale, today_cst)
 
     payload = {
-        "version": "4.0.1",
+        "version": "4.4.0",
         "sport": "NFL",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

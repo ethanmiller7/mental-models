@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-engine/cfb_brain.py - Mental Models V3.8.2 Free Quant Brain (CFB - FBS Game Lines)
+engine/cfb_brain.py - Mental Models V4.4.0 Free Quant Brain (CFB - FBS Game Lines)
 Zero paid APIs, zero pip dependencies (pure Python 3 stdlib), runs on free GitHub Actions.
 
 Fixes V3.8.0 Saturday-only sampling bug:
@@ -27,7 +27,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_CFB = "https://site.api.espn.com/apis/site/v2/sports/football/college-football"
-USER_AGENT = "MentalModels-QuantBrain/3.8.2"
+USER_AGENT = "MentalModels-QuantBrain/4.4.0"
 OUT_PATH = Path("public/data/cfb_brain.json")
 
 
@@ -394,15 +394,24 @@ def main() -> int:
 
     by_team = defaultdict(list)
     for g in games:
-        by_team[g["home_id"]].append((g["date_obj"], g["margin"]))
-        by_team[g["away_id"]].append((g["date_obj"], -g["margin"]))
+        h_ab = tmeta.get(g["home_id"], {}).get("abbr", "")
+        a_ab = tmeta.get(g["away_id"], {}).get("abbr", "")
+        by_team[g["home_id"]].append({
+            "date_obj": g["date_obj"], "d": g["date_iso"][5:], "o": a_ab,
+            "h": 2 if g.get("neutral") else 1, "pf": g["home_score"], "pa": g["away_score"], "m": g["margin"]
+        })
+        by_team[g["away_id"]].append({
+            "date_obj": g["date_obj"], "d": g["date_iso"][5:], "o": h_ab,
+            "h": 2 if g.get("neutral") else 0, "pf": g["away_score"], "pa": g["home_score"], "m": -g["margin"]
+        })
 
     teams_out = {}
     for tid in team_ids:
-        tg = sorted(by_team[tid], key=lambda x: x[0])
+        tg = sorted(by_team[tid], key=lambda x: x["date_obj"])
         if len(tg) < 4:
             continue
         l6 = tg[-6:]
+        l10 = tg[-10:]
         meta = tmeta.get(tid, {})
         teams_out[tid] = {
             "id": tid,
@@ -412,11 +421,12 @@ def main() -> int:
             "sosNet": round(sos_raw.get(tid, 0.0) * m_scale, 2),
             "sosOff": sos_off.get(tid, league_ppg),
             "sosDef": sos_def.get(tid, league_ppg),
-            "l6Pct": round(sum(1 for x in l6 if x[1] > 0) / len(l6), 3),
+            "l6Pct": round(sum(1 for x in l6 if x["m"] > 0) / len(l6), 3),
+            "last10": [{"d": x["d"], "o": x["o"], "h": x["h"], "pf": x["pf"], "pa": x["pa"]} for x in l10],
         }
 
     payload = {
-        "version": "3.8.2",
+        "version": "4.4.0",
         "sport": "CFB",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

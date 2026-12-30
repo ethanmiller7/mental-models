@@ -562,7 +562,7 @@ function extractMainLinesFromEvent(ev) {
   };
 }
 
-export async function fetchPolymarketLeague(leagueSlug, sportId, budget, todayGames = [], { maxHydrate = 16, includeProps = true } = {}) {
+export async function fetchPolymarketLeague(leagueSlug, sportId, budget, todayGames = [], { maxHydrate = 16, includeProps = true, customMatcher = null } = {}) {
   if (isPolymarketMaintenance()) {
     return { ok: false, maintenance: true, markets: [], summary: "PM-US Weekly Maintenance (Thu 6–8 AM ET)" };
   }
@@ -665,6 +665,7 @@ export async function fetchPolymarketLeague(leagueSlug, sportId, budget, todayGa
 
   const all = Array.from(bySlug.values());
   const isTodayMarket = (m) => {
+    if (typeof customMatcher === "function") return Boolean(customMatcher(m));
     if (m.evSlug && todayEventSlugs.has(m.evSlug)) return true;
     if (todayGames.length) {
       return todayGames.some((g) => matchEventMarketToGame(m, g.awayTeam, g.homeTeam, g.awayAbbr, g.homeAbbr, g.startMs, g.awayLoc || "", g.homeLoc || ""));
@@ -804,10 +805,12 @@ export async function fetchPolymarketTennis(budget, todayMatches = []) {
 
   const runTour = async (slug, list) => {
     if (!list.length) return { markets: [], summary: `0 ${slug.toUpperCase()}` };
-    const r = await fetchPolymarketLeague(slug, "TENNIS", budget, [], { maxHydrate: 0, includeProps: false });
-    const mlOnly = (r.markets || []).filter((m) =>
-      m.kind === "ml" && list.some((g) => matchTennisMarketToMatch(m, g.awayTeam, g.homeTeam, g.startMs))
-    );
+    const r = await fetchPolymarketLeague(slug, "TENNIS", budget, [], {
+      maxHydrate: 0,
+      includeProps: false,
+      customMatcher: (m) => m.kind === "ml" && list.some((g) => matchTennisMarketToMatch(m, g.awayTeam, g.homeTeam, g.startMs))
+    });
+    const mlOnly = r.markets || [];
     return { markets: mlOnly, summary: `${mlOnly.length} ${slug.toUpperCase()} ML` };
   };
 

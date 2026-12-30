@@ -14,6 +14,20 @@ import {
   r2, r3, r4, sgn, shrinkTowardMarket
 } from "../math.js";
 import { fetchPolymarketNhl, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
+import { buildTeamBroadcastNuggets } from "../nuggets.js";
+
+function extractNhlPropLast10(pl, stat, line, pickOver) {
+  const raw = Array.isArray(pl?.last10) ? pl.last10 : [];
+  if (!raw.length) return [];
+  const keyMap = { SOG: "sog", Goals: "g", Assists: "a", Points: "p", Saves: "sv" };
+  const k = keyMap[stat] || "sog";
+  return raw.map((g) => {
+    const v = Number(g[k] ?? 0);
+    const hit = pickOver ? v > line : v < line;
+    return { d: g.d, o: g.o, v, hit: hit ? 1 : 0 };
+  });
+}
+
 
 const ESPN_NHL = "https://site.api.espn.com/apis/site/v2/sports/hockey/nhl";
 
@@ -576,6 +590,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
     // Primary 50/50 line ONLY per (player, stat) BEFORE edge evaluation
     const primaryPropByPlStat = new Map();
+    const propHeaters = [];
     for (const pm of rawGameProps) {
       const askO = pm.is0Over ? pm.ask0 : pm.ask1;
       const askU = pm.is0Over ? pm.ask1 : pm.ask0;
@@ -669,7 +684,15 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
         pmAsk: chosenAsk, pmBid: pm.bid0, pmSpread: pm.bboSpread,
         baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
         signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-        vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wholeN, sampleGames: sampleN, oppName: pl.oppName },
+        vis: (() => {
+          const pLast10 = extractNhlPropLast10(pl, pm.stat, pm.line, pickOver);
+          const hits = pLast10.filter((x) => x.hit === 1).length;
+          if (pickOver && pLast10.length >= 6 && hits >= Math.ceil(pLast10.length * 0.7)) {
+            const avg10 = r2(pLast10.reduce((a, b) => a + b.v, 0) / pLast10.length);
+            propHeaters.push({ player: pl.name, stat: pm.stat, target: wholeN, hits, n: pLast10.length, avg: avg10 });
+          }
+          return { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wholeN, sampleGames: sampleN, oppName: pl.oppName, pLast10, l10Hits: hits, l10N: pLast10.length };
+        })(),
         distType, projMu: mu, projSigma: sigma,
         factors: [
           { label: "Rolling Baseline", impactPts: r2((baseVal - pm.line) * sDir), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} over ${sampleN}g (line ${pm.line})` },
@@ -690,12 +713,24 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
       awayScore: null, homeScore: null,
       venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
-      meta: {
-        projHomeMargin: projGoalDiff, projTotal: projScore.total,
-        projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
-        awayNet: aBase.sosNet, homeNet: hBase.sosNet,
-        awayB2b, homeB2b, shockCount: gameShocks.length
-      }
+      meta: (() => {
+        const awayLast10 = Array.isArray(aBase?.last10) ? aBase.last10 : [];
+        const homeLast10 = Array.isArray(hBase?.last10) ? hBase.last10 : [];
+        propHeaters.sort((a, b) => (b.hits / b.n) - (a.hits / a.n));
+        const nuggets = buildTeamBroadcastNuggets({
+          sport: "NHL", awayTeam, homeTeam, awayAbbr, homeAbbr, awayLast10, homeLast10,
+          projTotal: projScore.total, projHomeMargin: projGoalDiff, venue: comp.venue?.fullName || "",
+          awayB2b, homeB2b,
+          awayGames4d: aBase.gamesLast4d || 0, homeGames4d: hBase.gamesLast4d || 0,
+          shocks: gameShocks, propHeaters
+        });
+        return {
+          projHomeMargin: projGoalDiff, projTotal: projScore.total,
+          projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
+          awayNet: aBase.sosNet, homeNet: hBase.sosNet,
+          awayB2b, homeB2b, shockCount: gameShocks.length, awayLast10, homeLast10, nuggets
+        };
+      })()
     });
   }
 

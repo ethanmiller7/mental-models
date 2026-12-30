@@ -13,6 +13,7 @@ import {
   shrinkTowardMarket, tokMatch
 } from "../math.js";
 import { fetchPolymarketMcbb, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
+import { buildTeamBroadcastNuggets } from "../nuggets.js";
 
 const ESPN_MCBB = "https://site.api.espn.com/apis/site/v2/sports/basketball/mens-college-basketball";
 
@@ -355,7 +356,8 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
           pmAsk: isFinite(ask) ? ask : null, pmBid: sp.bid0, pmSpread: sp.bboSpread,
           baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
           signalCategory: cls.category, categoryLabel: cls.categoryLabel,
-          projScore, distType: "normal_margin", projMu: pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
+          projScore, vis: { homeAbbr, awayAbbr, homeNet: hNet, awayNet: aNet, homeOff: hOff, awayOff: aOff, homeDef: hDef, awayDef: aDef, rawMargin: projHomeMargin, rawTotal: projTotal },
+          distType: "normal_margin", projMu: pickH ? projHomeMargin : -projHomeMargin, projSigma: sigmaMargin,
           factors: buildGameFactors(pickH, { ...shH, rawProb: rawP, prob: modelP }),
           whatIf: buildGameWhatIf(pickH), shockTag: isNeutral ? "NEUTRAL SITE" : "", featureVec, startMs, timeStr, isStarted: false
         });
@@ -436,11 +438,21 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
       awayScore: null, homeScore: null,
       venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
-      meta: {
-        projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
-        awayNet: aNet, homeNet: hNet, awayB2b: b2bTeamIds.has(awayId), homeB2b: b2bTeamIds.has(homeId),
-        neutralSite: isNeutral, shockCount: 0
-      }
+      meta: (() => {
+        const awayLast10 = Array.isArray(bA?.last10) ? bA.last10 : [];
+        const homeLast10 = Array.isArray(bH?.last10) ? bH.last10 : [];
+        const nuggets = buildTeamBroadcastNuggets({
+          sport: "MCBB", awayTeam, homeTeam, awayAbbr, homeAbbr, awayLast10, homeLast10,
+          projTotal: projScore.total, projHomeMargin, isNeutral, venue: comp.venue?.fullName || "",
+          awayB2b: b2bTeamIds.has(awayId), homeB2b: b2bTeamIds.has(homeId),
+          awayGames4d: bA?.gamesLast4d || 0, homeGames4d: bH?.gamesLast4d || 0
+        });
+        return {
+          projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
+          awayNet: aNet, homeNet: hNet, awayB2b: b2bTeamIds.has(awayId), homeB2b: b2bTeamIds.has(homeId),
+          neutralSite: isNeutral, shockCount: 0, awayLast10, homeLast10, nuggets
+        };
+      })()
     });
   }
 

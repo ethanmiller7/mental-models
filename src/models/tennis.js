@@ -15,6 +15,7 @@ import {
   tennisBestOf5Prob
 } from "../math.js";
 import { fetchPolymarketTennis, matchTennisMarketToMatch, resolveTennisSideIsHome } from "../polymarket.js";
+import { buildTennisBroadcastNuggets } from "../nuggets.js";
 
 const ESPN_TENNIS = "https://site.api.espn.com/apis/site/v2/sports/tennis";
 
@@ -299,11 +300,21 @@ export async function runTennisModel(db, dateIso, ymd, prevDateYmd, weights, bud
       awayScore: null, homeScore: null,
       venue: `${m.eventName} (${surfLabel})`,
       pmEventSlug: pmMl.evSlug || "",
-      meta: {
-        projHomeMargin: r2(eloDiff / 50), projTotal: m.bestOf,
-        projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
-        tour: m.tour, surface: m.surface, bestOf: m.bestOf, shockCount: 0
-      }
+      meta: (() => {
+        const awayLast10 = Array.isArray(profA?.last10) ? profA.last10 : [];
+        const homeLast10 = Array.isArray(profH?.last10) ? profH.last10 : [];
+        const nuggets = buildTennisBroadcastNuggets({
+          awayTeam: m.awayTeam, homeTeam: m.homeTeam, tour: m.tour, surface: m.surface,
+          bestOf: m.bestOf, eventName: m.eventName, awayRank: profA?.rank || 0, homeRank: profH?.rank || 0,
+          awayElo: aOv, homeElo: hOv, awaySurfElo: aSf, homeSurfElo: hSf, awayLast10, homeLast10
+        });
+        return {
+          projHomeMargin: r2(eloDiff / 50), projTotal: m.bestOf,
+          projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
+          tour: m.tour, surface: m.surface, bestOf: m.bestOf, shockCount: 0,
+          awayLast10, homeLast10, nuggets
+        };
+      })()
     });
   }
 

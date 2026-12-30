@@ -27,7 +27,7 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_TENNIS = "https://site.api.espn.com/apis/site/v2/sports/tennis"
-USER_AGENT = "MentalModels-QuantBrain/4.0.1"
+USER_AGENT = "MentalModels-QuantBrain/4.4.0"
 OUT_PATH = Path("public/data/tennis_brain.json")
 
 
@@ -234,6 +234,8 @@ def fetch_tour_matches(tour: str, today: dt.date, lookback_days: int = 360) -> l
                     "loser": loser_n,
                     "loser_key": norm_name(loser_n),
                     "straight": straight,
+                    "w_sets": w_sets,
+                    "l_sets": l_sets,
                 })
         return out
 
@@ -256,6 +258,7 @@ def build_tour_elo(tour: str, rankings: dict[str, dict], matches: list[dict]) ->
     gp_all: dict[str, int] = defaultdict(int)
     gp_surf: dict[str, dict[str, int]] = {"hard": defaultdict(int), "clay": defaultdict(int), "grass": defaultdict(int)}
     form: dict[str, list[int]] = defaultdict(list)
+    recent_logs: dict[str, list[dict]] = defaultdict(list)
     names: dict[str, str] = {}
 
     for pk, rk in rankings.items():
@@ -309,6 +312,13 @@ def build_tour_elo(tour: str, rankings: dict[str, dict], matches: list[dict]) ->
         gp_surf[s][lk] += 1
         form[wk].append(1)
         form[lk].append(0)
+        sc_w = f"{m.get('w_sets', 2)}-{m.get('l_sets', 0)}"
+        sc_l = f"{m.get('l_sets', 0)}-{m.get('w_sets', 2)}"
+        sf_ch = s[0].upper() if s else "H"
+        w_last = m["winner"].split()[-1][:10]
+        l_last = m["loser"].split()[-1][:10]
+        recent_logs[wk].append({"d": m["date_iso"][5:], "o": l_last, "w": 1, "s": sf_ch, "sc": sc_w})
+        recent_logs[lk].append({"d": m["date_iso"][5:], "o": w_last, "w": 0, "s": sf_ch, "sc": sc_l})
 
     all_keys = set(rankings.keys()) | {pk for pk, g in gp_all.items() if g >= 3}
     players_out: dict[str, dict] = {}
@@ -336,6 +346,7 @@ def build_tour_elo(tour: str, rankings: dict[str, dict], matches: list[dict]) ->
             "grassElo": surf_val("grass"),
             "gp": g,
             "l10Pct": round(sum(f10) / len(f10), 3) if f10 else 0.5,
+            "last10": recent_logs[pk][-10:],
         }
 
     bt = {
@@ -374,7 +385,7 @@ def main() -> int:
         comb_brier = round(br_num / tot_bt_g, 4)
 
     payload = {
-        "version": "4.0.1",
+        "version": "4.4.0",
         "sport": "TENNIS",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

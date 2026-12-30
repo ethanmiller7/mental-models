@@ -3,13 +3,13 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-  <meta name="theme-color" content="#07090D" />
+  <meta name="theme-color" content="#070911" />
   <title>Mental Models · Self-Learning Sports Intelligence</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.2.0" />
+  <link rel="stylesheet" href="/styles.css?v=4.4.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -18,9 +18,20 @@
       <div class="rail-brand">
         <div class="brand-mark" aria-hidden="true">
           <svg viewBox="0 0 64 64" fill="none">
-            <rect x="2" y="2" width="60" height="60" rx="16" fill="#0D121C" stroke="#1F2A3C" stroke-width="2"/>
-            <path d="M16 46V21L26.5 34.5L32 27.5L37.5 34.5L48 21V46" stroke="#F8FAFC" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
-            <circle cx="32" cy="17.5" r="3.4" fill="#34D399"/>
+            <defs>
+              <linearGradient id="mmBrandBg" x1="0" y1="0" x2="64" y2="64" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#1E1038"/>
+                <stop offset="100%" stop-color="#0B0F1C"/>
+              </linearGradient>
+              <linearGradient id="mmBrandStroke" x1="14" y1="16" x2="50" y2="48" gradientUnits="userSpaceOnUse">
+                <stop offset="0%" stop-color="#F8FAFC"/>
+                <stop offset="55%" stop-color="#D8B4FE"/>
+                <stop offset="100%" stop-color="#A855F7"/>
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="60" height="60" rx="16" fill="url(#mmBrandBg)" stroke="#7C3AED" stroke-opacity="0.55" stroke-width="2"/>
+            <path d="M16 45V21L26.5 34.5L32 27.5L37.5 34.5L48 21V45" stroke="url(#mmBrandStroke)" stroke-width="3.4" stroke-linecap="round" stroke-linejoin="round"/>
+            <circle cx="32" cy="16.5" r="3.6" fill="#C084FC"/>
           </svg>
         </div>
         <div>
@@ -51,7 +62,7 @@
         </button>
         <button class="rail-btn" data-tab="lab" role="tab" aria-selected="false">
           <span class="rail-icon">⟐</span>
-          <span>Record &amp; Lab</span>
+          <span>Results &amp; Lab</span>
         </button>
       </nav>
 
@@ -194,6 +205,16 @@
               </div>
             </div>
           </div>
+          <div class="nugget-spotlight hidden" id="matchupNuggetsSpotlight">
+            <div class="nug-spot-head">
+              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                <span class="tag-amethyst mono">🎙️ BROADCAST DESK</span>
+                <h3>Tonight's Best Broadcast Nuggets</h3>
+              </div>
+              <span class="muted" style="font-size:12px;">Fun game-day storylines · Separate from model math</span>
+            </div>
+            <div class="nug-spot-grid" id="matchupNuggetsGrid"></div>
+          </div>
           <div class="matchups-stack" id="matchupsContainer">
             <div class="empty-card">Loading today's matchups...</div>
           </div>
@@ -300,6 +321,30 @@
               </div>
               <div class="factors-list" id="visFactorsList"></div>
             </div>
+
+            <!-- CARD 5: LAST 10 GAMES RESULTS (PLAYER PROP OR BOTH TEAMS) -->
+            <div class="vis-card vis-card-wide" id="visLast10Card">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl" id="visLast10Eyebrow">5 · LAST 10 GAMES RESULTS</div>
+                  <h3 id="visLast10Title">Recent 10-Game Form &amp; Scores</h3>
+                </div>
+                <span class="tag-amethyst mono" id="visLast10Badge">LAST 10</span>
+              </div>
+              <div id="visLast10Body"></div>
+            </div>
+
+            <!-- CARD 6: BROADCAST BOOTH NUGGETS -->
+            <div class="vis-card vis-card-wide" id="visNuggetsCard">
+              <div class="vis-card-head">
+                <div>
+                  <div class="mini-lbl">6 · BROADCAST BOOTH NUGGETS · FUN CONTEXT ONLY</div>
+                  <h3 id="visNuggetsTitle">TV-Booth Storylines &amp; Trends</h3>
+                </div>
+                <span class="tag-mint mono">SEPARATE FROM MODEL ODDS</span>
+              </div>
+              <div id="visNuggetsBody" class="nug-grid"></div>
+            </div>
           </div>
 
           <!-- FULL SLATE SCATTER MAP -->
@@ -311,7 +356,7 @@
               </div>
               <span class="mono muted" id="visMapMeta">0 markets plotted</span>
             </div>
-            <div class="map-svg-wrap" id="visMapSvg"></div>
+            <div class="map-svg-wrap chart-stage" id="visMapSvg"></div>
           </div>
         </section>
 
@@ -414,9 +459,9 @@
               <div class="kpi-sub" id="labWinMeta">Pending: 0 · 0 Void</div>
             </div>
             <div class="kpi-box">
-              <div class="kpi-lbl">Net Profit &amp; Flat ROI</div>
-              <div class="kpi-val mono" id="labRoi">0.00u</div>
-              <div class="kpi-sub" id="labRoiSub">Flat 1u/pick after Polymarket fee</div>
+              <div class="kpi-lbl">Fee-Adjusted ROI</div>
+              <div class="kpi-val mono" id="labRoi">0.0%</div>
+              <div class="kpi-sub" id="labRoiSub">Equal-stake return after Polymarket fee</div>
             </div>
             <div class="kpi-box">
               <div class="kpi-lbl">Closing Line Value (CLV)</div>
@@ -436,18 +481,18 @@
             <div class="vis-card">
               <div class="vis-card-head">
                 <div>
-                  <div class="mini-lbl">1 · PROFIT TIMELINE (1 UNIT PER LOCKED PICK)</div>
-                  <h3 id="labProfitHeadline">Cumulative Profit Curve</h3>
+                  <div class="mini-lbl">1 · INTERACTIVE ROI TIMELINE (HOVER OR TAP ANY POINT)</div>
+                  <h3 id="labProfitHeadline">Rolling ROI % Over Time</h3>
                 </div>
                 <div style="display:flex;align-items:center;gap:10px;flex-wrap:wrap;">
                   <span class="mono muted" id="labEquityMeta">Awaiting settled picks</span>
                   <div class="seg-ctrl" id="labProfitModeCtrl">
-                    <button class="seg active" data-pmode="CUMULATIVE">Cumulative Line</button>
-                    <button class="seg" data-pmode="DAILY">Daily Bars</button>
+                    <button class="seg active" data-pmode="CUMULATIVE">Rolling ROI %</button>
+                    <button class="seg" data-pmode="DAILY">Daily ROI %</button>
                   </div>
                 </div>
               </div>
-              <div class="sim-svg-wrap" id="labEquitySvg"></div>
+              <div class="sim-svg-wrap chart-stage" id="labEquitySvg"></div>
             </div>
 
             <!-- CHART 2 & 3 SIDE BY SIDE -->
@@ -457,7 +502,7 @@
                 <div class="vis-card-head">
                   <div>
                     <div class="mini-lbl">2 · COMPARE ANY SLICE (CLICK A ROW TO FILTER)</div>
-                    <h3 id="labCompareTitle">Profit &amp; Win Rate by Sport</h3>
+                    <h3 id="labCompareTitle">ROI % &amp; Win Rate by Sport</h3>
                   </div>
                   <div class="seg-ctrl" id="labGroupCtrl">
                     <button class="seg active" data-lgroup="SPORT">Sport</button>
@@ -493,8 +538,7 @@
                   <h3>Every Sport, Game Line, Player Prop &amp; Tier</h3>
                 </div>
                 <select id="labSubcatSort" class="sort-select mono" aria-label="Sort Breakdown Rows">
-                  <option value="UNITS" selected>Sort: Best Profit (Units)</option>
-                  <option value="ROI">Sort: Best ROI %</option>
+                  <option value="ROI" selected>Sort: Best ROI %</option>
                   <option value="WIN_PCT">Sort: Best Win %</option>
                   <option value="VOLUME">Sort: Most Picks</option>
                   <option value="CLV">Sort: Best CLV</option>
@@ -550,8 +594,8 @@
                   <select id="labLedgerSort" class="sort-select mono" aria-label="Sort Ledger">
                     <option value="NEWEST" selected>Sort: Newest First</option>
                     <option value="OLDEST">Sort: Oldest First</option>
-                    <option value="PROFIT_DESC">Sort: Biggest Profit</option>
-                    <option value="PROFIT_ASC">Sort: Biggest Loss</option>
+                    <option value="ROI_DESC">Sort: Best Return %</option>
+                    <option value="ROI_ASC">Sort: Worst Return %</option>
                     <option value="EDGE_DESC">Sort: Highest Edge</option>
                     <option value="PROB_DESC">Sort: Highest Win %</option>
                     <option value="CLV_DESC">Sort: Best CLV</option>
@@ -573,7 +617,7 @@
                       <th class="num">CLV</th>
                       <th>Score / Stat</th>
                       <th>Result</th>
-                      <th class="num">Profit</th>
+                      <th class="num">Return %</th>
                     </tr>
                   </thead>
                   <tbody id="labLedgerBody"></tbody>
@@ -667,11 +711,11 @@
     <button class="dock-btn" data-tab="matchups"><span>◫</span><small>Matchups</small></button>
     <button class="dock-btn" data-tab="visuals"><span>◉</span><small>Visuals</small></button>
     <button class="dock-btn" data-tab="shocks"><span>⚡</span><small>Shocks</small></button>
-    <button class="dock-btn" data-tab="lab"><span>⟐</span><small>Lab</small></button>
+    <button class="dock-btn" data-tab="lab"><span>⟐</span><small>Results</small></button>
   </nav>
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.2.0"></script>
+  <script type="module" src="/app.js?v=4.4.0"></script>
 </body>
 </html>

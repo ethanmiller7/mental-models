@@ -14,6 +14,7 @@ import {
   shrinkTowardMarket
 } from "../math.js";
 import { fetchPolymarketCfb, matchEventMarketToGame, resolveSideIsHome } from "../polymarket.js";
+import { buildTeamBroadcastNuggets } from "../nuggets.js";
 
 const ESPN_CFB = "https://site.api.espn.com/apis/site/v2/sports/football/college-football";
 
@@ -399,10 +400,18 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
       awayTeam, homeTeam, awayAbbr, homeAbbr, awayLogo, homeLogo, awayRecord, homeRecord,
       awayScore: null, homeScore: null, venue: comp.venue?.fullName || "",
       pmEventSlug: pmMl ? pmMl.evSlug : "",
-      meta: {
-        projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
-        awayNet: aNet, homeNet: hNet, neutralSite: isNeutral, shockCount: 0
-      }
+      meta: (() => {
+        const awayLast10 = Array.isArray(bA?.last10) ? bA.last10 : [];
+        const homeLast10 = Array.isArray(bH?.last10) ? bH.last10 : [];
+        const nuggets = buildTeamBroadcastNuggets({
+          sport: "CFB", awayTeam, homeTeam, awayAbbr, homeAbbr, awayLast10, homeLast10,
+          projTotal: projScore.total, projHomeMargin, isNeutral, venue: comp.venue?.fullName || ""
+        });
+        return {
+          projHomeMargin, projTotal: projScore.total, projAwayScore: projScore.away, projHomeScore: projScore.home, projScore,
+          awayNet: aNet, homeNet: hNet, neutralSite: isNeutral, shockCount: 0, awayLast10, homeLast10, nuggets
+        };
+      })()
     });
   }
 
