@@ -27,8 +27,36 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_TENNIS = "https://site.api.espn.com/apis/site/v2/sports/tennis"
-USER_AGENT = "MentalModels-QuantBrain/4.4.0"
+USER_AGENT = "MentalModels-QuantBrain/4.7"
 OUT_PATH = Path("public/data/tennis_brain.json")
+
+try:
+    from zoneinfo import ZoneInfo
+    CHI_TZ = ZoneInfo("America/Chicago")
+except Exception:
+    CHI_TZ = dt.timezone(dt.timedelta(hours=-6))
+
+
+def get_chi_today() -> dt.date:
+    return dt.datetime.now(CHI_TZ).date()
+
+
+def parse_chi_date(raw_iso: str, fallback: dt.date) -> dt.date:
+    """DST-proof UTC ISO -> America/Chicago calendar date converter."""
+    s = str(raw_iso or "").strip()
+    if not s:
+        return fallback
+    try:
+        if "T" in s:
+            ts = s.replace("Z", "+00:00")
+            dto = dt.datetime.fromisoformat(ts)
+            if dto.tzinfo is None:
+                dto = dto.replace(tzinfo=dt.timezone.utc)
+            return dto.astimezone(CHI_TZ).date()
+        return dt.date.fromisoformat(s[:10])
+    except Exception:
+        return fallback
+
 
 
 def norm_name(s: str) -> str:
@@ -116,7 +144,7 @@ def parse_cst_date(raw_iso: str, fallback: dt.date) -> dt.date:
             dto = dt.datetime.fromisoformat(ts)
             if dto.tzinfo is None:
                 dto = dto.replace(tzinfo=dt.timezone.utc)
-            return (dto.astimezone(dt.timezone.utc) - dt.timedelta(hours=6)).date()
+            return dto.astimezone(CHI_TZ).date()
         return dt.date.fromisoformat(s[:10])
     except Exception:
         return fallback
@@ -359,7 +387,7 @@ def build_tour_elo(tour: str, rankings: dict[str, dict], matches: list[dict]) ->
 
 def main() -> int:
     now_utc = dt.datetime.now(dt.timezone.utc)
-    today_cst = (now_utc - dt.timedelta(hours=6)).date()
+    today_cst = get_chi_today()
     print(f"[Tennis Brain] Building ATP + WTA Surface Elo Quant Brain for {today_cst.isoformat()}")
 
     atp_rk = fetch_tour_rankings("atp")
@@ -385,7 +413,7 @@ def main() -> int:
         comb_brier = round(br_num / tot_bt_g, 4)
 
     payload = {
-        "version": "4.4.0",
+        "version": "4.7.0",
         "sport": "TENNIS",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

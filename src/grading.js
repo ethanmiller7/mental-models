@@ -452,11 +452,14 @@ async function maybeAdvanceGenerationForSport(db, sport) {
     let fv = {};
     try { fv = JSON.parse(r.features_json || "{}"); } catch {}
     const err = y - pRaw;
-    if (isFinite(Number(fv.netDiff)))  grads.w_net_rating   += err * clip(Number(fv.netDiff) / 6.0);
+    // Sport-native feature scaling so NHL (goals) and Tennis (Elo/40) learn at full fidelity!
+    const netDiv = sp === "NHL" ? 0.65 : (sp === "TENNIS" ? 1.5 : 6.0);
+    const injDiv = sp === "NHL" ? 0.25 : 2.5;
+    if (isFinite(Number(fv.netDiff)))  grads.w_net_rating   += err * clip(Number(fv.netDiff) / netDiv);
     if (isFinite(Number(fv.hca)))      grads.w_home_court   += err * clip(Number(fv.hca));
     if (isFinite(Number(fv.formDiff))) grads.w_recent_form  += err * clip(Number(fv.formDiff) / 3.0);
     if (isFinite(Number(fv.restDiff))) grads.w_rest_fatigue += err * clip(Number(fv.restDiff));
-    if (isFinite(Number(fv.injDiff)))  grads.w_injury_shock += err * clip(Number(fv.injDiff) / 2.5);
+    if (isFinite(Number(fv.injDiff)))  grads.w_injury_shock += err * clip(Number(fv.injDiff) / injDiv);
   }
 
   const defaults = getDefaultWeights(sp);

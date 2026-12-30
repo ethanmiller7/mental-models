@@ -237,6 +237,27 @@ export function evaluateSignalLock(signal, {
   };
 }
 
+async function sendLockAlertWebhook(webhookUrl, sport, sig, cls, lockReason) {
+  if (!webhookUrl || !/^https:\/\//i.test(webhookUrl)) return;
+  try {
+    const pct = (v) => `${(Number(v) * 100).toFixed(1)}%`;
+    const msg = `🔥 [${sport}] ${cls.tier} LOCKED: ${sig.pickLabel} (${sig.matchup}) | Model ${pct(sig.modelProb)} vs Ask ${pct(sig.pmAsk)} | Edge +${pct(cls.netEdge)} (${lockReason})`;
+    if (/discord\.com\/api\/webhooks\//i.test(webhookUrl)) {
+      await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ content: msg })
+      });
+    } else {
+      await fetch(webhookUrl, {
+        method: "POST",
+        headers: { "Title": `Mental Models · ${sport} ${cls.tier}`, "Priority": "high" },
+        body: msg
+      });
+    }
+  } catch {}
+}
+
 export async function runUniversalLockEngine(db, {
   sport = "NBA",
   dateIso,
@@ -245,7 +266,8 @@ export async function runUniversalLockEngine(db, {
   genNum = 1,
   nowMs = Date.now(),
   kvGetJson,
-  kvSetJson
+  kvSetJson,
+  alertWebhookUrl = ""
 }) {
   const sp = String(sport || "NBA").toUpperCase();
   const pol = getLockPolicy(sp);
@@ -276,7 +298,11 @@ export async function runUniversalLockEngine(db, {
   }
 
   const prevWatch = (watchBlob && watchBlob.dateIso === dateIso && watchBlob.items) ? watchBlob.items : {};
+  const openPrices = (watchBlob && watchBlob.dateIso === dateIso && watchBlob.openPrices && typeof watchBlob.openPrices === "object")
+    ? { ...watchBlob.openPrices }
+    : {};
   const nextWatch = {};
+  const alertsToSend = [];
 
   const outShockGames = new Set();
   for (const sh of (shocks || [])) {
@@ -295,6 +321,10 @@ export async function runUniversalLockEngine(db, {
     const slot = canonicalMarketSlot(s, dateIso);
     const ask = Number(s.pmAsk);
     const hasValidAsk = s.pmAsk != null && isFinite(ask) && ask > 0.01 && ask < 0.99;
+    const openKey = s.pmSlug ? `${s.pmSlug}|${s.side || ""}` : s.sigKey;
+    if (hasValidAsk && openPrices[openKey] == null) {
+      openPrices[openKey] = r4(ask);
+    }
 
     // 1) Closing-Line Value (CLV) tracking ONLY on exact rec_key match (never overwrite with a drifted line!)
     if (existingByRecKey.has(recKey)) {
@@ -369,6 +399,9 @@ export async function runUniversalLockEngine(db, {
         pickLabel: s.pickLabel || "",
         lineVal: s.lineVal != null ? Number(s.lineVal) : null
       });
+      if (alertWebhookUrl && (cls.tier === "ABSOLUTELY MENTAL" || lInfo.lockReason === "SHOCK_FAST_TRACK")) {
+        alertsToSend.push({ sig: s, cls, lockReason: lInfo.lockReason });
+      }
       lockedNew++;
     }
   }
@@ -376,7 +409,15 @@ export async function runUniversalLockEngine(db, {
   for (let i = 0; i < stmts.length; i += 40) {
     await db.batch(stmts.slice(i, i + 40));
   }
-  await kvSetJson(db, watchKey, { dateIso, updatedAtMs: nowMs, items: nextWatch });
+  // Cap openPrices map cleanly to <= 900 keys/sport/day to stay ultra-lean
+  const opEntries = Object.entries(openPrices);
+  const trimmedOpen = opEntries.length > 900 ? Object.fromEntries(opEntries.slice(-900)) : openPrices;
+  await kvSetJson(db, watchKey, { dateIso, updatedAtMs: nowMs, items: nextWatch, openPrices: trimmedOpen });
+  if (alertWebhookUrl && alertsToSend.length) {
+    for (const a of alertsToSend.slice(0, 3)) {
+      await sendLockAlertWebhook(alertWebhookUrl, sp, a.sig, a.cls, a.lockReason);
+    }
+  }
 
   return { lockedNew, clvUpdates, writesUsed: stmts.length + 1 };
 }

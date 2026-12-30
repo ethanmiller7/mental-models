@@ -111,6 +111,8 @@ export async function ensureSchema(db) {
     )`),
     db.prepare("CREATE INDEX IF NOT EXISTS idx_record_status ON public_record(result, date_iso)"),
     db.prepare("CREATE INDEX IF NOT EXISTS idx_record_sport ON public_record(sport, result)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_record_date_sport ON public_record(date_iso, sport)"),
+    db.prepare("CREATE INDEX IF NOT EXISTS idx_record_locked_at ON public_record(locked_at DESC)"),
     db.prepare(`CREATE TABLE IF NOT EXISTS training_games (
       train_key TEXT PRIMARY KEY, date_iso TEXT NOT NULL, sport TEXT NOT NULL,
       espn_id TEXT DEFAULT '', matchup TEXT NOT NULL, home_team TEXT NOT NULL, away_team TEXT NOT NULL,
@@ -320,9 +322,9 @@ export async function saveSportSlateSnapshot(db, sport, dateIso, { matchups, sig
   return { writesUsed: stmts.length };
 }
 
-export async function lockSignalsAndTrackClose(db, sport, dateIso, signals, shocks, genNum, nowMs) {
+export async function lockSignalsAndTrackClose(db, sport, dateIso, signals, shocks, genNum, nowMs, alertWebhookUrl = "") {
   return runUniversalLockEngine(db, {
-    sport, dateIso, signals, shocks, genNum, nowMs, kvGetJson, kvSetJson
+    sport, dateIso, signals, shocks, genNum, nowMs, kvGetJson, kvSetJson, alertWebhookUrl
   });
 }
 
@@ -393,8 +395,12 @@ export async function getBoardPayload(db, dateIso) {
     }
   }
   const watchItems = {};
+  const openPrices = {};
   for (const w of watchList) {
-    if (w && w.dateIso === dateIso && w.items) Object.assign(watchItems, w.items);
+    if (w && w.dateIso === dateIso) {
+      if (w.items) Object.assign(watchItems, w.items);
+      if (w.openPrices) Object.assign(openPrices, w.openPrices);
+    }
   }
 
   const shocksByGame = new Map();
@@ -419,6 +425,20 @@ export async function getBoardPayload(db, dateIso) {
     s.lockLabel = lInfo.label;
     s.lockDetail = lInfo.detail;
     s.lockReason = lInfo.lockReason;
+    const oKey = s.pmSlug ? `${s.pmSlug}|${s.side || ""}` : s.sigKey;
+    const oAsk = openPrices[oKey];
+    if (oAsk != null && isFinite(Number(oAsk)) && s.pmAsk != null && isFinite(Number(s.pmAsk))) {
+      s.openAsk = Number(oAsk);
+      s.steamDelta = r4(Number(s.pmAsk) - Number(oAsk));
+    }
+  }
+  for (const pf of perfectForm) {
+    const oKey = pf.pmSlug ? `${pf.pmSlug}|${pf.side || ""}` : pf.sigKey;
+    const oAsk = openPrices[oKey];
+    if (oAsk != null && isFinite(Number(oAsk)) && pf.pmAsk != null && isFinite(Number(pf.pmAsk))) {
+      pf.openAsk = Number(oAsk);
+      pf.steamDelta = r4(Number(pf.pmAsk) - Number(oAsk));
+    }
   }
 
   matchups.sort((a, b) => (a.startMs || 0) - (b.startMs || 0));
@@ -469,8 +489,21 @@ function finalizeBucket(b, cal = null) {
 }
 
 export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
-  const [recRes, gensRes, trainBySportRes, catCalMap, quota] = await Promise.all([
+  const [recRes, allTimeAgg, slateSizesRes, gensRes, trainBySportRes, catCalMap, quota] = await Promise.all([
     db.prepare("SELECT * FROM public_record ORDER BY locked_at DESC LIMIT 1500").all(),
+    db.prepare(
+      `SELECT
+         COUNT(*) AS total_rows,
+         SUM(CASE WHEN result = 'Win' THEN 1 ELSE 0 END) AS wins,
+         SUM(CASE WHEN result = 'Loss' THEN 1 ELSE 0 END) AS losses,
+         SUM(CASE WHEN result = 'Void' THEN 1 ELSE 0 END) AS voids,
+         SUM(CASE WHEN result = 'Pending' THEN 1 ELSE 0 END) AS pending,
+         AVG(CASE WHEN result IN ('Win','Loss') AND close_ask IS NOT NULL THEN (close_ask - entry_ask) END) AS avg_clv,
+         AVG(CASE WHEN result IN ('Win','Loss') THEN (model_prob - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) * (model_prob - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) END) AS m_brier,
+         AVG(CASE WHEN result IN ('Win','Loss') THEN (entry_ask - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) * (entry_ask - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) END) AS p_brier
+       FROM public_record`
+    ).first(),
+    db.prepare("SELECT key, LENGTH(value) AS bytes, updated_at FROM kv_state WHERE key LIKE 'SLATE_%'").all(),
     db.prepare("SELECT * FROM model_generations ORDER BY sport ASC, gen_num ASC LIMIT 80").all(),
     db.prepare(
       `SELECT sport,
@@ -667,13 +700,35 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
     };
   }
 
+  // Use exact all-time SQL aggregates (never silently truncates past 1,500 rows!)
+  const totalRows = Number(allTimeAgg?.total_rows || rows.length);
+  const allWins = totalRows > rows.length ? Number(allTimeAgg?.wins || wins) : wins;
+  const allLosses = totalRows > rows.length ? Number(allTimeAgg?.losses || losses) : losses;
+  const allVoids = totalRows > rows.length ? Number(allTimeAgg?.voids || voids) : voids;
+  const allPending = totalRows > rows.length ? Number(allTimeAgg?.pending || pending) : pending;
+  const allSettled = allWins + allLosses;
+  const allClv = (totalRows > rows.length && allTimeAgg?.avg_clv != null) ? r4(Number(allTimeAgg.avg_clv)) : (clvCnt ? r4(clvSum / clvCnt) : null);
+  const allMBrier = (totalRows > rows.length && allTimeAgg?.m_brier != null) ? r4(Number(allTimeAgg.m_brier)) : (settled ? r4(modelBrierSum / settled) : null);
+  const allPBrier = (totalRows > rows.length && allTimeAgg?.p_brier != null) ? r4(Number(allTimeAgg.p_brier)) : (settled ? r4(polyBrierSum / settled) : null);
+  const brierSkillScore = (allMBrier != null && allPBrier != null && allPBrier > 0.001)
+    ? r4(1 - (allMBrier / allPBrier))
+    : null;
+
+  const slateBytes = {};
+  for (const row of (slateSizesRes?.results || [])) {
+    const sp = String(row.key || "").replace(/^SLATE_/, "");
+    slateBytes[sp] = { bytes: Number(row.bytes || 0), kb: Math.round((Number(row.bytes || 0) / 1024) * 10) / 10, updatedAt: Number(row.updated_at || 0) };
+  }
+
   return {
-    wins, losses, voids, pending, settled,
-    winPct: settled ? r4(wins / settled) : null,
+    wins: allWins, losses: allLosses, voids: allVoids, pending: allPending, settled: allSettled, totalRows,
+    winPct: allSettled ? r4(allWins / allSettled) : null,
     flatRoi: settled ? r4(flatRoiSum / settled) : null,
-    avgClv: clvCnt ? r4(clvSum / clvCnt) : null,
-    modelBrier: settled ? r4(modelBrierSum / settled) : null,
-    polyBrier: settled ? r4(polyBrierSum / settled) : null,
+    avgClv: allClv,
+    modelBrier: allMBrier,
+    polyBrier: allPBrier,
+    brierSkillScore,
+    telemetry: { slateBytes, rowCapKb: 2000 },
     sportSummary, tierSummary, sportBreakdown,
     fullSlateBySport,
     fullSlateTraining: {

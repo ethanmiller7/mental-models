@@ -693,10 +693,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
           streakLen: sLen, totalGames: stk.totalGames,
           projMu: mu, projSigma: sigV, distType: dType,
           vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wN, sampleGames: Number(pl.gpTotal || 10), oppName: pl.oppName, pLast10: l10Arr, l10Hits: l10Arr.filter((x) => x.hit === 1).length, l10N: l10Arr.length },
-          factors: [
-            { label: "Rolling Baseline", impactPts: r2((baseVal - pm.line) * (isOv ? 1 : -1)), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} (line ${pm.line})` },
-            { label: "Market Anchor Guardrail", impactPts: r2((pMod - (isOv ? rawO : r4(1 - rawO))) * 10), detail: `Blends ${Math.round(shPf.marketWeight * 100)}% PM-US prior` }
-          ],
+          factors: [],
           startMs, timeStr, isStarted: false
         });
       };

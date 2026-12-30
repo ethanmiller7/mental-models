@@ -29,8 +29,36 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_NFL = "https://site.api.espn.com/apis/site/v2/sports/football/nfl"
-USER_AGENT = "MentalModels-QuantBrain/4.6.0"
+USER_AGENT = "MentalModels-QuantBrain/4.7"
 OUT_PATH = Path("public/data/nfl_brain.json")
+
+try:
+    from zoneinfo import ZoneInfo
+    CHI_TZ = ZoneInfo("America/Chicago")
+except Exception:
+    CHI_TZ = dt.timezone(dt.timedelta(hours=-6))
+
+
+def get_chi_today() -> dt.date:
+    return dt.datetime.now(CHI_TZ).date()
+
+
+def parse_chi_date(raw_iso: str, fallback: dt.date) -> dt.date:
+    """DST-proof UTC ISO -> America/Chicago calendar date converter."""
+    s = str(raw_iso or "").strip()
+    if not s:
+        return fallback
+    try:
+        if "T" in s:
+            ts = s.replace("Z", "+00:00")
+            dto = dt.datetime.fromisoformat(ts)
+            if dto.tzinfo is None:
+                dto = dto.replace(tzinfo=dt.timezone.utc)
+            return dto.astimezone(CHI_TZ).date()
+        return dt.date.fromisoformat(s[:10])
+    except Exception:
+        return fallback
+
 
 ABBR_ALIAS = {
     "WSH": "WAS", "WAS": "WAS",
@@ -268,7 +296,7 @@ def parse_cst_date(raw_iso: str, fallback: dt.date) -> dt.date:
             dto = dt.datetime.fromisoformat(ts)
             if dto.tzinfo is None:
                 dto = dto.replace(tzinfo=dt.timezone.utc)
-            return (dto.astimezone(dt.timezone.utc) - dt.timedelta(hours=6)).date()
+            return dto.astimezone(CHI_TZ).date()
         return dt.date.fromisoformat(s[:10])
     except Exception:
         return fallback
@@ -539,7 +567,7 @@ def build_team_summary(
 
 def main() -> int:
     now_utc = dt.datetime.now(dt.timezone.utc)
-    today_cst = (now_utc - dt.timedelta(hours=6)).date()
+    today_cst = get_chi_today()
     print(f"[NFL Brain] Building SOS Ridge & Player Props Brain for {today_cst.isoformat()}")
 
     games = fetch_season_games(today_cst)
@@ -561,7 +589,7 @@ def main() -> int:
     team_map = build_team_summary(games, teams, sos_raw, sos_off, sos_def, m_scale, today_cst)
 
     payload = {
-        "version": "4.6.0",
+        "version": "4.7.0",
         "sport": "NFL",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

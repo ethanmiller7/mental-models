@@ -7,7 +7,7 @@
 
 import {
   ensureSchema, getActiveGeneration, getBoardPayload, getCategoryCalibrationMap,
-  getRecordAndLabPayload, getTodayScheduleForCadence, kvGetJson,
+  getRecordAndLabPayload, getTodayScheduleForCadence, kvGetJson, kvSetJson,
   lockSignalsAndTrackClose, saveSportSlateSnapshot, trackDailyQuota
 } from "./db.js";
 import { runGradingAndLearning } from "./grading.js";
@@ -21,7 +21,7 @@ import { runNflModel } from "./models/nfl.js";
 import { runTennisModel } from "./models/tennis.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "4.6.4";
+const VERSION = "4.7.0";
 const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
@@ -110,7 +110,7 @@ async function runSportScan(env, sportId = "NBA") {
     }
   });
 
-  const lockStats = await lockSignalsAndTrackClose(db, sp, cst.dateIso, res.signals, res.shocks, gen.genNum, Date.now());
+  const lockStats = await lockSignalsAndTrackClose(db, sp, cst.dateIso, res.signals, res.shocks, gen.genNum, Date.now(), env.ALERT_WEBHOOK_URL || "");
   const durationMs = Date.now() - t0;
   const quota = await trackDailyQuota(db, cst.dateIso, {
     writesAdded: (saveStats.writesUsed || 0) + (lockStats.writesUsed || 0),
@@ -180,14 +180,37 @@ export default {
         }
 
         if (path === "/api/refresh" && request.method === "POST") {
+          // Optional SYNC_SECRET guard (if configured in Cloudflare Worker secrets)
+          if (env.SYNC_SECRET) {
+            const provided = request.headers.get("x-sync-secret") || url.searchParams.get("key") || "";
+            if (provided !== env.SYNC_SECRET) {
+              return jsonResp({ ok: false, error: "Unauthorized refresh request" }, 401);
+            }
+          }
+          const nowMs = Date.now();
+          const COOLDOWN_MS = 45000;
+          const forceSync = url.searchParams.get("force") === "1";
+
           if (url.searchParams.get("gradeOnly") === "1") {
+            const lastGr = await kvGetJson(env.DB, "LAST_GRADE_TS", 0);
+            if (!forceSync && (nowMs - Number(lastGr || 0)) < COOLDOWN_MS) {
+              return jsonResp({ ok: true, cached: true, cooldownSec: Math.ceil((COOLDOWN_MS - (nowMs - Number(lastGr))) / 1000) });
+            }
             const grade = await runGradingAndLearning(env.DB, cst.ymd);
+            await kvSetJson(env.DB, "LAST_GRADE_TS", nowMs);
             return jsonResp({ ok: true, grade });
           }
           const reqSport = String(url.searchParams.get("sport") || "NBA").toUpperCase();
           const sp = ACTIVE_SPORTS.includes(reqSport) ? reqSport : "NBA";
+          const metaPrev = await kvGetJson(env.DB, "LAST_SCAN_META", null);
+          const lastSpMs = Number(metaPrev?.bySport?.[sp]?.updatedAtMs || 0);
+          if (!forceSync && lastSpMs > 0 && (nowMs - lastSpMs) < COOLDOWN_MS) {
+            return jsonResp({
+              ok: true, cached: true, sport: sp,
+              cooldownSec: Math.ceil((COOLDOWN_MS - (nowMs - lastSpMs)) / 1000)
+            });
+          }
           const scan = await runSportScan(env, sp);
-          // Default to NOT running grading inside a heavy sport scan unless explicitly requested (`grade=1`)
           const runGrade = url.searchParams.get("grade") === "1";
           const grade = runGrade ? await runGradingAndLearning(env.DB, cst.ymd) : null;
           return jsonResp({ ok: true, scan, grade });
@@ -250,7 +273,7 @@ export default {
       }
       return resp;
     }
-    return new Response("Mental Models V4.6.4 6-Sport Worker Online", { status: 200 });
+    return new Response("Mental Models V4.7.0 6-Sport Worker Online", { status: 200 });
   },
 
   async scheduled(event, env, ctx) {

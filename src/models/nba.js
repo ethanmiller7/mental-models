@@ -1032,11 +1032,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           streakLen: sLen, totalGames: stk.totalGames,
           projMu: mu, projSigma: sigma, distType,
           vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wholeN, sampleGames: sampleN, oppName: pl.oppName, injBoost: r2(pl.injBoost || 0), pLast10: l10Arr, l10Hits: l10Arr.filter((x) => x.hit === 1).length, l10N: l10Arr.length },
-          factors: [
-            { label: "Player Baseline", impactPts: r2((baseVal - pm.line) * (isOv ? 1 : -1)), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} (line ${pm.line})` },
-            { label: "Opponent Defense", impactPts: r2(baseVal * (oppFactor - 1) * (isOv ? 1 : -1)), detail: `${pl.oppName} allows ${pl.oppDef} PPG` },
-            { label: "Market Anchor Guardrail", impactPts: r2((pMod - (isOv ? rawOver : r4(1 - rawOver))) * 20), detail: `Blends ${Math.round(shP.marketWeight * 100)}% PM-US prior` }
-          ],
+          factors: [],
           startMs, timeStr, isStarted
         });
       };
@@ -1145,11 +1141,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           signalCategory: pCls.category, categoryLabel: pCls.categoryLabel,
           streakLen: sLen, totalGames: stk.totalGames, projMu: mu, projSigma: sigV, distType: dType,
           vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wN, sampleGames: pl.gpTotal ?? 10, oppName: pl.oppName, injBoost: r2(pl.injBoost || 0), pLast10: l10Arr, l10Hits: l10Arr.filter((x) => x.hit === 1).length, l10N: l10Arr.length },
-          factors: [
-            { label: "Player Baseline", impactPts: r2((baseVal - pm.line) * (isOv ? 1 : -1)), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} (line ${pm.line})` },
-            { label: "Opponent Defense", impactPts: r2(baseVal * (oppFactor - 1) * (isOv ? 1 : -1)), detail: `${pl.oppName} allows ${pl.oppDef} PPG` },
-            { label: "Market Anchor Guardrail", impactPts: r2((pMod - (isOv ? rawO : r4(1 - rawO))) * 20), detail: `Blends ${Math.round(shAlt.marketWeight * 100)}% PM-US prior` }
-          ],
+          factors: [],
           startMs, timeStr, isStarted
         });
       };

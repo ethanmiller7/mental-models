@@ -6,10 +6,16 @@
   <meta name="theme-color" content="#070911" />
   <title>Mental Models · Self-Learning Sports Intelligence</title>
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
+  <link rel="apple-touch-icon" href="/apple-touch-icon.svg" />
+  <link rel="manifest" href="/manifest.json" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Mental Models" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.6.4" />
+  <link rel="stylesheet" href="/styles.css?v=4.7.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -80,6 +86,7 @@
           <option value="0.10">App Tier 2 (0.10)</option>
           <option value="0.09">App Tier 3 (0.09)</option>
           <option value="0.0695">API Taker (0.0695)</option>
+          <option value="0.021">API Rebate (0.021)</option>
         </select>
         <div class="rail-card-sub" id="feeImpactHint">Recalculates all edges &amp; max buy prices live.</div>
       </div>
@@ -116,6 +123,7 @@
             <option value="0.10">Fee 0.10</option>
             <option value="0.09">Fee 0.09</option>
             <option value="0.0695">API 0.0695</option>
+            <option value="0.021">Rebate 0.021</option>
           </select>
           <button class="sync-btn" id="refreshBtnMobile">Sync</button>
         </div>
@@ -193,6 +201,10 @@
               <label class="toggle-inline">
                 <input type="checkbox" id="showPassToggle" />
                 <span>Include Pass</span>
+              </label>
+              <label class="toggle-inline" title="Show only picks you starred locally">
+                <input type="checkbox" id="boardSavedOnlyToggle" />
+                <span>★ Saved</span>
               </label>
               <input type="search" id="boardSearch" class="search-input" placeholder="Search team or player..." autocomplete="off" />
             </div>
@@ -273,6 +285,10 @@
               <label class="toggle-inline">
                 <input type="checkbox" id="propsShowPassToggle" />
                 <span>Include Pass</span>
+              </label>
+              <label class="toggle-inline" title="Show only props you starred locally">
+                <input type="checkbox" id="propsSavedOnlyToggle" />
+                <span>★ Saved</span>
               </label>
               <input type="search" id="propsSearch" class="search-input" placeholder="Search player, team, or stat..." autocomplete="off" />
             </div>
@@ -405,6 +421,16 @@
 
               <div class="thermo-wrap" id="visThermoBar"></div>
               <p class="plain-note" id="visPricePlain"></p>
+              <div class="vis-tools-strip">
+                <div class="kelly-box">
+                  <label class="mini-lbl" for="visBankrollInput">LOCAL 1/4-KELLY SIZER ($)</label>
+                  <div class="kelly-row">
+                    <input type="number" id="visBankrollInput" class="kelly-input mono" min="0" step="10" placeholder="Bankroll $" />
+                    <span class="mono" id="visKellyReadout" style="font-size:12px;">Enter bankroll (browser-only)</span>
+                  </div>
+                </div>
+                <button type="button" class="ghost-btn" id="visCopyPickBtn" title="Copy clean summary to share">📋 Copy Pick</button>
+              </div>
             </div>
 
             <!-- CARD 2: PICK-SPECIFIC INTERACTIVE VISUAL (BESPOKE PER SPORT & MARKET) -->
@@ -750,16 +776,16 @@
                   <thead>
                     <tr>
                       <th>Sport</th>
-                      <th>Date</th>
+                      <th class="th-sort" data-lsort="NEWEST" title="Sort by Date">Date ⇅</th>
                       <th>Pick &amp; Matchup</th>
                       <th>Line / Stat</th>
                       <th>Tier</th>
-                      <th class="num">Model %</th>
+                      <th class="num th-sort" data-lsort="PROB_DESC" title="Sort by Model %">Model % ⇅</th>
                       <th class="num">Entry → Close</th>
-                      <th class="num">CLV</th>
+                      <th class="num th-sort" data-lsort="CLV_DESC" title="Sort by CLV">CLV ⇅</th>
                       <th>Score / Stat</th>
                       <th>Result</th>
-                      <th class="num">Return %</th>
+                      <th class="num th-sort" data-lsort="ROI_DESC" title="Sort by Return %">Return % ⇅</th>
                     </tr>
                   </thead>
                   <tbody id="labLedgerBody"></tbody>
@@ -858,6 +884,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.6.4"></script>
+  <script type="module" src="/app.js?v=4.7.0"></script>
 </body>
 </html>

@@ -562,6 +562,32 @@ function extractMainLinesFromEvent(ev) {
   };
 }
 
+
+/**
+ * Strictly caps concurrent outgoing fetches to <= 6 to respect Cloudflare Workers'
+ * 6-simultaneous-connection limit and prevent socket queuing / CPU spikes!
+ */
+async function mapWithConcurrency(items, concurrency, fn) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return [];
+  const results = new Array(list.length);
+  const limit = Math.max(1, Math.min(concurrency, list.length));
+  let cursor = 0;
+  const worker = async () => {
+    while (true) {
+      const idx = cursor++;
+      if (idx >= list.length) break;
+      try {
+        results[idx] = { status: "fulfilled", value: await fn(list[idx], idx) };
+      } catch (reason) {
+        results[idx] = { status: "rejected", reason };
+      }
+    }
+  };
+  await Promise.all(Array.from({ length: limit }, () => worker()));
+  return results;
+}
+
 export async function fetchPolymarketLeague(leagueSlug, sportId, budget, todayGames = [], { maxHydrate = 16, includeProps = true, customMatcher = null } = {}) {
   if (isPolymarketMaintenance()) {
     return { ok: false, maintenance: true, markets: [], summary: "PM-US Weekly Maintenance (Thu 6–8 AM ET)" };
@@ -631,12 +657,10 @@ export async function fetchPolymarketLeague(leagueSlug, sportId, budget, todayGa
 
   if (hydGrant > 0) {
     budget.take(hydGrant);
-    const hResps = await Promise.allSettled(
-      slugList.slice(0, hydGrant).map((sl) =>
-        fetch(`${GW_BASE}/v1/events/slug/${encodeURIComponent(sl)}`, {
-          headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.6" }
-        })
-      )
+    const hResps = await mapWithConcurrency(slugList.slice(0, hydGrant), 6, (sl) =>
+      fetch(`${GW_BASE}/v1/events/slug/${encodeURIComponent(sl)}`, {
+        headers: { "Accept": "application/json", "User-Agent": "MentalModels/4.7" }
+      })
     );
     for (const hr of hResps) {
       if (hr.status !== "fulfilled" || !hr.value.ok) continue;
@@ -690,10 +714,10 @@ export async function fetchPolymarketLeague(leagueSlug, sportId, budget, todayGa
 
   if (targets.length) {
     budget.take(targets.length);
-    const bResps = await Promise.allSettled(
-      targets.map((t) => fetch(`${GW_BASE}/v1/markets/${encodeURIComponent(t.slug)}/bbo`, {
-        headers: { "Accept": "application/json", "User-Agent": "MentalModels/3.5" }
-      }))
+    const bResps = await mapWithConcurrency(targets, 6, (t) =>
+      fetch(`${GW_BASE}/v1/markets/${encodeURIComponent(t.slug)}/bbo`, {
+        headers: { "Accept": "application/json", "User-Agent": "MentalModels/4.7" }
+      })
     );
     for (let i = 0; i < targets.length; i++) {
       const r = bResps[i];

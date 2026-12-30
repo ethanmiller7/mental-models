@@ -27,8 +27,36 @@ from collections import defaultdict
 from pathlib import Path
 
 ESPN_CFB = "https://site.api.espn.com/apis/site/v2/sports/football/college-football"
-USER_AGENT = "MentalModels-QuantBrain/4.4.0"
+USER_AGENT = "MentalModels-QuantBrain/4.7"
 OUT_PATH = Path("public/data/cfb_brain.json")
+
+try:
+    from zoneinfo import ZoneInfo
+    CHI_TZ = ZoneInfo("America/Chicago")
+except Exception:
+    CHI_TZ = dt.timezone(dt.timedelta(hours=-6))
+
+
+def get_chi_today() -> dt.date:
+    return dt.datetime.now(CHI_TZ).date()
+
+
+def parse_chi_date(raw_iso: str, fallback: dt.date) -> dt.date:
+    """DST-proof UTC ISO -> America/Chicago calendar date converter."""
+    s = str(raw_iso or "").strip()
+    if not s:
+        return fallback
+    try:
+        if "T" in s:
+            ts = s.replace("Z", "+00:00")
+            dto = dt.datetime.fromisoformat(ts)
+            if dto.tzinfo is None:
+                dto = dto.replace(tzinfo=dt.timezone.utc)
+            return dto.astimezone(CHI_TZ).date()
+        return dt.date.fromisoformat(s[:10])
+    except Exception:
+        return fallback
+
 
 
 def norm_name(s: str) -> str:
@@ -335,8 +363,8 @@ def fetch_season_games(today: dt.date) -> tuple[list[dict], dict[str, dict]]:
                 }
             out.append({
                 "espn_id": str(ev.get("id", "")),
-                "date_iso": d.isoformat(),
-                "date_obj": d,
+                "date_iso": parse_chi_date(str(ev.get("date") or comp.get("date") or ""), d).isoformat(),
+                "date_obj": parse_chi_date(str(ev.get("date") or comp.get("date") or ""), d),
                 "away_id": a_id,
                 "home_id": h_id,
                 "away_score": a_s,
@@ -360,7 +388,7 @@ def fetch_season_games(today: dt.date) -> tuple[list[dict], dict[str, dict]]:
 
 def main() -> int:
     now_utc = dt.datetime.now(dt.timezone.utc)
-    today_cst = (now_utc - dt.timedelta(hours=6)).date()
+    today_cst = get_chi_today()
     print(f"[CFB Brain] Building Full-Season FBS SOS Quant Brain for {today_cst.isoformat()}")
 
     all_games, tmeta = fetch_season_games(today_cst)
@@ -426,7 +454,7 @@ def main() -> int:
         }
 
     payload = {
-        "version": "4.4.0",
+        "version": "4.7.0",
         "sport": "CFB",
         "generatedAt": now_utc.strftime("%Y-%m-%dT%H:%M:%SZ"),
         "dateIso": today_cst.isoformat(),

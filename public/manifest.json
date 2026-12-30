@@ -1,0 +1,23 @@
+{
+  "name": "Mental Models \u00b7 Sports Quant Terminal",
+  "short_name": "Mental Models",
+  "description": "6-Sport Self-Learning Polymarket US Quantitative Analytics",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#070911",
+  "theme_color": "#070911",
+  "orientation": "portrait-primary",
+  "icons": [
+    {
+      "src": "/apple-touch-icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "/favicon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml"
+    }
+  ]
+}
