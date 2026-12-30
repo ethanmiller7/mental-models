@@ -1,62 +1,68 @@
 /**
- * src/lockEngine.js - Universal 6-Sport Adaptive Lock-In Engine (V3.3)
- * - Uses classifySignalFull() so ONLY playable FAVORITE_EDGE (>=50%, +1.5%+) and
- *   UNDERDOG_VALUE (22%–49.9%, +2.5%+) signals lock into public_record.
- * - LONGSHOT_WATCH (<22%), LIKELY_WINNER_OVERPRICED, COIN_FLIP_PASS, and PASS_NO_EDGE NEVER lock.
- * - Requires verified live BBO spread, >=4m scan persistence gap, and pre-tip shock check.
+ * src/lockEngine.js - Universal 6-Sport Adaptive Lock-In Engine (V4.4.1 Hardened)
+ * Upgrades over V3.3:
+ *  1) Tighter Pre-Start Lock Windows across all 6 sports (eliminates 3-6 hour early locks):
+ *       NBA: T-20m (shock cap T-40m) · NHL: T-20m (shock cap T-40m)
+ *       MCBB: T-30m · CFB: T-35m (removed 240m early opener)
+ *       NFL: T-40m (shock cap T-60m) · TENNIS: T-25m
+ *  2) Canonical Market-Slot Deduplication (`canonicalMarketSlot`):
+ *       Strictly enforces MAX 1 lock per (game, marketType) for Game Lines (ML, Spread, Total)
+ *       and MAX 1 lock per (game, player, statType) for Player Props!
+ *       Prevents line-drift duplicates like locking both Under 162.5 and Under 163.5 on the same game.
+ *  3) Clean CLV tracking: updates `close_ask` ONLY on exact `rec_key` matches so drifted lines
+ *     never overwrite the closing price of an earlier locked line.
  */
 
-import { DEFAULT_THETA, classifySignalFull, isPreGame, r4 } from "./math.js";
+import { DEFAULT_THETA, classifySignalFull, isPreGame, norm, r4 } from "./math.js";
 
 export const LOCK_POLICIES = {
   NBA: {
     sport: "NBA", mode: "LINEUP_GATED",
-    officialDeadlineMin: 30, windowOpenMin: 26, windowCloseMin: 2, lastCallMin: 11,
+    officialDeadlineMin: 30, windowOpenMin: 20, windowCloseMin: 2, lastCallMin: 8,
     minConfirmScans: 2, minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.05, maxSpreadProp: 0.06,
-    shockFastTrackEdge: 0.060, shockMaxLeadMin: 240, clvTrackMin: 120,
-    windowLabel: "T-26m (post-lineups)"
+    shockFastTrackEdge: 0.065, shockMaxLeadMin: 40, clvTrackMin: 45,
+    windowLabel: "T-20m (post-lineups)"
   },
   NFL: {
     sport: "NFL", mode: "LINEUP_GATED",
-    officialDeadlineMin: 90, windowOpenMin: 82, windowCloseMin: 5, lastCallMin: 20,
+    officialDeadlineMin: 90, windowOpenMin: 40, windowCloseMin: 4, lastCallMin: 15,
     minConfirmScans: 2, minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.04, maxSpreadProp: 0.06,
-    shockFastTrackEdge: 0.060, shockMaxLeadMin: 360, clvTrackMin: 120,
-    windowLabel: "T-82m (post-inactives)"
+    shockFastTrackEdge: 0.065, shockMaxLeadMin: 60, clvTrackMin: 90,
+    windowLabel: "T-40m (post-inactives)"
   },
   NHL: {
     sport: "NHL", mode: "LINEUP_GATED",
-    officialDeadlineMin: 30, windowOpenMin: 24, windowCloseMin: 2, lastCallMin: 10,
+    officialDeadlineMin: 30, windowOpenMin: 20, windowCloseMin: 2, lastCallMin: 8,
     minConfirmScans: 2, minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.05, maxSpreadProp: 0.06,
-    shockFastTrackEdge: 0.060, shockMaxLeadMin: 240, clvTrackMin: 90,
-    windowLabel: "T-24m (post-warmups)"
+    shockFastTrackEdge: 0.065, shockMaxLeadMin: 40, clvTrackMin: 45,
+    windowLabel: "T-20m (post-warmups)"
   },
   CFB: {
-    sport: "CFB", mode: "HYBRID_AVAILABILITY",
-    officialDeadlineMin: 90, windowOpenMin: 80, windowCloseMin: 5, lastCallMin: 20,
-    earlyWindowOpenMin: 240, earlyMinEdge: 0.050,
+    sport: "CFB", mode: "LINEUP_GATED",
+    officialDeadlineMin: 90, windowOpenMin: 35, windowCloseMin: 4, lastCallMin: 12,
     minConfirmScans: 2, minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.05, maxSpreadProp: 0.06,
-    shockFastTrackEdge: 0.065, shockMaxLeadMin: 240, clvTrackMin: 180,
-    windowLabel: "T-80m (availability) or +5% early"
+    shockFastTrackEdge: 0.070, shockMaxLeadMin: 55, clvTrackMin: 60,
+    windowLabel: "T-35m (pre-kickoff)"
   },
   MCBB: {
     sport: "MCBB", mode: "SOFT_OPENER",
-    officialDeadlineMin: null, windowOpenMin: 180, windowCloseMin: 3, lastCallMin: 20,
+    officialDeadlineMin: null, windowOpenMin: 30, windowCloseMin: 2, lastCallMin: 10,
     minConfirmScans: 2, minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.05, maxSpreadProp: 0.06,
-    shockFastTrackEdge: 0.070, shockMaxLeadMin: 240, clvTrackMin: 180,
-    windowLabel: "T-180m (2-scan persist)"
+    shockFastTrackEdge: 0.075, shockMaxLeadMin: 40, clvTrackMin: 60,
+    windowLabel: "T-30m (2-scan persist)"
   },
   TENNIS: {
     sport: "TENNIS", mode: "SOFT_OPENER",
-    officialDeadlineMin: null, windowOpenMin: 90, windowCloseMin: 2, lastCallMin: 15,
+    officialDeadlineMin: null, windowOpenMin: 25, windowCloseMin: 2, lastCallMin: 10,
     minConfirmScans: 2, minConfirmGapMs: 4 * 60000,
     maxSpreadLine: 0.04, maxSpreadProp: 0.04,
-    shockFastTrackEdge: 0.070, shockMaxLeadMin: 180, clvTrackMin: 120,
-    windowLabel: "T-90m (2-scan persist)"
+    shockFastTrackEdge: 0.075, shockMaxLeadMin: 35, clvTrackMin: 45,
+    windowLabel: "T-25m (pre-walkon)"
   }
 };
 
@@ -65,59 +71,96 @@ export function getLockPolicy(sport) {
   return LOCK_POLICIES[sp] || LOCK_POLICIES.NBA;
 }
 
-export function isHotWindowActive(matchups, shocks, nowMs = Date.now()) {
-  const preGameKeys = new Set();
-  for (const m of (matchups || [])) {
-    if (m.status && m.status !== "pre") continue;
-    const startMs = Number(m.start_ms ?? m.startMs ?? 0);
-    if (!startMs) continue;
-    const mins = (startMs - nowMs) / 60000;
-    // Ignore games that already tipped off (>2m past start) so stale shocks never lock hot-window ON
-    if (mins <= -2) continue;
-    const gKey = m.game_key || m.gameKey || "";
-    if (gKey) preGameKeys.add(gKey);
-    const pol = getLockPolicy(m.sport);
-    const hotLead = Math.max(pol.windowOpenMin + 15, 40);
-    if (mins <= hotLead) return true;
+/**
+ * Builds the canonical deduplication slot for any signal OR `public_record` DB row.
+ * Guarantees at most ONE lock per game per line type (ML / Spread / Total)
+ * and at most ONE lock per player per stat (PTS / SOG / Pass Yds / etc.),
+ * even if the Polymarket line drifts by 0.5–2 points before tip-off!
+ */
+export function canonicalMarketSlot(obj, fallbackDateIso = "") {
+  const dateIso = String(obj?.dateIso || obj?.date_iso || fallbackDateIso || "");
+  const sp = String(obj?.sport || "NBA").toUpperCase();
+  const espnId = String(obj?.espnId || obj?.espn_id || "").trim();
+  const gameId = espnId || norm(obj?.matchup || obj?.gameKey || "");
+  const cat = String(obj?.marketCat || obj?.market_cat || "GAME_LINE").toUpperCase();
+
+  if (cat === "PROP") {
+    const pName = norm(obj?.playerName || obj?.player_name || "");
+    const st = String(obj?.statType || obj?.stat_type || obj?.marketType || obj?.market_type || "PROP").trim().toUpperCase();
+    return `${dateIso}|${sp}|${gameId}|PROP|${pName}|${st}`;
   }
+
+  const mType = String(obj?.marketType || obj?.market_type || "ML").trim().toUpperCase();
+  return `${dateIso}|${sp}|${gameId}|GAME_LINE|${mType}`;
+}
+
+export function isHotWindowActive(matchups, shocks, nowMs = Date.now()) {
+  const outShockGames = new Set();
   for (const sh of (shocks || [])) {
-    const gKey = sh.game_key || sh.gameKey || "";
-    if (gKey && !preGameKeys.has(gKey)) continue;
-    if (String(sh.status || "").toUpperCase() === "OUT" && String(sh.severity || "").toUpperCase() === "HIGH") {
+    if (String(sh?.status || "").toUpperCase() === "OUT" && sh?.gameKey) {
+      outShockGames.add(sh.gameKey);
+    }
+  }
+
+  for (const m of (matchups || [])) {
+    if (!isPreGame(m.startMs, m.status, nowMs)) continue;
+    const startMs = Number(m.startMs || 0);
+    if (!startMs) continue;
+    const minsToTip = (startMs - nowMs) / 60000;
+    const pol = getLockPolicy(m.sport);
+    const hasOut = outShockGames.has(m.gameKey);
+    // Wake up 12 minutes before windowOpenMin so the 5-minute cron always builds 2-scan streak cleanly
+    const activeLead = Math.max(pol.windowOpenMin + 12, hasOut ? (pol.shockMaxLeadMin + 5) : 0);
+    if (minsToTip <= activeLead && minsToTip > pol.windowCloseMin) {
       return true;
     }
   }
   return false;
 }
 
-function hasConfirmedOutShock(signal, shocksByGame) {
-  const list = shocksByGame.get(signal.gameKey) || [];
-  return list.some((sh) => String(sh.status || "").toUpperCase() === "OUT");
-}
+export function evaluateSignalLock(signal, {
+  nowMs = Date.now(),
+  watchEntry = null,
+  alreadyLockedReason = "",
+  lockedSlotInfo = null,
+  hasOutShock = false,
+  theta = DEFAULT_THETA
+} = {}) {
+  const pol = getLockPolicy(signal?.sport);
 
-export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedReason, hasOutShock, theta = DEFAULT_THETA }) {
-  const pol = getLockPolicy(signal.sport);
   if (alreadyLockedReason) {
     return {
       state: "LOCKED", shouldLock: false, lockReason: alreadyLockedReason,
-      label: "LOCKED FOR RECORD", detail: `Locked via ${alreadyLockedReason.replace(/_/g, " ").toLowerCase()}`
+      label: "LOCKED FOR RECORD",
+      detail: `Locked into public ledger (${alreadyLockedReason})`
     };
   }
-  if (signal.isStarted || !isPreGame(signal.startMs, "pre", nowMs)) {
-    return { state: "STARTED", shouldLock: false, lockReason: "", label: "IN PLAY", detail: "Game already started" };
+
+  // Canonical slot already locked at a slightly different line (e.g. Under 162.5 locked -> block Under 163.5!)
+  if (lockedSlotInfo) {
+    const lockedLbl = lockedSlotInfo.pickLabel || "earlier line";
+    const lineTag = lockedSlotInfo.lineVal != null && lockedSlotInfo.lineVal !== 0
+      ? ` (${lockedSlotInfo.lineVal})`
+      : "";
+    return {
+      state: "LOCKED", shouldLock: false, lockReason: lockedSlotInfo.lockReason || "SLOT_LOCKED",
+      label: `LOCKED${lineTag}`,
+      detail: `Slot already locked at "${lockedLbl}" — duplicate line-drift lock prevented`
+    };
   }
 
-  const ask = Number(signal.pmAsk);
-  if (!isFinite(ask) || ask <= 0.02 || ask >= 0.98) {
-    return { state: "NO_PRICE", shouldLock: false, lockReason: "", label: "NO ASK", detail: "Waiting for Polymarket US ask" };
+  if (signal?.isStarted || !isPreGame(signal?.startMs, "pre", nowMs)) {
+    return { state: "STARTED", shouldLock: false, lockReason: "", label: "STARTED", detail: "Game already underway" };
+  }
+
+  const ask = signal?.pmAsk;
+  if (ask == null || !isFinite(Number(ask)) || Number(ask) <= 0.01 || Number(ask) >= 0.99) {
+    return { state: "NO_PRICE", shouldLock: false, lockReason: "", label: "AWAITING MARKET", detail: "No live Polymarket US ask" };
   }
 
   const cls = classifySignalFull(signal.modelProb, ask, theta);
   if (!cls.playable) {
-    return {
-      state: "PASS", shouldLock: false, lockReason: "",
-      label: cls.categoryLabel, detail: "Not eligible to lock into Public Record"
-    };
+    return { state: "PASS", shouldLock: false, lockReason: "", label: cls.categoryLabel, detail: "Below playable edge threshold" };
   }
 
   const edge = cls.netEdge;
@@ -140,14 +183,14 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
   const startMs = Number(signal.startMs || 0);
   const minsToTip = startMs ? ((startMs - nowMs) / 60000) : 999;
   if (minsToTip <= pol.windowCloseMin) {
-    return { state: "TOO_LATE", shouldLock: false, lockReason: "", label: "CLOSING", detail: "Inside tip-off cutoff" };
+    return { state: "TOO_LATE", shouldLock: false, lockReason: "", label: "CLOSING", detail: "Inside start cutoff" };
   }
 
   const streak = Number(watchEntry?.streak || 0);
   const inLastCall = minsToTip <= pol.lastCallMin;
   const inPrimaryWindow = minsToTip <= pol.windowOpenMin && minsToTip > pol.windowCloseMin;
 
-  // 1) Confirmed-OUT Shock Fast-Track
+  // 1) Confirmed-OUT Shock Fast-Track (tightened to <= 40–60 min pre-start max!)
   const shockFastEligible =
     hasOutShock && edge >= pol.shockFastTrackEdge && minsToTip <= pol.shockMaxLeadMin && spreadVal <= 0.04;
 
@@ -164,21 +207,7 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
     };
   }
 
-  // 2) Hybrid Early Opener Lock (CFB only)
-  if (pol.mode === "HYBRID_AVAILABILITY" && !inPrimaryWindow && minsToTip <= pol.earlyWindowOpenMin && edge >= pol.earlyMinEdge) {
-    if (streak >= pol.minConfirmScans) {
-      return {
-        state: "LOCKED", shouldLock: true, lockReason: "EARLY_PERSIST",
-        label: "LOCKED · EARLY", detail: `Held >=+${(pol.earlyMinEdge * 100).toFixed(0)}% across ${streak} scans`
-      };
-    }
-    return {
-      state: "CONFIRMING", shouldLock: false, lockReason: "",
-      label: `CONFIRMING (${streak}/${pol.minConfirmScans})`, detail: "Verifying early opener edge persists"
-    };
-  }
-
-  // 3) Primary Sport Lock Window
+  // 2) Primary Tight Pre-Start Lock Window
   if (inPrimaryWindow) {
     if (streak >= pol.minConfirmScans || inLastCall) {
       const reason = inLastCall && streak < pol.minConfirmScans
@@ -189,7 +218,7 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
         label: "LOCKED FOR RECORD",
         detail: reason === "LINEUP_WINDOW"
           ? `Confirmed post-deadline (${pol.windowLabel})`
-          : (reason === "LAST_CALL" ? "Final pre-tip lock" : `Persisted ${streak} consecutive scans`)
+          : (reason === "LAST_CALL" ? "Final pre-start lock" : `Persisted ${streak} consecutive scans`)
       };
     }
     return {
@@ -198,7 +227,7 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
     };
   }
 
-  // 4) Pre-Window Watch State
+  // 3) Pre-Window Watch State
   const minsUntilOpen = Math.max(1, Math.round(minsToTip - pol.windowOpenMin));
   const waitText = minsUntilOpen >= 60 ? `${Math.floor(minsUntilOpen / 60)}h ${minsUntilOpen % 60}m` : `${minsUntilOpen}m`;
   return {
@@ -208,101 +237,146 @@ export function evaluateSignalLock(signal, { nowMs, watchEntry, alreadyLockedRea
   };
 }
 
-export async function runUniversalLockEngine(db, { sport = "NBA", dateIso, signals, shocks, genNum, nowMs, kvGetJson, kvSetJson }) {
-  const sp = String(sport || signals?.[0]?.sport || "NBA").toUpperCase();
+export async function runUniversalLockEngine(db, {
+  sport = "NBA",
+  dateIso,
+  signals = [],
+  shocks = [],
+  genNum = 1,
+  nowMs = Date.now(),
+  kvGetJson,
+  kvSetJson
+}) {
+  const sp = String(sport || "NBA").toUpperCase();
+  const pol = getLockPolicy(sp);
   const watchKey = `SIGNAL_WATCH_${sp}`;
-  const prevWatchRaw = await kvGetJson(db, watchKey, { dateIso, items: {} });
-  const prevItems = (prevWatchRaw && prevWatchRaw.dateIso === dateIso && prevWatchRaw.items) ? prevWatchRaw.items : {};
 
-  const existingRows = (await db.prepare(
-    "SELECT rec_key, lock_reason FROM public_record WHERE date_iso = ?"
-  ).bind(dateIso).all()).results || [];
-  const lockedMap = new Map(existingRows.map((r) => [r.rec_key, r.lock_reason || "LINEUP_WINDOW"]));
+  const [existingRes, watchBlob] = await Promise.all([
+    db.prepare(
+      `SELECT rec_key, lock_reason, sport, espn_id, matchup, market_cat, market_type,
+              player_name, stat_type, line_val, pick_label
+       FROM public_record WHERE date_iso = ? AND sport = ?`
+    ).bind(dateIso, sp).all(),
+    kvGetJson(db, watchKey, null)
+  ]);
 
-  const shocksByGame = new Map();
-  for (const sh of (shocks || [])) {
-    if (!shocksByGame.has(sh.gameKey)) shocksByGame.set(sh.gameKey, []);
-    shocksByGame.get(sh.gameKey).push(sh);
+  const existingByRecKey = new Map();
+  const lockedSlots = new Map();
+  for (const r of (existingRes.results || [])) {
+    existingByRecKey.set(r.rec_key, r.lock_reason || "LINEUP_WINDOW");
+    const slot = canonicalMarketSlot(r, dateIso);
+    if (!lockedSlots.has(slot)) {
+      lockedSlots.set(slot, {
+        recKey: r.rec_key,
+        lockReason: r.lock_reason || "LINEUP_WINDOW",
+        pickLabel: r.pick_label || "",
+        lineVal: r.line_val != null ? Number(r.line_val) : null
+      });
+    }
   }
 
-  const nextItems = {};
+  const prevWatch = (watchBlob && watchBlob.dateIso === dateIso && watchBlob.items) ? watchBlob.items : {};
+  const nextWatch = {};
+
+  const outShockGames = new Set();
+  for (const sh of (shocks || [])) {
+    if (String(sh?.status || "").toUpperCase() === "OUT" && sh?.gameKey) {
+      outShockGames.add(sh.gameKey);
+    }
+  }
+
   const stmts = [];
-  let newlyLocked = 0;
-  let clvUpdated = 0;
+  let lockedNew = 0;
+  let clvUpdates = 0;
 
   for (const s of (signals || [])) {
+    if (!s || s.isStarted || !isPreGame(s.startMs, "pre", nowMs)) continue;
     const recKey = `${dateIso}|${s.sigKey}`;
+    const slot = canonicalMarketSlot(s, dateIso);
     const ask = Number(s.pmAsk);
-    const hasValidAsk = !s.isStarted && isPreGame(s.startMs, "pre", nowMs) && isFinite(ask) && ask > 0.02 && ask < 0.98;
-    const pol = getLockPolicy(s.sport);
-    const minsToTip = s.startMs ? ((Number(s.startMs) - nowMs) / 60000) : 999;
+    const hasValidAsk = s.pmAsk != null && isFinite(ask) && ask > 0.01 && ask < 0.99;
 
-    const cls = classifySignalFull(s.modelProb, hasValidAsk ? ask : null, DEFAULT_THETA);
-    const maxSp = s.marketCat === "PROP" ? pol.maxSpreadProp : pol.maxSpreadLine;
-    const spreadVal = s.pmSpread != null ? Number(s.pmSpread) : NaN;
-    const spreadVerifiedOk = isFinite(spreadVal) && spreadVal <= maxSp;
-    const isCandidate = hasValidAsk && cls.playable && spreadVerifiedOk && minsToTip > pol.windowCloseMin;
-
-    let watchEntry = null;
-    if (isCandidate) {
-      const prev = prevItems[s.sigKey];
-      const elapsed = prev ? (nowMs - Number(prev.lastSeenMs || 0)) : Infinity;
-      if (prev && elapsed <= 35 * 60000) {
-        const canIncrement = elapsed >= (pol.minConfirmGapMs || 240000);
-        watchEntry = {
-          streak: canIncrement ? Math.min(20, Number(prev.streak || 0) + 1) : Number(prev.streak || 1),
-          firstSeenMs: Number(prev.firstSeenMs || nowMs),
-          lastSeenMs: canIncrement ? nowMs : Number(prev.lastSeenMs || nowMs),
-          lastAsk: ask,
-          lastEdge: r4(cls.netEdge)
-        };
-      } else {
-        watchEntry = {
-          streak: 1, firstSeenMs: nowMs, lastSeenMs: nowMs,
-          lastAsk: ask, lastEdge: r4(cls.netEdge)
-        };
+    // 1) Closing-Line Value (CLV) tracking ONLY on exact rec_key match (never overwrite with a drifted line!)
+    if (existingByRecKey.has(recKey)) {
+      const startMs = Number(s.startMs || 0);
+      const minsToTip = startMs ? ((startMs - nowMs) / 60000) : 999;
+      if (hasValidAsk && minsToTip <= pol.clvTrackMin && minsToTip > 0) {
+        stmts.push(
+          db.prepare("UPDATE public_record SET close_ask = ? WHERE rec_key = ? AND result = 'Pending'")
+            .bind(r4(ask), recKey)
+        );
+        clvUpdates++;
       }
-      nextItems[s.sigKey] = watchEntry;
+      continue;
     }
 
-    const decision = evaluateSignalLock(s, {
-      nowMs, watchEntry,
-      alreadyLockedReason: lockedMap.get(recKey) || "",
-      hasOutShock: hasConfirmedOutShock(s, shocksByGame),
+    // 2) Update scan-persistence streak keyed by canonical slot (survives 0.5-pt pre-lock drift cleanly)
+    const cls = classifySignalFull(s.modelProb, hasValidAsk ? ask : null, DEFAULT_THETA);
+    const prev = prevWatch[slot] || prevWatch[s.sigKey] || null;
+    let watchEntry = null;
+    if (cls.playable) {
+      if (prev && (nowMs - Number(prev.lastSeen || 0)) <= 45 * 60000) {
+        const elapsed = nowMs - Number(prev.lastCounted || prev.firstSeen || 0);
+        const bumped = elapsed >= pol.minConfirmGapMs;
+        watchEntry = {
+          streak: bumped ? Math.min(10, Number(prev.streak || 1) + 1) : Number(prev.streak || 1),
+          firstSeen: Number(prev.firstSeen || nowMs),
+          lastCounted: bumped ? nowMs : Number(prev.lastCounted || prev.firstSeen || nowMs),
+          lastSeen: nowMs
+        };
+      } else {
+        watchEntry = { streak: 1, firstSeen: nowMs, lastCounted: nowMs, lastSeen: nowMs };
+      }
+      nextWatch[slot] = watchEntry;
+      nextWatch[s.sigKey] = watchEntry;
+    }
+
+    // 3) Evaluate lock eligibility with canonical slot dedup guard!
+    const lInfo = evaluateSignalLock(s, {
+      nowMs,
+      watchEntry,
+      alreadyLockedReason: "",
+      lockedSlotInfo: lockedSlots.get(slot) || null,
+      hasOutShock: outShockGames.has(s.gameKey),
       theta: DEFAULT_THETA
     });
 
-    if (decision.shouldLock && hasValidAsk) {
-      stmts.push(db.prepare(
-        `INSERT OR IGNORE INTO public_record (
-          rec_key, date_iso, sport, market_cat, market_type, espn_id, pm_slug,
-          matchup, pick_label, player_name, stat_type, side, line_val,
-          tier_at_lock, signal_category, model_prob, entry_ask, close_ask, net_edge_at_lock,
-          features_json, generation_num, result, final_score, start_ms, locked_at, lock_reason
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', '', ?, ?, ?)`
-      ).bind(
-        recKey, dateIso, s.sport, s.marketCat, s.marketType, s.espnId || "", s.pmSlug || "",
-        s.matchup, s.pickLabel, s.playerName || "", s.statType || "", s.side || "",
-        (s.lineVal != null && isFinite(Number(s.lineVal))) ? Number(s.lineVal) : null,
-        cls.tier, cls.category, Number(s.modelProb), ask, ask, Number(cls.netEdge),
-        JSON.stringify(s.featureVec || {}), genNum, Number(s.startMs || 0), nowMs, decision.lockReason
-      ));
-      lockedMap.set(recKey, decision.lockReason);
-      newlyLocked++;
-    }
-
-    if (lockedMap.has(recKey) && hasValidAsk && spreadVerifiedOk && minsToTip > 0.5 && minsToTip <= pol.clvTrackMin) {
-      stmts.push(db.prepare(
-        "UPDATE public_record SET close_ask = ? WHERE rec_key = ? AND result = 'Pending'"
-      ).bind(ask, recKey));
-      clvUpdated++;
+    if (lInfo.shouldLock && hasValidAsk) {
+      stmts.push(
+        db.prepare(
+          `INSERT OR IGNORE INTO public_record (
+            rec_key, date_iso, sport, market_cat, market_type, espn_id, pm_slug,
+            matchup, pick_label, player_name, stat_type, side, line_val,
+            tier_at_lock, signal_category, model_prob, entry_ask, close_ask,
+            net_edge_at_lock, features_json, generation_num, result, final_score,
+            start_ms, locked_at, graded_at, lock_reason
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'Pending', '', ?, ?, NULL, ?)`
+        ).bind(
+          recKey, dateIso, sp, s.marketCat || "GAME_LINE", s.marketType || "ML",
+          s.espnId || "", s.pmSlug || "", s.matchup || "", s.pickLabel || "",
+          s.playerName || "", s.statType || "", s.side || "",
+          s.lineVal != null && isFinite(Number(s.lineVal)) ? Number(s.lineVal) : null,
+          cls.tier, cls.category, r4(s.modelProb), r4(ask), r4(ask),
+          cls.netEdge, JSON.stringify(s.featureVec || {}), genNum,
+          Number(s.startMs || 0), nowMs, lInfo.lockReason
+        )
+      );
+      // Immediately mark slot locked so even same-scan duplicates are impossible!
+      existingByRecKey.set(recKey, lInfo.lockReason);
+      lockedSlots.set(slot, {
+        recKey,
+        lockReason: lInfo.lockReason,
+        pickLabel: s.pickLabel || "",
+        lineVal: s.lineVal != null ? Number(s.lineVal) : null
+      });
+      lockedNew++;
     }
   }
 
-  for (let i = 0; i < stmts.length; i += 50) {
-    await db.batch(stmts.slice(i, i + 50));
+  for (let i = 0; i < stmts.length; i += 40) {
+    await db.batch(stmts.slice(i, i + 40));
   }
+  await kvSetJson(db, watchKey, { dateIso, updatedAtMs: nowMs, items: nextWatch });
 
-  await kvSetJson(db, watchKey, { sport: sp, dateIso, updatedAt: nowMs, items: nextItems });
-  return { newlyLocked, clvUpdated, watchingCount: Object.keys(nextItems).length, writesUsed: stmts.length + 1 };
+  return { lockedNew, clvUpdates, writesUsed: stmts.length + 1 };
 }

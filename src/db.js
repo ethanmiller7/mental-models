@@ -9,7 +9,7 @@
  *    paired with live Category Self-Learning status.
  */
 
-import { LOCK_POLICIES, evaluateSignalLock, runUniversalLockEngine } from "./lockEngine.js";
+import { LOCK_POLICIES, canonicalMarketSlot, evaluateSignalLock, runUniversalLockEngine } from "./lockEngine.js";
 import { DEFAULT_THETA, effectiveCost, isPreGame, r4 } from "./math.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
@@ -341,7 +341,7 @@ export async function getTodayScheduleForCadence(db, dateIso) {
 export async function getBoardPayload(db, dateIso) {
   const activeSports = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
   const [lockedRes, meta, genNba, quota, ...rest] = await Promise.all([
-    db.prepare("SELECT rec_key, lock_reason FROM public_record WHERE date_iso = ?").bind(dateIso).all(),
+    db.prepare("SELECT rec_key, lock_reason, sport, espn_id, matchup, market_cat, market_type, player_name, stat_type, line_val, pick_label FROM public_record WHERE date_iso = ?").bind(dateIso).all(),
     kvGetJson(db, "LAST_SCAN_META", null),
     getActiveGeneration(db, "NBA"),
     kvGetJson(db, "D1_QUOTA_DAY", null),
@@ -375,7 +375,20 @@ export async function getBoardPayload(db, dateIso) {
   const signals = rawSignals.filter((s) => !s.isStarted && isPreGame(s.startMs, "pre", nowMs) && preGameKeys.has(s.gameKey));
   const shocks = rawShocks.filter((sh) => preGameKeys.has(sh.gameKey));
 
-  const lockedMap = new Map((lockedRes.results || []).map((r) => [r.rec_key, r.lock_reason || "LINEUP_WINDOW"]));
+  const lockedMap = new Map();
+  const lockedSlotMap = new Map();
+  for (const r of (lockedRes.results || [])) {
+    lockedMap.set(r.rec_key, r.lock_reason || "LINEUP_WINDOW");
+    const slot = canonicalMarketSlot(r, dateIso);
+    if (!lockedSlotMap.has(slot)) {
+      lockedSlotMap.set(slot, {
+        recKey: r.rec_key,
+        lockReason: r.lock_reason || "LINEUP_WINDOW",
+        pickLabel: r.pick_label || "",
+        lineVal: r.line_val != null ? Number(r.line_val) : null
+      });
+    }
+  }
   const watchItems = {};
   for (const w of watchList) {
     if (w && w.dateIso === dateIso && w.items) Object.assign(watchItems, w.items);
@@ -389,11 +402,13 @@ export async function getBoardPayload(db, dateIso) {
 
   for (const s of signals) {
     const recKey = `${dateIso}|${s.sigKey}`;
+    const slot = canonicalMarketSlot(s, dateIso);
     const hasOutShock = (shocksByGame.get(s.gameKey) || []).some((x) => String(x.status || "").toUpperCase() === "OUT");
     const lInfo = evaluateSignalLock(s, {
       nowMs,
-      watchEntry: watchItems[s.sigKey] || null,
+      watchEntry: watchItems[slot] || watchItems[s.sigKey] || null,
       alreadyLockedReason: lockedMap.get(recKey) || "",
+      lockedSlotInfo: lockedMap.has(recKey) ? null : (lockedSlotMap.get(slot) || null),
       hasOutShock,
       theta: DEFAULT_THETA
     });

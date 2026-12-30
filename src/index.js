@@ -21,7 +21,7 @@ import { runNflModel } from "./models/nfl.js";
 import { runTennisModel } from "./models/tennis.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "4.4.0";
+const VERSION = "4.4.1";
 const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
@@ -242,7 +242,7 @@ export default {
     if (env.ASSETS) {
       return env.ASSETS.fetch(request);
     }
-    return new Response("Mental Models V4.4.0 6-Sport Worker Online", { status: 200 });
+    return new Response("Mental Models V4.4.1 6-Sport Worker Online", { status: 200 });
   },
 
   async scheduled(event, env, ctx) {

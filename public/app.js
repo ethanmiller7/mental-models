@@ -1,5 +1,5 @@
 /**
- * public/app.js - Mental Models V4.4.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V4.4.1 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
@@ -668,6 +668,7 @@ function renderMatchups() {
           <span class="mono muted" style="font-size:12px;">${open ? "Hide ▴" : "Markets ▾"}</span>
         </div>
       </div>
+      ${!open && g.meta?.nuggets?.[0] ? `<div class="matchup-nug-teaser"><span class="nug-tag" style="font-size:9.5px;padding:2px 7px;">${esc(g.meta.nuggets[0].icon || "🎙️")} ${esc(g.meta.nuggets[0].tag || "NUGGET")}</span><span class="teaser-txt">${esc(g.meta.nuggets[0].text)}</span></div>` : ""}
       <div class="game-drawer ${open ? "" : "hidden"}">${rowsHtml}${renderMatchupDrawerExtras(g)}</div>
     </div>`;
   }).join("");
