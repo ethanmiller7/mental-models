@@ -1,5 +1,5 @@
 /**
- * public/app.js - Mental Models V4.6.2 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V4.6.4 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
@@ -55,6 +55,9 @@ const state = {
   labGenSport: "NBA",
   labSubcatSort: "ROI",
   labLedgerSort: "NEWEST",
+  boardLimit: 0,
+  propsLimit: 0,
+  f100Limit: 0,
   expandedGames: new Set(),
   board: null,
   record: null
@@ -295,7 +298,7 @@ function sportLogoHtml(sportId) {
   const url = spObj?.logo || OFFICIAL_SPORT_LOGOS[id] || "";
   if (url && /^https:\/\//i.test(url)) {
     const fb = sportFallbackSvg(id).replace(/"/g, "&quot;");
-    return `<span class="sp-logo-wrap"><img class="sp-logo-img" src="${esc(url)}" alt="${esc(id)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.parentElement.innerHTML='${fb}'" /></span>`;
+    return `<span class="sp-logo-wrap"><img class="sp-logo-img" src="${esc(url)}" alt="${esc(id)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.parentElement.innerHTML='${fb}'" /></span>`;
   }
   return `<span class="sp-logo-wrap">${sportFallbackSvg(id)}</span>`;
 }
@@ -323,7 +326,7 @@ function renderLockPill(s) {
 function logoHtml(url, name) {
   const init = String(name || "MM").split(/\s+/).map((w) => w[0] || "").join("").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3) || "MM";
   if (url && /^https:\/\//i.test(url)) {
-    return `<img src="${esc(url)}" alt="${esc(name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode('${init}'))" />`;
+    return `<img src="${esc(url)}" alt="${esc(name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.replaceWith(document.createTextNode('${init}'))" />`;
   }
   return esc(init);
 }
@@ -344,7 +347,7 @@ function playerAvatarHtml(sig, sizeCls = "") {
   const teamLogo = sig?.playerTeamLogo || (sig?.playerIsHome ? sig?.homeLogo : sig?.awayLogo) || "";
   const teamAbbr = sig?.playerTeam || "";
   const inner = url
-    ? `<img class="player-avatar-img" src="${esc(url)}" alt="${esc(name)}" loading="lazy" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'player-avatar-fb',textContent:'${init}'}))" />`
+    ? `<img class="player-avatar-img" src="${esc(url)}" alt="${esc(name)}" loading="lazy" decoding="async" referrerpolicy="no-referrer" onerror="this.replaceWith(Object.assign(document.createElement('span'),{className:'player-avatar-fb',textContent:'${init}'}))" />`
     : `<span class="player-avatar-fb">${esc(init)}</span>`;
   const pin = teamLogo
     ? `<span class="player-team-pin" title="${esc(teamAbbr)}">${logoHtml(teamLogo, teamAbbr)}</span>`
@@ -390,6 +393,34 @@ function bindClickableInspect(container) {
   });
 }
 
+function getDefaultPageSize() {
+  return (window.innerWidth || 1024) <= 820 ? 24 : 48;
+}
+
+function renderPaginatedGrid(box, items, limitKey, cardRenderer, onReload) {
+  const step = getDefaultPageSize();
+  if (!state[limitKey] || state[limitKey] < step) state[limitKey] = step;
+  const shown = items.slice(0, state[limitKey]);
+  const remaining = items.length - shown.length;
+
+  let html = shown.map(cardRenderer).join("");
+  if (remaining > 0) {
+    const nextBatch = Math.min(step, remaining);
+    html += `<div class="load-more-wrap">
+      <button type="button" class="load-more-btn" data-load-more="${esc(limitKey)}">Show ${nextBatch} More (${shown.length} of ${items.length} shown)</button>
+    </div>`;
+  }
+  box.innerHTML = html;
+  bindClickableInspect(box);
+  const moreBtn = box.querySelector(`[data-load-more="${limitKey}"]`);
+  if (moreBtn) {
+    moreBtn.addEventListener("click", () => {
+      state[limitKey] = (state[limitKey] || step) + step;
+      onReload();
+    });
+  }
+}
+
 /* ==================== NAVIGATION ==================== */
 
 const TAB_TITLES = {
@@ -401,21 +432,32 @@ const TAB_TITLES = {
   lab: "Results & Lab"
 };
 
+function renderActiveTab() {
+  if (state.tab === "board") renderBoard();
+  else if (state.tab === "props") renderProps();
+  else if (state.tab === "form100") renderForm100();
+  else if (state.tab === "visuals") renderVisuals();
+  else if (state.tab === "shocks") renderShocks();
+  else if (state.tab === "lab") renderLab();
+}
+
 function switchTab(tab, restoreScroll = null) {
-  state.tab = tab;
-  $("#pageTitle").textContent = TAB_TITLES[tab] || "Mental Models";
+  const safeTab = (tab === "matchups" || !$(`#view-${tab}`)) ? "form100" : tab;
+  state.tab = safeTab;
+  $("#pageTitle").textContent = TAB_TITLES[safeTab] || "Mental Models";
   $$(".rail-btn, .dock-btn").forEach((b) => {
-    const active = b.dataset.tab === tab;
+    const active = b.dataset.tab === safeTab;
     b.classList.toggle("active", active);
     b.setAttribute("aria-selected", String(active));
   });
-  $("#mobileShocksBtn")?.classList.toggle("active", tab === "shocks");
-  $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${tab}`));
-  if (tab === "visuals") renderVisuals();
+  $("#mobileShocksBtn")?.classList.toggle("active", safeTab === "shocks");
+  $("#mobileForm100Btn")?.classList.toggle("active", safeTab === "form100");
+  $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${safeTab}`));
+  renderActiveTab();
   if (restoreScroll != null) {
     requestAnimationFrame(() => window.scrollTo(0, restoreScroll));
   } else {
-    window.scrollTo({ top: 0, behavior: "instant" });
+    window.scrollTo(0, 0);
   }
 }
 
@@ -459,12 +501,7 @@ async function loadAllData() {
 function renderAll() {
   renderChrome();
   renderSportPills();
-  renderBoard();
-  renderProps();
-  renderForm100();
-  renderVisuals();
-  renderShocks();
-  renderLab();
+  renderActiveTab();
 }
 
 function renderChrome() {
@@ -483,6 +520,7 @@ function renderChrome() {
   $("#navCountBoard").textContent = String(lineEdges.length);
   if ($("#navCountProps")) $("#navCountProps").textContent = String(propEdges.length);
   if ($("#navCountForm100")) $("#navCountForm100").textContent = String(slate.perfectForm.length);
+  if ($("#mobileForm100Count")) $("#mobileForm100Count").textContent = String(slate.perfectForm.length);
   $("#navCountShocks").textContent = String(slate.shocks.length);
   if ($("#mobileShockCount")) $("#mobileShockCount").textContent = String(slate.shocks.length);
 }
@@ -512,6 +550,7 @@ function renderSportPills() {
     ].join("");
     $$("#propsSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
       state.propsSportFilter = btn.dataset.sport;
+      state.propsLimit = 0;
       renderSportPills();
       renderProps();
     }));
@@ -527,6 +566,7 @@ function renderSportPills() {
     ].join("");
     $$("#f100SportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
       state.f100SportFilter = btn.dataset.sport;
+      state.f100Limit = 0;
       renderSportPills();
       renderForm100();
     }));
@@ -534,6 +574,7 @@ function renderSportPills() {
 
   $$("#boardSportPills .sp-pill").forEach((btn) => btn.addEventListener("click", () => {
     state.sportFilter = btn.dataset.sport;
+    state.boardLimit = 0;
     renderSportPills();
     renderBoard();
   }));
@@ -804,8 +845,7 @@ function renderBoard() {
     return;
   }
 
-  cardsBox.innerHTML = list.map(renderSignalCardHtml).join("");
-  bindClickableInspect(cardsBox);
+  renderPaginatedGrid(cardsBox, list, "boardLimit", renderSignalCardHtml, renderBoard);
 }
 
 function renderBoardByGame(box, games, allPreSignals, searchQuery = "") {
@@ -958,8 +998,7 @@ function renderProps() {
     return;
   }
 
-  box.innerHTML = list.map(renderPlayerProfileCardHtml).join("");
-  bindClickableInspect(box);
+  renderPaginatedGrid(box, list, "propsLimit", renderPlayerProfileCardHtml, renderProps);
 }
 
 /* ==================== TAB 2: 100% RECENT FORM (LINEMATE-STYLE STREAK FINDER) ==================== */
@@ -1102,8 +1141,7 @@ function renderForm100() {
     return;
   }
 
-  box.innerHTML = filtered.map(renderForm100CardHtml).join("");
-  bindClickableInspect(box);
+  renderPaginatedGrid(box, filtered, "f100Limit", renderForm100CardHtml, renderForm100);
 }
 
 /* ==================== TAB 3: VISUALS STUDIO ==================== */
@@ -3096,6 +3134,7 @@ function bindEvents() {
   $("#refreshBtnMobile")?.addEventListener("click", onSyncClick);
 
   $("#mobileShocksBtn")?.addEventListener("click", () => switchTab("shocks"));
+  $("#mobileForm100Btn")?.addEventListener("click", () => switchTab("form100"));
 
   $("#visBackBtn")?.addEventListener("click", () => {
     const target = (state.prevTab && state.prevTab !== "visuals") ? state.prevTab : "board";
@@ -3186,18 +3225,21 @@ function bindEvents() {
 
   $("#f100StatSelect")?.addEventListener("change", (e) => {
     state.f100StatFilter = e.target.value;
+    state.f100Limit = 0;
     renderForm100();
   });
   $$("#f100MinStreakCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
     $$("#f100MinStreakCtrl .seg").forEach((x) => x.classList.remove("active"));
     btn.classList.add("active");
     state.f100MinStreak = Number(btn.dataset.minstk) || 3;
+    state.f100Limit = 0;
     renderForm100();
   }));
   $$("#f100SideCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
     $$("#f100SideCtrl .seg").forEach((x) => x.classList.remove("active"));
     btn.classList.add("active");
     state.f100SideFilter = btn.dataset.fside;
+    state.f100Limit = 0;
     renderForm100();
   }));
   $("#f100SortSelect")?.addEventListener("change", (e) => {
@@ -3206,10 +3248,12 @@ function bindEvents() {
   });
   $("#f100EdgeOnlyToggle")?.addEventListener("change", (e) => {
     state.f100EdgeOnly = e.target.checked;
+    state.f100Limit = 0;
     renderForm100();
   });
   $("#f100Search")?.addEventListener("input", (e) => {
     state.f100Search = e.target.value;
+    state.f100Limit = 0;
     renderForm100();
   });
   $$("#shocksFreshCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {

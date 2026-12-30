@@ -9,7 +9,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.6.2" />
+  <link rel="stylesheet" href="/styles.css?v=4.6.4" />
 </head>
 <body>
   <div class="app-layout">
@@ -109,7 +109,8 @@
           <button class="tg-chip tg-pass" data-tier-filter="ALL">ALL</button>
         </div>
         <div class="mobile-tools">
-          <button class="mobile-shocks-btn" id="mobileShocksBtn" title="Live Injury &amp; Scratch Shocks">⚡ <span id="mobileShockCount" class="mono">0</span></button>
+          <button class="mobile-form-btn" id="mobileForm100Btn" title="100% Recent Form Streaks" aria-label="100% Recent Form">🔥<span id="mobileForm100Count" class="mono">0</span></button>
+          <button class="mobile-shocks-btn" id="mobileShocksBtn" title="Live Injury &amp; Scratch Shocks" aria-label="Injury Shocks">⚡<span id="mobileShockCount" class="mono">0</span></button>
           <select id="feeTierSelectMobile" class="fee-select mono" aria-label="Polymarket US Fee Tier Mobile">
             <option value="0.11" selected>Fee 0.11</option>
             <option value="0.10">Fee 0.10</option>
@@ -848,15 +849,15 @@
 
   <!-- MOBILE FLOATING GLASS DOCK -->
   <nav class="mobile-dock" aria-label="Mobile Navigation">
-    <button class="dock-btn active" data-tab="board"><span>◈</span><small>Board</small></button>
-    <button class="dock-btn" data-tab="props"><span>◎</span><small>Props</small></button>
-    <button class="dock-btn" data-tab="form100"><span>🔥</span><small>100% Form</small></button>
-    <button class="dock-btn" data-tab="visuals"><span>◉</span><small>Visuals</small></button>
-    <button class="dock-btn" data-tab="lab"><span>⟐</span><small>Results</small></button>
+    <button type="button" class="dock-btn active" data-tab="board"><span>◈</span><small>Board</small></button>
+    <button type="button" class="dock-btn" data-tab="props"><span>◎</span><small>Props</small></button>
+    <button type="button" class="dock-btn" data-tab="form100"><span>🔥</span><small>100% Form</small></button>
+    <button type="button" class="dock-btn" data-tab="visuals"><span>◉</span><small>Visuals</small></button>
+    <button type="button" class="dock-btn" data-tab="lab"><span>⟐</span><small>Results</small></button>
   </nav>
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.6.2"></script>
+  <script type="module" src="/app.js?v=4.6.4"></script>
 </body>
 </html>

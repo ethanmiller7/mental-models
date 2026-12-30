@@ -21,7 +21,7 @@ import { runNflModel } from "./models/nfl.js";
 import { runTennisModel } from "./models/tennis.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "4.6.2";
+const VERSION = "4.6.4";
 const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
@@ -241,9 +241,16 @@ export default {
     }
 
     if (env.ASSETS) {
-      return env.ASSETS.fetch(request);
+      const resp = await env.ASSETS.fetch(request);
+      const isHtml = path === "/" || path.endsWith(".html") || (resp.headers.get("content-type") || "").includes("text/html");
+      if (isHtml) {
+        const headers = new Headers(resp.headers);
+        headers.set("Cache-Control", "no-cache, no-store, must-revalidate");
+        return new Response(resp.body, { status: resp.status, statusText: resp.statusText, headers });
+      }
+      return resp;
     }
-    return new Response("Mental Models V4.6.2 6-Sport Worker Online", { status: 200 });
+    return new Response("Mental Models V4.6.4 6-Sport Worker Online", { status: 200 });
   },
 
   async scheduled(event, env, ctx) {
