@@ -142,10 +142,16 @@ export function evaluateSignalLock(signal, {
     const lineTag = lockedSlotInfo.lineVal != null && lockedSlotInfo.lineVal !== 0
       ? ` (${lockedSlotInfo.lineVal})`
       : "";
+    const sigSide = String(signal?.side || "").toLowerCase();
+    const lkdSide = String(lockedSlotInfo.side || "").toLowerCase();
+    const sideMismatch = Boolean(sigSide && lkdSide && sigSide !== lkdSide);
     return {
       state: "LOCKED", shouldLock: false, lockReason: lockedSlotInfo.lockReason || "SLOT_LOCKED",
       label: `LOCKED${lineTag}`,
-      detail: `Slot already locked at "${lockedLbl}" — duplicate line-drift lock prevented`
+      detail: `Slot already locked at "${lockedLbl}" — duplicate line-drift lock prevented`,
+      isSlotDuplicate: true,
+      lockedLineVal: lockedSlotInfo.lineVal ?? null,
+      lockSlotSideMismatch: sideMismatch
     };
   }
 
@@ -276,7 +282,7 @@ export async function runUniversalLockEngine(db, {
   const [existingRes, watchBlob] = await Promise.all([
     db.prepare(
       `SELECT rec_key, lock_reason, sport, espn_id, matchup, market_cat, market_type,
-              player_name, stat_type, line_val, pick_label
+              player_name, stat_type, side, line_val, pick_label
        FROM public_record WHERE date_iso = ? AND sport = ?`
     ).bind(dateIso, sp).all(),
     kvGetJson(db, watchKey, null)
@@ -292,6 +298,7 @@ export async function runUniversalLockEngine(db, {
         recKey: r.rec_key,
         lockReason: r.lock_reason || "LINEUP_WINDOW",
         pickLabel: r.pick_label || "",
+        side: r.side || "",
         lineVal: r.line_val != null ? Number(r.line_val) : null
       });
     }
@@ -399,6 +406,7 @@ export async function runUniversalLockEngine(db, {
         recKey,
         lockReason: lInfo.lockReason,
         pickLabel: s.pickLabel || "",
+        side: s.side || "",
         lineVal: s.lineVal != null ? Number(s.lineVal) : null
       });
       if (alertWebhookUrl && (cls.tier === "ABSOLUTELY MENTAL" || lInfo.lockReason === "SHOCK_FAST_TRACK")) {

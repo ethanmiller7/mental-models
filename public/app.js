@@ -1,5 +1,5 @@
 /**
- * public/app.js - Mental Models V4.8.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V4.8.1 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
@@ -58,6 +58,8 @@ const state = {
   labGenSport: "NBA",
   labSubcatSort: "ROI",
   labLedgerSort: "NEWEST",
+  boardBetReadyOnly: false,
+  propsBetReadyOnly: false,
   boardSavedOnly: false,
   propsSavedOnly: false,
   savedKeys: (() => { try { return new Set(JSON.parse(localStorage.getItem("mm_saved_v1") || "[]")); } catch { return new Set(); } })(),
@@ -311,18 +313,92 @@ function sportLogoHtml(sportId) {
   return `<span class="sp-logo-wrap">${sportFallbackSvg(id)}</span>`;
 }
 
+function formatBetStatePhrase(tier) {
+  const t = String(tier || "").toUpperCase();
+  if (t === "ABSOLUTELY MENTAL") return { phrase: "Bet The Absolutely Mental State Of This", cls: "br-abs" };
+  if (t === "MENTAL") return { phrase: "Bet The Mental State Of This", cls: "br-mental" };
+  if (t === "REASONABLE EDGE") return { phrase: "Bet The Reasonable State Of This", cls: "br-reas" };
+  if (t === "SMALL EDGE") return { phrase: "Bet The Small State Of This", cls: "br-small" };
+  return null;
+}
+
+/**
+ * Returns the green-light Bet-Ready callout ONLY when a pick is:
+ *  1) Pre-game and actively playable (NEVER a PASS — if price ran past Max Buy, returns null!)
+ *  2) Verified inside the lock window (officially LOCKED in public_record on the same side,
+ *     OR verified inside the sport's T-XXm lock window with tight live BBO when user lowered fee tier)
+ */
+function getBetReadyBannerInfo(s, override = null) {
+  if (!s || s.isStarted) return null;
+  const playable = override ? Boolean(override.playable) : Boolean(s.livePlayable);
+  const tier = override ? override.tier : s.liveTier;
+  if (!playable || !tier || tier === "PASS") return null;
+
+  const phraseObj = formatBetStatePhrase(tier);
+  if (!phraseObj) return null;
+
+  const ask = override ? Number(override.ask) : Number(s.pmAsk);
+  if (!isFinite(ask) || ask <= 0.01 || ask >= 0.99) return null;
+
+  const st = String(s.lockState || "");
+  if (st === "WIDE_BOOK" || st === "UNVERIFIED_BOOK" || st === "TOO_LATE" || st === "STARTED") return null;
+  if (s.lockSlotSideMismatch) return null;
+
+  const pol = state.board?.lockPolicies?.[s.sport];
+  const minsToTip = s.startMs ? ((Number(s.startMs) - Date.now()) / 60000) : 999;
+  const maxSp = s.marketCat === "PROP" ? (pol?.maxSpreadProp ?? 0.06) : (pol?.maxSpreadLine ?? 0.05);
+  const hasTightBbo = s.pmSpread != null && isFinite(Number(s.pmSpread)) && Number(s.pmSpread) <= maxSp;
+  const inWindow = Boolean(pol && minsToTip <= pol.windowOpenMin && minsToTip > pol.windowCloseMin);
+  const maxBuy = calcMaxBuy(override ? override.modelProb : s.modelProb, state.theta);
+
+  if (st === "LOCKED") {
+    let sub = `Verified & Locked · Buy ≤ ${fmtPct(maxBuy, 1)}`;
+    if (s.lockReason === "SHOCK_FAST_TRACK") sub = `Verified Shock Lock · Buy ≤ ${fmtPct(maxBuy, 1)}`;
+    else if (s.isSlotDuplicate && s.lockedLineVal != null) sub = `Locked (${s.lockedLineVal}) · Still Playable · Buy ≤ ${fmtPct(maxBuy, 1)}`;
+    return { ...phraseObj, sub };
+  }
+
+  // Lower user fee tier (e.g., API 0.0695 / Rebate 0.021) inside active lock window with tight verified BBO
+  if (state.theta < 0.11 && inWindow && hasTightBbo && (!st || st === "PASS")) {
+    return { ...phraseObj, sub: `Verified T-${pol.windowOpenMin}m (Tier ${state.theta}) · Buy ≤ ${fmtPct(maxBuy, 1)}` };
+  }
+
+  return null;
+}
+
+function renderBetReadyBannerHtml(s, override = null) {
+  const info = getBetReadyBannerInfo(s, override);
+  if (!info) return "";
+  return `<div class="bet-ready-banner ${info.cls}">
+    <span class="bet-ready-main"><span class="bet-ready-dot"></span>${esc(info.phrase)}</span>
+    <span class="bet-ready-sub">${esc(info.sub)}</span>
+  </div>`;
+}
+
 function renderLockPill(s) {
   if (!s || s.isStarted) return "";
   let st = s.lockState || "";
   let lbl = s.lockLabel || st;
   let det = s.lockDetail || "";
 
+  // If pick locked earlier at a better ask but live price moved past Max Buy -> warn clearly!
+  if (st === "LOCKED" && !s.livePlayable) {
+    return `<span class="lock-pill lp-warn" title="Locked earlier into public record, but current Polymarket ask moved past Max Buy — do not chase">LOCKED EARLIER · PRICE MOVED</span>`;
+  }
+
   // If user lowered fee tier locally so a PASS play became playable, show fee-tier watch status
   if ((!st || st === "PASS") && s.liveTier && s.liveTier !== "PASS" && s.pmAsk != null) {
     const pol = state.board?.lockPolicies?.[s.sport];
-    st = "WATCHING";
-    lbl = pol ? `TIER ${state.theta} · LOCKS T-${pol.windowOpenMin}m` : "WATCHING";
-    det = "Actionable at your selected fee tier (public record locks on App 0.11 baseline)";
+    const br = getBetReadyBannerInfo(s);
+    if (br) {
+      st = "LOCKED";
+      lbl = `TIER ${state.theta} · VERIFIED`;
+      det = "Verified inside lock window at your selected fee tier";
+    } else {
+      st = "WATCHING";
+      lbl = pol ? `TIER ${state.theta} · LOCKS T-${pol.windowOpenMin}m` : "WATCHING";
+      det = "Actionable at your selected fee tier (public record locks on App 0.11 baseline)";
+    }
   }
   if (!st || st === "PASS" || st === "NO_PRICE" || st === "STARTED") return "";
   const cls = st === "LOCKED" ? "lp-locked"
@@ -642,7 +718,8 @@ function renderGameLineCardHtml(s) {
   const pillText = s.livePlayable ? s.liveTier : s.liveCatLabel;
   const pillCls = s.livePlayable ? s.tierCls : "tp-pass";
 
-  return `<article class="sig-card clickable-card ${s.cardCls}" data-inspect="${esc(s.sigKey)}" role="button" tabindex="0">
+  const betReadyHtml = renderBetReadyBannerHtml(s);
+  return `<article class="sig-card clickable-card ${s.cardCls} ${betReadyHtml ? "is-bet-ready" : ""}" data-inspect="${esc(s.sigKey)}" role="button" tabindex="0">
     <div class="card-head">
       <div class="card-tags">
         <span class="league-chip">${sportLogoHtml(s.sport)}<span>${esc(s.sport)}</span></span>
@@ -671,6 +748,8 @@ function renderGameLineCardHtml(s) {
       </div>
       <span class="tier-pill ${pillCls}">${esc(pillText)}</span>
     </div>
+
+    ${betReadyHtml}
 
     <div class="nums-4">
       <div class="num-cell">
@@ -723,7 +802,8 @@ function renderPlayerProfileCardHtml(s) {
     </div>`;
   }
 
-  return `<article class="sig-card prop-card clickable-card ${s.cardCls}" data-inspect="${esc(s.sigKey)}" role="button" tabindex="0">
+  const betReadyHtml = renderBetReadyBannerHtml(s);
+  return `<article class="sig-card prop-card clickable-card ${s.cardCls} ${betReadyHtml ? "is-bet-ready" : ""}" data-inspect="${esc(s.sigKey)}" role="button" tabindex="0">
     <div class="card-head">
       <div class="card-tags">
         <span class="league-chip">${sportLogoHtml(s.sport)}<span>${esc(s.sport)}</span></span>
@@ -750,6 +830,8 @@ function renderPlayerProfileCardHtml(s) {
       <div class="pick-title">${esc(cleanPropCall)}</div>
       ${s.vis?.adjMu != null ? `<span class="card-proj-pill" style="margin-top:0;">Proj ${Number(s.vis.adjMu).toFixed(1)} ${esc(s.statType || "")}</span>` : ""}
     </div>
+
+    ${betReadyHtml}
 
     ${l10StripHtml}
 
@@ -788,6 +870,12 @@ function renderSignalCardHtml(s) {
 
 function sortSignalList(arr, sortKey) {
   return arr.sort((a, b) => {
+    if (sortKey === "BET_READY") {
+      const ra = getBetReadyBannerInfo(a) ? 0 : 1;
+      const rb = getBetReadyBannerInfo(b) ? 0 : 1;
+      if (ra !== rb) return ra - rb;
+      return (a.liveRank !== b.liveRank ? a.liveRank - b.liveRank : b.liveEdge - a.liveEdge);
+    }
     if (sortKey === "L10_DESC") return compareByL10(a, b, true);
     if (sortKey === "L10_ASC") return compareByL10(a, b, false);
     if (sortKey === "ROI") return (b.liveRoi ?? -99) - (a.liveRoi ?? -99);
@@ -818,7 +906,8 @@ function renderBoard() {
   const cSmall = actionable.filter((s) => s.liveTier === "SMALL EDGE").length;
 
   $("#kpiEdgeTotal").textContent = String(actionable.length);
-  $("#kpiEdgeBreakdown").textContent = `${cMental} Mental+ · ${cReas} Reasonable · ${cSmall} Small`;
+  const cReady = actionable.filter((s) => Boolean(getBetReadyBannerInfo(s))).length;
+  $("#kpiEdgeBreakdown").textContent = `${cReady ? `🟢 ${cReady} Bet Ready · ` : ""}${cMental} Mental+ · ${cReas} Reasonable · ${cSmall} Small`;
   $("#kpiGamesToday").textContent = String(slate.matchups.length);
   $("#kpiGamesMeta").textContent = "Pre-game only · Live & final hidden";
   $("#kpiShockCount").textContent = String(slate.shocks.length);
@@ -837,6 +926,7 @@ function renderBoard() {
     if (state.catFilter !== "ALL" && s.marketCat !== state.catFilter) return false;
     if (state.subcatFilter !== "ALL" && getSignalSubcat(s) !== state.subcatFilter) return false;
     if (state.sideFilter !== "ALL" && s.liveCategory !== state.sideFilter) return false;
+    if (state.boardBetReadyOnly && !getBetReadyBannerInfo(s)) return false;
     if (state.boardSavedOnly && !isSavedPick(s)) return false;
     if (state.tierFilter !== "ALL") {
       if (s.liveTier !== state.tierFilter) return false;
@@ -942,7 +1032,7 @@ function renderBoardByGame(box, games, allPreSignals, searchQuery = "") {
         <div class="gm-left">
           <span class="cat-chip ${s.marketCat === "PROP" ? "prop" : ""}">${esc(s.marketCat === "PROP" ? s.statType : s.marketType)}</span>
           <span class="gm-pick">${esc(s.pickLabel)}</span>
-          ${renderLockPill(s)}
+          ${(() => { const br = getBetReadyBannerInfo(s); return br ? `<span class="bet-ready-chip">🟢 ${esc(br.phrase)}</span>` : renderLockPill(s); })()}
         </div>
         <div class="gm-nums">
           <span>Model <strong style="color:var(--text)">${fmtPct(s.modelProb, 1)}</strong></span>
@@ -1010,7 +1100,8 @@ function renderProps() {
   const uniqPlayers = new Set(allProps.map((s) => `${s.sport}|${s.playerName}`)).size;
 
   $("#propsKpiTotal").textContent = String(playable.length);
-  $("#propsKpiBreakdown").textContent = `${cMental} Mental+ · ${cReas} Reasonable · ${cSmall} Small`;
+  const pReady = playable.filter((s) => Boolean(getBetReadyBannerInfo(s))).length;
+  $("#propsKpiBreakdown").textContent = `${pReady ? `🟢 ${pReady} Bet Ready · ` : ""}${cMental} Mental+ · ${cReas} Reasonable · ${cSmall} Small`;
   $("#propsKpiHotL10").textContent = String(hotL10.length);
   $("#propsKpiPlayers").textContent = String(uniqPlayers);
 
@@ -1031,6 +1122,7 @@ function renderProps() {
     if (state.propsSportFilter !== "ALL" && s.sport !== state.propsSportFilter) return false;
     if (state.propsStatFilter !== "ALL" && getSignalSubcat(s) !== state.propsStatFilter) return false;
     if (state.propsSideFilter !== "ALL" && s.liveCategory !== state.propsSideFilter) return false;
+    if (state.propsBetReadyOnly && !getBetReadyBannerInfo(s)) return false;
     if (state.propsSavedOnly && !isSavedPick(s)) return false;
     if (state.propsTierFilter !== "ALL") {
       if (s.liveTier !== state.propsTierFilter) return false;
@@ -1080,7 +1172,8 @@ function renderForm100CardHtml(item) {
         <span class="mono muted" style="font-size:11px;">Model ${fmtPct(item.modelProb, 1)} vs Ask ${hasAsk ? fmtPct(item.pmAsk, 1) : "—"}</span>
       </div>`;
 
-  return `<article class="sig-card prop-card clickable-card ${item.livePlayable ? item.cardCls : ""}" data-inspect="${esc(inspectKey)}" role="button" tabindex="0">
+  const betReadyHtml = renderBetReadyBannerHtml(item);
+  return `<article class="sig-card prop-card clickable-card ${item.livePlayable ? item.cardCls : ""} ${betReadyHtml ? "is-bet-ready" : ""}" data-inspect="${esc(inspectKey)}" role="button" tabindex="0">
     <div class="card-head">
       <div class="card-tags">
         <span class="league-chip">${sportLogoHtml(item.sport)}<span>${esc(item.sport)}</span></span>
@@ -1114,6 +1207,8 @@ function renderForm100CardHtml(item) {
     </div>
 
     ${recentChips ? `<div class="streak-vals-row">${recentChips}</div>` : ""}
+
+    ${betReadyHtml}
 
     ${edgeBannerHtml}
 
@@ -1305,6 +1400,12 @@ function renderVisuals() {
   tp.textContent = vCls.playable ? `${vCls.catLabel} · ${vCls.tier}` : vCls.catLabel;
   tp.className = `tier-pill ${vCls.playable ? vCls.cls : "tp-pass"}`;
 
+  const visBrEl = $("#visBetReadyBanner");
+  if (visBrEl) {
+    const visBrHtml = renderBetReadyBannerHtml(sig, { playable: vCls.playable, tier: vCls.tier, ask: activeAsk, modelProb: adjProb });
+    visBrEl.innerHTML = visBrHtml;
+    visBrEl.classList.toggle("hidden", !visBrHtml);
+  }
   $("#visPriceNumbers").innerHTML = `
     <div class="num-cell"><span class="num-lbl">Model Win %</span><span class="num-val mono">${fmtPct(adjProb, 1)}</span></div>
     <div class="num-cell"><span class="num-lbl">Ask + Fee (${(feeOnly * 100).toFixed(1)}%)</span><span class="num-val mono" style="color:var(--cyan)">${fmtPct(effCost, 1)}</span></div>
@@ -3860,6 +3961,16 @@ function bindEvents() {
     renderShocks();
   });
 
+  $("#boardBetReadyToggle")?.addEventListener("change", (e) => {
+    state.boardBetReadyOnly = e.target.checked;
+    state.boardLimit = 0;
+    renderBoard();
+  });
+  $("#propsBetReadyToggle")?.addEventListener("change", (e) => {
+    state.propsBetReadyOnly = e.target.checked;
+    state.propsLimit = 0;
+    renderProps();
+  });
   $("#boardSavedOnlyToggle")?.addEventListener("change", (e) => {
     state.boardSavedOnly = e.target.checked;
     state.boardLimit = 0;

@@ -367,7 +367,7 @@ export async function getTodayScheduleForCadence(db, dateIso) {
 export async function getBoardPayload(db, dateIso) {
   const activeSports = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
   const [lockedRes, meta, genNba, quota, ...rest] = await Promise.all([
-    db.prepare("SELECT rec_key, lock_reason, sport, espn_id, matchup, market_cat, market_type, player_name, stat_type, line_val, pick_label FROM public_record WHERE date_iso = ?").bind(dateIso).all(),
+    db.prepare("SELECT rec_key, lock_reason, sport, espn_id, matchup, market_cat, market_type, player_name, stat_type, side, line_val, pick_label FROM public_record WHERE date_iso = ?").bind(dateIso).all(),
     kvGetJson(db, "LAST_SCAN_META", null),
     getActiveGeneration(db, "NBA"),
     kvGetJson(db, "D1_QUOTA_DAY", null),
@@ -414,6 +414,7 @@ export async function getBoardPayload(db, dateIso) {
         recKey: r.rec_key,
         lockReason: r.lock_reason || "LINEUP_WINDOW",
         pickLabel: r.pick_label || "",
+        side: r.side || "",
         lineVal: r.line_val != null ? Number(r.line_val) : null
       });
     }
@@ -433,37 +434,35 @@ export async function getBoardPayload(db, dateIso) {
     shocksByGame.get(sh.gameKey).push({ status: sh.status, severity: sh.severity, isFreshShock: sh.isFreshShock });
   }
 
-  for (const s of signals) {
-    const recKey = `${dateIso}|${s.sigKey}`;
-    const slot = canonicalMarketSlot(s, dateIso);
-    const hasOutShock = (shocksByGame.get(s.gameKey) || []).some((x) => String(x.status || "").toUpperCase() === "OUT" && x.isFreshShock !== false);
-    const lInfo = evaluateSignalLock(s, {
+  const applyLockAndSteam = (item) => {
+    const recKey = `${dateIso}|${item.sigKey}`;
+    const slot = canonicalMarketSlot(item, dateIso);
+    const hasOutShock = (shocksByGame.get(item.gameKey) || []).some((x) => String(x.status || "").toUpperCase() === "OUT" && x.isFreshShock !== false);
+    const lInfo = evaluateSignalLock(item, {
       nowMs,
-      watchEntry: watchItems[slot] || watchItems[s.sigKey] || null,
+      watchEntry: watchItems[slot] || watchItems[item.sigKey] || null,
       alreadyLockedReason: lockedMap.get(recKey) || "",
       lockedSlotInfo: lockedMap.has(recKey) ? null : (lockedSlotMap.get(slot) || null),
       hasOutShock,
       theta: DEFAULT_THETA
     });
-    s.lockState = lInfo.state;
-    s.lockLabel = lInfo.label;
-    s.lockDetail = lInfo.detail;
-    s.lockReason = lInfo.lockReason;
-    const oKey = s.pmSlug ? `${s.pmSlug}|${s.side || ""}` : s.sigKey;
+    item.lockState = lInfo.state;
+    item.lockLabel = lInfo.label;
+    item.lockDetail = lInfo.detail;
+    item.lockReason = lInfo.lockReason;
+    item.isSlotDuplicate = Boolean(lInfo.isSlotDuplicate);
+    item.lockedLineVal = lInfo.lockedLineVal ?? null;
+    item.lockSlotSideMismatch = Boolean(lInfo.lockSlotSideMismatch);
+    const oKey = item.pmSlug ? `${item.pmSlug}|${item.side || ""}` : item.sigKey;
     const oAsk = openPrices[oKey];
-    if (oAsk != null && isFinite(Number(oAsk)) && s.pmAsk != null && isFinite(Number(s.pmAsk))) {
-      s.openAsk = Number(oAsk);
-      s.steamDelta = r4(Number(s.pmAsk) - Number(oAsk));
+    if (oAsk != null && isFinite(Number(oAsk)) && item.pmAsk != null && isFinite(Number(item.pmAsk))) {
+      item.openAsk = Number(oAsk);
+      item.steamDelta = r4(Number(item.pmAsk) - Number(oAsk));
     }
-  }
-  for (const pf of perfectForm) {
-    const oKey = pf.pmSlug ? `${pf.pmSlug}|${pf.side || ""}` : pf.sigKey;
-    const oAsk = openPrices[oKey];
-    if (oAsk != null && isFinite(Number(oAsk)) && pf.pmAsk != null && isFinite(Number(pf.pmAsk))) {
-      pf.openAsk = Number(oAsk);
-      pf.steamDelta = r4(Number(pf.pmAsk) - Number(oAsk));
-    }
-  }
+  };
+
+  for (const s of signals) applyLockAndSteam(s);
+  for (const pf of perfectForm) applyLockAndSteam(pf);
 
   matchups.sort((a, b) => (a.startMs || 0) - (b.startMs || 0));
 

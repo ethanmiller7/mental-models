@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.8.0" />
+  <link rel="stylesheet" href="/styles.css?v=4.8.1" />
 </head>
 <body>
   <div class="app-layout">
@@ -189,6 +189,7 @@
               </div>
               <select id="boardSortSelect" class="sort-select mono" aria-label="Sort Board">
                 <option value="EDGE" selected>Sort: Best Edge</option>
+                <option value="BET_READY">Sort: Bet Ready First</option>
                 <option value="L10_DESC">Sort: Highest L10 Hit Rate</option>
                 <option value="L10_ASC">Sort: Lowest L10 Hit Rate</option>
                 <option value="ROI">Sort: Best ROI</option>
@@ -201,6 +202,10 @@
               <label class="toggle-inline">
                 <input type="checkbox" id="showPassToggle" />
                 <span>Include Pass</span>
+              </label>
+              <label class="toggle-inline" title="Show only verified picks inside the lock window ready to bet right now">
+                <input type="checkbox" id="boardBetReadyToggle" />
+                <span>🟢 Bet Ready</span>
               </label>
               <label class="toggle-inline" title="Show only picks you starred locally">
                 <input type="checkbox" id="boardSavedOnlyToggle" />
@@ -273,6 +278,7 @@
               </div>
               <select id="propsSortSelect" class="sort-select mono" aria-label="Sort Player Props">
                 <option value="EDGE" selected>Sort: Best Edge</option>
+                <option value="BET_READY">Sort: Bet Ready First</option>
                 <option value="L10_DESC">Sort: Highest L10 Hit Rate</option>
                 <option value="L10_ASC">Sort: Lowest L10 Hit Rate</option>
                 <option value="ROI">Sort: Best ROI</option>
@@ -285,6 +291,10 @@
               <label class="toggle-inline">
                 <input type="checkbox" id="propsShowPassToggle" />
                 <span>Include Pass</span>
+              </label>
+              <label class="toggle-inline" title="Show only verified props inside the lock window ready to bet right now">
+                <input type="checkbox" id="propsBetReadyToggle" />
+                <span>🟢 Bet Ready</span>
               </label>
               <label class="toggle-inline" title="Show only props you starred locally">
                 <input type="checkbox" id="propsSavedOnlyToggle" />
@@ -404,6 +414,7 @@
                 </div>
               </div>
 
+              <div id="visBetReadyBanner" class="hidden"></div>
               <div class="price-summary-row" id="visPriceNumbers"></div>
 
               <div class="slider-box">
@@ -977,6 +988,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.8.0"></script>
+  <script type="module" src="/app.js?v=4.8.1"></script>
 </body>
 </html>
