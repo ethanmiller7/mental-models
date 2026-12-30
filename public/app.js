@@ -1,5 +1,5 @@
 /**
- * public/app.js - Mental Models V4.6.1 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V4.6.2 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
@@ -3066,7 +3066,11 @@ function bindEvents() {
       for (const sp of targets) {
         try {
           const resp = await fetch(`/api/refresh?sport=${encodeURIComponent(sp)}&grade=0`, { method: "POST" });
-          if (!resp.ok) failed.push(sp);
+          if (!resp.ok) {
+            let reason = `HTTP ${resp.status}`;
+            try { const ej = await resp.json(); if (ej?.error) reason = String(ej.error).slice(0, 60); } catch {}
+            failed.push(`${sp} (${reason})`);
+          }
         } catch {
           failed.push(sp);
         }

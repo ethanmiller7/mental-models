@@ -245,7 +245,7 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
 
       for (const inj of list) {
         const nk = norm(inj.playerName);
-        const prof = playerPool[nk] || Object.values(playerPool).find((x) => x && x.name && playerMatch(x.name, nk)) || null;
+        const prof = playerPool[nk] || Object.values(playerPool).find((x) => x && x.team === sideAbbr && x.name && playerMatch(x.name, nk)) || null;
         const ld = (sideLeaders || []).find((x) => playerMatch(x.name, nk)) || null;
         const pos = String(prof?.pos || inj.position || ld?.pos || "").toUpperCase();
         const statusMult = inj.status === "OUT" ? 1.0 : (inj.status === "DOUBTFUL" ? 0.72 : 0.30);
@@ -780,7 +780,7 @@ export async function runNflModel(db, dateIso, ymd, prevDateYmd, weights, budget
   }
 
   return {
-    matchups, signals, shocks, perfectForm: perfectForm.sort((a, b) => (b.streakLen - a.streakLen) || (b.baseEdge - a.baseEdge)).slice(0, 140), trainingGames,
+    matchups, signals, shocks, perfectForm: perfectForm.sort((a, b) => (b.streakLen - a.streakLen) || (b.baseEdge - a.baseEdge)).slice(0, 100), trainingGames,
     pmSummary: `NFL: ${matchups.length} games (${pmRes.summary}) · ${hasBrain ? `brain:${brainAsset.gamesAnalyzed}g/${Object.keys(playerPool).length}p` : "no brain yet"}${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
     maintenance: pmRes.maintenance
   };

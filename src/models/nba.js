@@ -328,12 +328,12 @@ function parseInjuriesMap(json) {
   return byTeam;
 }
 
-function lookupPlayerStats(name, playerPool, teamLeaders) {
+function lookupPlayerStats(name, playerPool, teamLeaders, sideAbbr = "") {
   const n = norm(name);
   if (playerPool) {
     if (playerPool[n]) return playerPool[n];
     for (const st of Object.values(playerPool)) {
-      if (st && st.name && playerMatch(st.name, n)) return st;
+      if (st && (!sideAbbr || st.team === sideAbbr) && st.name && playerMatch(st.name, n)) return st;
     }
   }
   let pts = 0, reb = 0, ast = 0, found = false, ldId = "", ldHs = "";
@@ -350,8 +350,8 @@ function lookupPlayerStats(name, playerPool, teamLeaders) {
   return found ? { id: ldId, headshotUrl: ldHs, name, pts, reb, ast, tpm: 0, min: 32, fullStats: false } : null;
 }
 
-function estimateInjuryImpact(inj, playerPool, teamLeaders, brainTeamGp = 0) {
-  const st = lookupPlayerStats(inj.playerName, playerPool, teamLeaders);
+function estimateInjuryImpact(inj, playerPool, teamLeaders, brainTeamGp = 0, sideAbbr = "") {
+  const st = lookupPlayerStats(inj.playerName, playerPool, teamLeaders, sideAbbr);
   const isRotationStar = Boolean(st && (st.pts >= 10.5 || st.min >= 24 || st.reb >= 7.0 || st.ast >= 4.5));
   const fullImpact = st
     ? Math.min(4.2, Math.max(0.35, (st.pts * 0.11) + (st.ast * 0.14) + (st.reb * 0.06)))
@@ -536,7 +536,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         : sideLeaders.filter((ld) => !list.some((inj) => inj.status === "OUT" && playerMatch(ld.name, inj.playerName))).slice(0, 2);
 
       for (const inj of list) {
-        const imp = estimateInjuryImpact(inj, playerPool, sideLeaders, Number(brain?.teamRecentGp?.[sideAbbr] || 0));
+        const imp = estimateInjuryImpact(inj, playerPool, sideLeaders, Number(brain?.teamRecentGp?.[sideAbbr] || 0), sideAbbr);
         totalLoss += imp.expectedImpact;
 
         if (imp.isRotationStar && (imp.expectedImpact >= 0.45 || imp.fullImpact >= 1.50)) {
@@ -1010,7 +1010,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         const pAsk = isOv ? askOver : askUnder;
         if (!isFinite(pAsk)) return;
         const pMod = isOv ? calOver : calUnder;
-        const pCls = isOv ? cOver : cUnder;
+        const pCls = isOv ? cO : cU;
         const pLbl = (pm.stat === "DD" || pm.stat === "TD")
           ? `${pl.name} ${isOv ? "Yes" : "No"} ${pm.stat}`
           : (isOv ? `${pl.name} ${wholeN}+ ${pm.stat}` : `${pl.name} Under ${wholeN} ${pm.stat}`);
@@ -1085,6 +1085,78 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
       if (!prev || cand.score > prev.score) bestPropByPlStat.set(dedupKey, cand);
     }
 
+    // Fast alternate-line 100% Recent Form pass (streak-gated FIRST so zero wasted math!)
+    const seenPfKeys = new Set(perfectForm.map((x) => x.pfKey));
+    for (const pm of rawGameProps) {
+      const pl = teamRoster.find((p) => !p.isOut && playerMatch(p.name, pm.playerNorm));
+      if (!pl) continue;
+      const stk = computeNbaStreaks(pl, pm.stat, pm.line);
+      if (stk.overStreak < 3 && stk.underStreak < 3) continue;
+      const askO = pm.is0Over ? pm.ask0 : pm.ask1;
+      const askU = pm.is0Over ? pm.ask1 : pm.ask0;
+      if (!isFinite(askO) && !isFinite(askU)) continue;
+      let baseVal = 0;
+      if (pm.stat === "PTS") baseVal = pl.pts;
+      else if (pm.stat === "REB") baseVal = pl.reb;
+      else if (pm.stat === "AST") baseVal = pl.ast;
+      else if (pm.stat === "3PM") baseVal = pl.tpm;
+      else if (pm.stat === "PRA") baseVal = pl.pts + pl.reb + pl.ast;
+      else if (pm.stat === "DD" || pm.stat === "TD") baseVal = pl.pts;
+      if (!isFinite(baseVal) || baseVal <= 0.1) continue;
+      const oppFactor = clampP(1 + ((pl.oppDef / lgPpg) - 1) * 0.50, 0.94, 1.06);
+      const boostPct = pl.injBoost >= 1.5 ? Math.min(0.07, pl.injBoost * 0.022) : 0;
+      const mu = r2((baseVal * oppFactor) + r2(baseVal * boostPct));
+      let rawO = 0.5, sigV = 1.5, dType = "negbin";
+      if (pm.stat === "DD") {
+        const p1 = negBinOverProb(9.5, pl.pts * oppFactor, 11.0), p2 = negBinOverProb(9.5, pl.reb * oppFactor, 7.5), p3 = negBinOverProb(9.5, pl.ast * oppFactor, 6.0);
+        rawO = clampP((p1 * p2) + (p1 * p3) + (p2 * p3) - (2 * p1 * p2 * p3)); sigV = 0.35; dType = "normal_prop";
+      } else if (pm.stat === "TD") {
+        rawO = clampP(negBinOverProb(9.5, pl.pts * oppFactor, 11.0) * negBinOverProb(9.5, pl.reb * oppFactor, 7.5) * negBinOverProb(9.5, pl.ast * oppFactor, 6.0)); sigV = 0.25; dType = "normal_prop";
+      } else if (pm.stat === "3PM") {
+        rawO = poissonOverProb(pm.line, mu); sigV = r2(Math.sqrt(Math.max(0.5, mu))); dType = "poisson";
+      } else {
+        const dispR = pm.stat === "PRA" ? 14.0 : (pm.stat === "PTS" ? 11.0 : (pm.stat === "REB" ? 7.5 : 6.0));
+        rawO = negBinOverProb(pm.line, mu, dispR); sigV = r2(Math.sqrt(mu + (mu * mu / dispR)));
+      }
+      const fO = marketFairMid(askO, askU);
+      const shAlt = shrinkTowardMarket(rawO, fO, { bboSpread: pm.bboSpread, hasConfirmedOutShock: false, marketCat: "PROP", sampleGames: pl.gpTotal ?? 10, catCal: catCalMap[`NBA|PROP|${pm.stat}`] || null });
+      const calO = shAlt.prob, calU = r4(1 - calO);
+      const wN = pm.wholeTarget || Math.ceil(pm.line);
+      const pushAlt = (isOv, sLen) => {
+        const k = `${gameKey}|PF|${pm.slug}|${isOv ? "O" : "U"}`;
+        if (seenPfKeys.has(k)) return;
+        const pAsk = isOv ? askO : askU;
+        if (!isFinite(pAsk)) return;
+        seenPfKeys.add(k);
+        const pMod = isOv ? calO : calU;
+        const pCls = classifySignalFull(pMod, pAsk, DEFAULT_THETA);
+        const pLbl = (pm.stat === "DD" || pm.stat === "TD") ? `${pl.name} ${isOv ? "Yes" : "No"} ${pm.stat}` : (isOv ? `${pl.name} ${wN}+ ${pm.stat}` : `${pl.name} Under ${wN} ${pm.stat}`);
+        const l10Arr = extractNbaPropLast10(pl, pm.stat, pm.line, isOv);
+        perfectForm.push({
+          pfKey: k, sigKey: `${gameKey}|PROP|${pm.slug}`, gameKey, dateIso, sport: "NBA", espnId,
+          marketCat: "PROP", marketType: pm.stat, statType: pm.stat,
+          matchup: matchupStr, awayTeam, homeTeam, awayLogo, homeLogo,
+          pickLabel: pLbl, lineVal: pm.line, wholeTarget: wN, side: isOv ? "over" : "under",
+          playerName: pl.name, playerId: String(pl.id || ""), playerPos: String(pl.pos || ""),
+          playerTeam: String(pl.team || ""), playerTeamLogo: pl.team === homeAbbr ? homeLogo : awayLogo,
+          playerOppAbbr: pl.team === homeAbbr ? awayAbbr : homeAbbr, playerIsHome: pl.team === homeAbbr,
+          pmSlug: pm.slug, modelProb: r4(pMod), pmAsk: pAsk, pmSpread: pm.bboSpread,
+          baseEdge: pCls.netEdge, expRoi: pCls.expRoi, tier: pCls.tier,
+          signalCategory: pCls.category, categoryLabel: pCls.categoryLabel,
+          streakLen: sLen, totalGames: stk.totalGames, projMu: mu, projSigma: sigV, distType: dType,
+          vis: { playerAvg: r2(baseVal), adjMu: mu, stat: pm.stat, wholeTarget: wN, sampleGames: pl.gpTotal ?? 10, oppName: pl.oppName, injBoost: r2(pl.injBoost || 0), pLast10: l10Arr, l10Hits: l10Arr.filter((x) => x.hit === 1).length, l10N: l10Arr.length },
+          factors: [
+            { label: "Player Baseline", impactPts: r2((baseVal - pm.line) * (isOv ? 1 : -1)), detail: `${pl.name} averages ${r2(baseVal)} ${pm.stat} (line ${pm.line})` },
+            { label: "Opponent Defense", impactPts: r2(baseVal * (oppFactor - 1) * (isOv ? 1 : -1)), detail: `${pl.oppName} allows ${pl.oppDef} PPG` },
+            { label: "Market Anchor Guardrail", impactPts: r2((pMod - (isOv ? rawO : r4(1 - rawO))) * 20), detail: `Blends ${Math.round(shAlt.marketWeight * 100)}% PM-US prior` }
+          ],
+          startMs, timeStr, isStarted
+        });
+      };
+      if (stk.overStreak >= 3) pushAlt(true, stk.overStreak);
+      if (stk.underStreak >= 3) pushAlt(false, stk.underStreak);
+    }
+
     for (const item of bestPropByPlStat.values()) signals.push(item.sig);
     for (const sh of gameShocks) { sh.linkedSigKey = mlSigKey; shocks.push(sh); }
 
@@ -1123,7 +1195,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     matchups,
     signals,
     shocks,
-    perfectForm: perfectForm.sort((a, b) => (b.streakLen - a.streakLen) || (b.baseEdge - a.baseEdge)).slice(0, 140),
+    perfectForm: perfectForm.sort((a, b) => (b.streakLen - a.streakLen) || (b.baseEdge - a.baseEdge)).slice(0, 100),
     trainingGames,
     pmSummary: `${pmRes.summary} · ${standingsCount} teams · ${poolCount} players (${poolDiag})${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
     maintenance: pmRes.maintenance

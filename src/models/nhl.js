@@ -281,8 +281,8 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
       const teamGp = Number(brainAsset?.teamRecentGp?.[sideAbbr] || 0);
       for (const inj of list) {
         const nk = norm(inj.playerName);
-        const sk = skaterPool[nk] || Object.values(skaterPool).find((x) => x && x.name && playerMatch(x.name, nk)) || null;
-        const go = goaliePool[nk] || Object.values(goaliePool).find((x) => x && x.name && playerMatch(x.name, nk)) || null;
+        const sk = skaterPool[nk] || Object.values(skaterPool).find((x) => x && x.team === sideAbbr && x.name && playerMatch(x.name, nk)) || null;
+        const go = goaliePool[nk] || Object.values(goaliePool).find((x) => x && x.team === sideAbbr && x.name && playerMatch(x.name, nk)) || null;
         const statusMult = inj.status === "OUT" ? 1.0 : (inj.status === "DOUBTFUL" ? 0.70 : 0.35);
 
         let freshness = 0.50;
@@ -844,7 +844,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
     matchups,
     signals,
     shocks,
-    perfectForm: perfectForm.sort((a, b) => (b.streakLen - a.streakLen) || (b.baseEdge - a.baseEdge)).slice(0, 140),
+    perfectForm: perfectForm.sort((a, b) => (b.streakLen - a.streakLen) || (b.baseEdge - a.baseEdge)).slice(0, 100),
     trainingGames,
     pmSummary: `NHL: ${matchups.length} games (${pmRes.summary}) · ${hasBrain ? `brain:${brainAsset.gamesAnalyzed}g/${pCount}p` : "no brain yet"}${skippedLiveOrFinal ? ` · ${skippedLiveOrFinal} live/final hidden` : ""}`,
     maintenance: pmRes.maintenance
