@@ -1,5 +1,5 @@
 /**
- * public/app.js - Mental Models V4.9.1 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V5.0.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
@@ -407,6 +407,25 @@ function renderLockPill(s) {
   return `<span class="lock-pill ${cls}" title="${esc(det)}">${esc(lbl)}</span>`;
 }
 
+function renderTimeChip(startMs, timeStr, sport = "") {
+  const baseTxt = timeStr || "";
+  const ms = Number(startMs || 0);
+  if (!ms) return baseTxt ? `<span class="time-chip">${esc(baseTxt)}</span>` : "";
+  const minsLeft = Math.round((ms - Date.now()) / 60000);
+  if (minsLeft <= 0 || minsLeft > 120) {
+    return `<span class="time-chip">${esc(baseTxt)}</span>`;
+  }
+  const pol = state.board?.lockPolicies?.[sport];
+  const winOpen = pol?.windowOpenMin ?? 30;
+  const inLockWin = minsLeft <= winOpen;
+  const cdStr = minsLeft >= 60 ? `in ${Math.floor(minsLeft / 60)}h ${minsLeft % 60}m` : `in ${minsLeft}m`;
+  const cls = inLockWin ? "in-window" : "soon-tip";
+  const tipTitle = inLockWin
+    ? `Inside ${sport} lock window (opens T-${winOpen}m)`
+    : `Starts ${cdStr} · Lock window opens T-${winOpen}m`;
+  return `<span class="time-chip ${cls}" title="${esc(tipTitle)}">${esc(baseTxt)} · ${esc(cdStr)}</span>`;
+}
+
 function logoHtml(url, name) {
   const init = String(name || "MM").split(/\s+/).map((w) => w[0] || "").join("").toUpperCase().replace(/[^A-Z0-9]/g, "").slice(0, 3) || "MM";
   if (url && /^https:\/\//i.test(url)) {
@@ -672,18 +691,27 @@ function updateAdvFilterBadges() {
   const bCnt = (state.boardViewMode !== "CARDS" ? 1 : 0) + (state.catFilter !== "GAME_LINE" ? 1 : 0) +
     (state.subcatFilter !== "ALL" ? 1 : 0) + (state.sideFilter !== "ALL" ? 1 : 0) +
     (state.sortBy !== "EDGE" ? 1 : 0) + (state.showPass ? 1 : 0);
+  const bAny = bCnt > 0 || state.sportFilter !== "ALL" || state.tierFilter !== "ALL" ||
+    state.boardBetReadyOnly || state.boardSavedOnly || state.search.trim().length > 0;
   const bEl = $("#boardAdvCnt");
   if (bEl) { bEl.textContent = String(bCnt); bEl.classList.toggle("hidden", bCnt === 0); }
+  $("#boardResetBtn")?.classList.toggle("hidden", !bAny);
 
   const pCnt = (state.propsStatFilter !== "ALL" ? 1 : 0) + (state.propsSideFilter !== "ALL" ? 1 : 0) +
     (state.propsSortBy !== "EDGE" ? 1 : 0) + (state.propsShowPass ? 1 : 0);
+  const pAny = pCnt > 0 || state.propsSportFilter !== "ALL" || state.propsTierFilter !== "ALL" ||
+    state.propsBetReadyOnly || state.propsSavedOnly || state.propsSearch.trim().length > 0;
   const pEl = $("#propsAdvCnt");
   if (pEl) { pEl.textContent = String(pCnt); pEl.classList.toggle("hidden", pCnt === 0); }
+  $("#propsResetBtn")?.classList.toggle("hidden", !pAny);
 
   const fCnt = (state.f100StatFilter !== "ALL" ? 1 : 0) + (state.f100SideFilter !== "ALL" ? 1 : 0) +
     (state.f100SortBy !== "STREAK_DESC" ? 1 : 0) + (state.f100EdgeOnly ? 1 : 0);
+  const fAny = fCnt > 0 || state.f100SportFilter !== "ALL" || state.f100MinStreak !== 3 ||
+    state.f100Search.trim().length > 0;
   const fEl = $("#f100AdvCnt");
   if (fEl) { fEl.textContent = String(fCnt); fEl.classList.toggle("hidden", fCnt === 0); }
+  $("#f100ResetBtn")?.classList.toggle("hidden", !fAny);
 }
 
 function renderAll() {
@@ -800,7 +828,7 @@ function renderGameLineCardHtml(s) {
         <span class="cat-chip">${esc(s.marketType)}</span>
         <span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;"><span class="time-chip">${esc(s.timeStr)}</span>${renderStarBtn(s)}</div>
+      <div style="display:flex;align-items:center;gap:6px;">${renderTimeChip(s.startMs, s.timeStr, s.sport)}${renderStarBtn(s)}</div>
     </div>
 
     <div class="matchup-bar">
@@ -885,7 +913,7 @@ function renderPlayerProfileCardHtml(s) {
         <span class="cat-chip prop">${esc(s.statType || s.marketType)}</span>
         <span class="cat-badge ${s.liveCatCls}">${esc(s.liveCatLabel)}</span>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;"><span class="time-chip">${esc(s.timeStr)}</span>${renderStarBtn(s)}</div>
+      <div style="display:flex;align-items:center;gap:6px;">${renderTimeChip(s.startMs, s.timeStr, s.sport)}${renderStarBtn(s)}</div>
     </div>
 
     <div class="prop-hero">
@@ -1151,7 +1179,7 @@ function renderBoardByGame(box, games, allPreSignals, searchQuery = "") {
         </div>
         <div class="gs-right">
           ${getProjScoreDisplay(g) ? `<span class="proj-score-pill">${esc(getProjScoreDisplay(g))}</span>` : ""}
-          <span class="time-chip">${esc(g.timeStr)}</span>
+          ${renderTimeChip(g.startMs, g.timeStr, g.sport)}
           ${statusBadge}
           <span class="mono muted" style="font-size:12px;">${open ? "Hide ▴" : "Markets ▾"}</span>
         </div>
@@ -1286,7 +1314,7 @@ function renderForm100CardHtml(item) {
         <span class="cat-chip prop">${esc(item.statType || item.marketType)}</span>
         <span class="cat-chip">${item.side === "under" ? "UNDER" : "OVER"}</span>
       </div>
-      <div style="display:flex;align-items:center;gap:6px;"><span class="time-chip">${esc(item.timeStr)}</span>${renderStarBtn(item)}</div>
+      <div style="display:flex;align-items:center;gap:6px;">${renderTimeChip(item.startMs, item.timeStr, item.sport)}${renderStarBtn(item)}</div>
     </div>
 
     <div class="prop-hero">
@@ -1452,6 +1480,11 @@ function renderVisuals() {
     state.whatIfActive = false;
   }
 
+  state.visOrderedKeys = all.map((s) => s.sigKey);
+  const curIdx = Math.max(0, state.visOrderedKeys.indexOf(state.selectedSigKey));
+  if ($("#visPickCounter")) {
+    $("#visPickCounter").textContent = all.length ? `· ${curIdx + 1} of ${all.length}` : "";
+  }
   sel.innerHTML = all.map((s) => {
     const tag = s.liveEdge > -5 ? `${fmtSignedPct(s.liveEdge, 1)} · ${s.liveTier}` : "No Ask";
     return `<option value="${esc(s.sigKey)}" ${s.sigKey === state.selectedSigKey ? "selected" : ""}>[${esc(s.sport)}] ${esc(s.pickLabel)} (${tag})</option>`;
@@ -2572,7 +2605,7 @@ function renderShocks() {
         <div class="card-tags">
           <span class="league-chip">${sportLogoHtml(sh.sport)}<span>${esc(sh.sport)}</span></span>
           <span class="cat-chip">${esc(sh.team)}</span>
-          ${sh.timeStr ? `<span class="time-chip">${esc(sh.timeStr)}</span>` : ""}
+          ${sh.timeStr ? renderTimeChip(sh.startMs, sh.timeStr, sh.sport) : ""}
         </div>
         <span class="tier-pill ${sevCls}">${esc(sh.status)}</span>
       </div>
@@ -3412,9 +3445,31 @@ function renderLabAccuracyPane(r, filteredPicks) {
   const qbs = r.quantBrains || {};
 
   // ==================== MODE A: ALL GAMES (FULL SLATE — INCLUDING PASS GAMES!) ====================
+  const renderBullseyeShowcase = (rows) => {
+    const strip = $("#accBullseyeShowcase");
+    if (!strip) return;
+    const top3 = [...rows].sort((a, b) => a.absErr - b.absErr).slice(0, 3);
+    if (!top3.length) {
+      strip.classList.add("hidden");
+      strip.innerHTML = "";
+      return;
+    }
+    strip.classList.remove("hidden");
+    strip.innerHTML = top3.map((x, idx) => `
+      <div class="bullseye-card">
+        <div class="bullseye-top">
+          <span class="league-chip">${sportLogoHtml(x.sport)}<span>#${idx + 1} CLOSEST · ${esc(x.sport)}</span></span>
+          <span class="acc-pill bullseye">±${x.absErr.toFixed(1)} ${esc(x.unit || "")}</span>
+        </div>
+        <div class="bullseye-title" title="${esc(x.title)}">${esc(x.title)}</div>
+        <div class="bullseye-nums">Proj <strong>${esc(x.projDisp)}</strong> → Final <strong class="pos">${esc(x.actDisp)}</strong></div>
+      </div>`).join("");
+  };
+
   if (isGames) {
     const rawGames = Array.isArray(r.gradedGames) ? r.gradedGames : [];
     const wantTotal = state.labAccMetric === "TOTAL";
+    const wantScore = state.labAccMetric === "SCORE";
     const games = rawGames.filter((g) => {
       if (state.labSport !== "ALL" && g.sport !== state.labSport) return false;
       if (state.labDate === "TODAY" && g.date !== todayIso) return false;
@@ -3424,6 +3479,9 @@ function renderLabAccuracyPane(r, filteredPicks) {
         if (gMs && (nowMs - gMs) > days * 86400000) return false;
       }
       if (q && !`${g.matchup} ${g.homeTeam} ${g.awayTeam} ${g.sport}`.toLowerCase().includes(q)) return false;
+      if (wantScore) {
+        return g.projAwayScore != null && g.projHomeScore != null && g.actualAwayScore != null && g.actualHomeScore != null && g.sport !== "TENNIS";
+      }
       if (wantTotal) {
         return g.projTotal != null && g.actualTotal != null && g.sport !== "TENNIS";
       }
@@ -3432,25 +3490,36 @@ function renderLabAccuracyPane(r, filteredPicks) {
 
     const evalRows = games.map((g) => {
       const th = getAccuracyThresholds(g.sport, wantTotal ? "TOTAL" : "MARGIN");
-      const proj = wantTotal ? Number(g.projTotal) : Number(g.projHomeMargin);
-      const actual = wantTotal ? Number(g.actualTotal) : Number(g.actualHomeMargin);
-      const absErr = Math.abs(actual - proj);
-      const signedErr = actual - proj;
+      const hasScores = g.projAwayScore != null && g.projHomeScore != null && g.actualAwayScore != null && g.actualHomeScore != null;
+      let proj, actual, absErr, signedErr;
+      if (wantScore && hasScores) {
+        const errA = Math.abs(Number(g.actualAwayScore) - Number(g.projAwayScore));
+        const errH = Math.abs(Number(g.actualHomeScore) - Number(g.projHomeScore));
+        proj = (Number(g.projAwayScore) + Number(g.projHomeScore)) / 2;
+        actual = (Number(g.actualAwayScore) + Number(g.actualHomeScore)) / 2;
+        absErr = (errA + errH) / 2; // Avg per-team score miss!
+        signedErr = actual - proj;
+      } else {
+        proj = wantTotal ? Number(g.projTotal) : Number(g.projHomeMargin);
+        actual = wantTotal ? Number(g.actualTotal) : Number(g.actualHomeMargin);
+        absErr = Math.abs(actual - proj);
+        signedErr = actual - proj;
+      }
       const tier = absErr <= th.bull ? "bullseye" : (absErr <= th.close ? "close" : "off");
       const favWon = (g.calHomeProb >= 0.5 && g.homeWon === 1) || (g.calHomeProb < 0.5 && g.homeWon === 0);
-      const hasScores = g.projAwayScore != null && g.projHomeScore != null && g.actualAwayScore != null && g.actualHomeScore != null;
-      const projDisp = wantTotal
-        ? `${proj.toFixed(1)}`
-        : (hasScores ? `${g.projAwayScore}–${g.projHomeScore} (${proj >= 0 ? "+" : ""}${proj.toFixed(1)})` : `${proj >= 0 ? "+" : ""}${proj.toFixed(1)} HME`);
-      const actDisp = wantTotal
-        ? `${actual}`
-        : (hasScores ? `${g.actualAwayScore}–${g.actualHomeScore} (${actual >= 0 ? "+" : ""}${actual})` : `${actual >= 0 ? "+" : ""}${actual} HME`);
+      const projDisp = wantScore && hasScores
+        ? `${g.projAwayScore}–${g.projHomeScore}`
+        : (wantTotal ? `${proj.toFixed(1)}` : (hasScores ? `${g.projAwayScore}–${g.projHomeScore} (${proj >= 0 ? "+" : ""}${proj.toFixed(1)})` : `${proj >= 0 ? "+" : ""}${proj.toFixed(1)} HME`));
+      const actDisp = wantScore && hasScores
+        ? `${g.actualAwayScore}–${g.actualHomeScore}`
+        : (wantTotal ? `${actual}` : (hasScores ? `${g.actualAwayScore}–${g.actualHomeScore} (${actual >= 0 ? "+" : ""}${actual})` : `${actual >= 0 ? "+" : ""}${actual} HME`));
       return {
         ...g, proj, actual, absErr, signedErr, tier, favWon, unit: th.unit,
-        title: g.matchup, sub: `${g.date} · ${wantTotal ? "Game Total" : "Home Margin"}`,
+        title: g.matchup, sub: `${g.date} · ${wantScore ? "Exact Team Score Avg" : (wantTotal ? "Game Total" : "Home Margin")}`,
         projDisp, actDisp
       };
     });
+    renderBullseyeShowcase(evalRows);
 
     const n = evalRows.length;
     const mae = n ? (evalRows.reduce((a, b) => a + b.absErr, 0) / n) : null;
@@ -3580,6 +3649,7 @@ function renderLabAccuracyPane(r, filteredPicks) {
     })
     .filter(Boolean);
 
+  renderBullseyeShowcase(propRows);
   const n = propRows.length;
   const mae = n ? (propRows.reduce((a, b) => a + b.absErr, 0) / n) : null;
   const bias = n ? (propRows.reduce((a, b) => a + (b.proj - b.actual), 0) / n) : null;
@@ -3964,6 +4034,116 @@ function bindEvents() {
 
   $("#mobileShocksBtn")?.addEventListener("click", () => switchTab("shocks"));
   $("#mobileForm100Btn")?.addEventListener("click", () => switchTab("form100"));
+
+  const stepVisualsPick = (delta) => {
+    const keys = state.visOrderedKeys || [];
+    if (keys.length < 2) return;
+    const idx = keys.indexOf(state.selectedSigKey);
+    const nextIdx = (idx < 0 ? 0 : (idx + delta + keys.length) % keys.length);
+    state.selectedSigKey = keys[nextIdx];
+    state.simAskOverride = null;
+    state.whatIfActive = false;
+    renderVisuals();
+  };
+  $("#visPrevPickBtn")?.addEventListener("click", () => stepVisualsPick(-1));
+  $("#visNextPickBtn")?.addEventListener("click", () => stepVisualsPick(1));
+
+  // 1-Click Reset Filters buttons for Board, Props, and 100% Form
+  $("#boardResetBtn")?.addEventListener("click", () => {
+    state.sportFilter = "ALL";
+    state.boardViewMode = "CARDS";
+    state.catFilter = "GAME_LINE";
+    state.subcatFilter = "ALL";
+    state.sideFilter = "ALL";
+    state.sortBy = "EDGE";
+    state.tierFilter = "ALL";
+    state.showPass = false;
+    state.boardBetReadyOnly = false;
+    state.boardSavedOnly = false;
+    state.search = "";
+    state.boardLimit = 0;
+    if ($("#showPassToggle")) $("#showPassToggle").checked = false;
+    if ($("#boardBetReadyToggle")) $("#boardBetReadyToggle").checked = false;
+    if ($("#boardSavedOnlyToggle")) $("#boardSavedOnlyToggle").checked = false;
+    if ($("#boardSearch")) $("#boardSearch").value = "";
+    if ($("#boardSortSelect")) $("#boardSortSelect").value = "EDGE";
+    $$("#boardViewModeCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.bview === "CARDS"));
+    $$("#boardCatCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.cat === "GAME_LINE"));
+    $$("#boardSideCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.side === "ALL"));
+    $$("#tierGuideBar .tg-chip, #boardMobileTierBar .tg-chip").forEach((x) => x.classList.toggle("active", x.dataset.tierFilter === "ALL"));
+    renderSportPills();
+    syncQuickCmdActiveState();
+    renderBoard();
+    toast("Board filters reset", "ok");
+  });
+
+  $("#propsResetBtn")?.addEventListener("click", () => {
+    state.propsSportFilter = "ALL";
+    state.propsStatFilter = "ALL";
+    state.propsSideFilter = "ALL";
+    state.propsSortBy = "EDGE";
+    state.propsTierFilter = "ALL";
+    state.propsShowPass = false;
+    state.propsBetReadyOnly = false;
+    state.propsSavedOnly = false;
+    state.propsSearch = "";
+    state.propsLimit = 0;
+    if ($("#propsShowPassToggle")) $("#propsShowPassToggle").checked = false;
+    if ($("#propsBetReadyToggle")) $("#propsBetReadyToggle").checked = false;
+    if ($("#propsSavedOnlyToggle")) $("#propsSavedOnlyToggle").checked = false;
+    if ($("#propsSearch")) $("#propsSearch").value = "";
+    if ($("#propsSortSelect")) $("#propsSortSelect").value = "EDGE";
+    $$("#propsSideCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.pside === "ALL"));
+    $$("#propsMobileTierBar .tg-chip").forEach((x) => x.classList.toggle("active", x.dataset.propsTier === "ALL"));
+    renderSportPills();
+    syncQuickCmdActiveState();
+    renderProps();
+    toast("Props filters reset", "ok");
+  });
+
+  $("#f100ResetBtn")?.addEventListener("click", () => {
+    state.f100SportFilter = "ALL";
+    state.f100StatFilter = "ALL";
+    state.f100MinStreak = 3;
+    state.f100SideFilter = "ALL";
+    state.f100SortBy = "STREAK_DESC";
+    state.f100EdgeOnly = false;
+    state.f100Search = "";
+    state.f100Limit = 0;
+    if ($("#f100EdgeOnlyToggle")) $("#f100EdgeOnlyToggle").checked = false;
+    if ($("#f100Search")) $("#f100Search").value = "";
+    if ($("#f100SortSelect")) $("#f100SortSelect").value = "STREAK_DESC";
+    $$("#f100MinStreakCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.minstk === "3"));
+    $$("#f100SideCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.fside === "ALL"));
+    renderSportPills();
+    renderForm100();
+    toast("100% Form filters reset", "ok");
+  });
+
+  // Desktop Power Keyboard Shortcuts ('/' search, 'Esc' back from Visuals, Arrows in Visuals, '1'-'6' tabs)
+  document.addEventListener("keydown", (e) => {
+    const tag = String(e.target?.tagName || "").toUpperCase();
+    const isTyping = tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || e.target?.isContentEditable;
+    if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key === "/") {
+      const inp = state.tab === "props" ? $("#propsSearch")
+        : (state.tab === "form100" ? $("#f100Search")
+        : (state.tab === "lab" ? $("#labSearchInput") : $("#boardSearch")));
+      if (inp) { e.preventDefault(); inp.focus(); }
+      return;
+    }
+    if (e.key === "Escape" && state.tab === "visuals") {
+      const target = (state.prevTab && state.prevTab !== "visuals") ? state.prevTab : "board";
+      switchTab(target, state.prevScrollY || 0);
+      return;
+    }
+    if (state.tab === "visuals" && state.visMode === "EXPLORER") {
+      if (e.key === "ArrowLeft") { e.preventDefault(); stepVisualsPick(-1); return; }
+      if (e.key === "ArrowRight") { e.preventDefault(); stepVisualsPick(1); return; }
+    }
+    const tabMap = { "1": "board", "2": "props", "3": "form100", "4": "visuals", "5": "shocks", "6": "lab" };
+    if (tabMap[e.key]) switchTab(tabMap[e.key]);
+  });
 
   $("#visBackBtn")?.addEventListener("click", () => {
     const target = (state.prevTab && state.prevTab !== "visuals") ? state.prevTab : "board";

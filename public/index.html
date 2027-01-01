@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.9.1" />
+  <link rel="stylesheet" href="/styles.css?v=5.0.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -194,6 +194,7 @@
                 </label>
                 <input type="search" id="boardSearch" class="search-input" placeholder="Search team or player..." autocomplete="off" />
                 <button type="button" class="filter-drawer-btn" id="boardAdvBtn" aria-expanded="false">⚙ Filters &amp; Sort <span class="adv-cnt hidden mono" id="boardAdvCnt">0</span></button>
+                <button type="button" class="reset-pill-btn hidden" id="boardResetBtn" title="Clear all Board filters">✕ Reset</button>
               </div>
             </div>
             <div class="filter-adv-drawer hidden" id="boardAdvFilters">
@@ -297,6 +298,7 @@
                 </label>
                 <input type="search" id="propsSearch" class="search-input" placeholder="Search player, team, or stat..." autocomplete="off" />
                 <button type="button" class="filter-drawer-btn" id="propsAdvBtn" aria-expanded="false">⚙ Filters &amp; Sort <span class="adv-cnt hidden mono" id="propsAdvCnt">0</span></button>
+                <button type="button" class="reset-pill-btn hidden" id="propsResetBtn" title="Clear all Props filters">✕ Reset</button>
               </div>
             </div>
             <div class="filter-adv-drawer hidden" id="propsAdvFilters">
@@ -379,6 +381,7 @@
                 </div>
                 <input type="search" id="f100Search" class="search-input" placeholder="Search player, team, or line..." autocomplete="off" />
                 <button type="button" class="filter-drawer-btn" id="f100AdvBtn" aria-expanded="false">⚙ More <span class="adv-cnt hidden mono" id="f100AdvCnt">0</span></button>
+                <button type="button" class="reset-pill-btn hidden" id="f100ResetBtn" title="Clear all 100% Form filters">✕ Reset</button>
               </div>
             </div>
             <div class="filter-adv-drawer hidden" id="f100AdvFilters">
@@ -415,8 +418,12 @@
           <div class="visuals-toolbar">
             <button class="vis-back-btn hidden" id="visBackBtn">← Back</button>
             <div class="vis-pick-wrap">
-              <label class="mini-lbl" for="visPickSelect">INSPECTING PICK</label>
-              <select id="visPickSelect" class="vis-select"></select>
+              <label class="mini-lbl" for="visPickSelect">INSPECTING PICK <span class="muted" id="visPickCounter"></span></label>
+              <div class="vis-stepper-row">
+                <button type="button" class="vis-step-btn" id="visPrevPickBtn" title="Previous pick (Left Arrow)" aria-label="Previous pick">‹</button>
+                <select id="visPickSelect" class="vis-select"></select>
+                <button type="button" class="vis-step-btn" id="visNextPickBtn" title="Next pick (Right Arrow)" aria-label="Next pick">›</button>
+              </div>
             </div>
             <div class="seg-ctrl" id="visModeCtrl">
               <button class="seg active" data-vmode="EXPLORER">Pick Explorer</button>
@@ -747,8 +754,9 @@
                 <button class="seg" data-accscope="PICKS">Locked Picks &amp; Props</button>
               </div>
               <div class="seg-ctrl" id="labAccMetricCtrl">
-                <button class="seg active" data-accmetric="MARGIN">Margin Accuracy</button>
-                <button class="seg" data-accmetric="TOTAL">Total Points / Goals</button>
+                <button class="seg active" data-accmetric="MARGIN">Margin</button>
+                <button class="seg" data-accmetric="TOTAL">Totals</button>
+                <button class="seg" data-accmetric="SCORE">Exact Score</button>
               </div>
               <select id="labAccSort" class="sort-select mono" aria-label="Sort Accuracy Table">
                 <option value="NEWEST" selected>Sort: Newest First</option>
@@ -779,6 +787,8 @@
                 <div class="kpi-sub" id="accKpiFourthSub">How often model's favorite won outright</div>
               </div>
             </div>
+
+            <div class="bullseye-strip hidden" id="accBullseyeShowcase"></div>
 
             <div class="results-vis-grid">
               <div class="vis-card">
@@ -1018,6 +1028,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.9.1"></script>
+  <script type="module" src="/app.js?v=5.0.0"></script>
 </body>
 </html>

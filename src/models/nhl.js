@@ -140,6 +140,44 @@ const NHL_NAME_TO_ABBR = {
   "vancouver canucks": "VAN", "vegas golden knights": "VGK", "washington capitals": "WSH", "winnipeg jets": "WPG"
 };
 
+
+function extractProbableGoalieFromComp(compSide) {
+  const probs = Array.isArray(compSide?.probables) ? compSide.probables : [];
+  for (const pr of probs) {
+    const nm = String(pr?.athlete?.displayName || pr?.athlete?.fullName || pr?.displayName || "").trim();
+    if (!nm) continue;
+    const meta = extractEspnAthleteMeta(pr.athlete || pr, "nhl");
+    const status = String(pr?.status?.name || pr?.status || pr?.shortDisplayName || "Probable").trim();
+    const isConfirmed = /confirm|start/i.test(status);
+    return { name: nm, playerId: meta.playerId, headshotUrl: meta.headshotUrl, confirmed: isConfirmed, status };
+  }
+  return null;
+}
+
+function extractGoalieFromSummary(sumJson, teamAbbr, canonFn) {
+  if (!sumJson) return null;
+  const hComps = sumJson.header?.competitions?.[0]?.competitors || [];
+  for (const c of hComps) {
+    if (canonFn(c?.team?.abbreviation) !== teamAbbr) continue;
+    const g = extractProbableGoalieFromComp(c);
+    if (g) return g;
+  }
+  for (const rTm of (sumJson.rosters || [])) {
+    if (canonFn(rTm?.team?.abbreviation) !== teamAbbr) continue;
+    for (const ent of (rTm.roster || [])) {
+      const pos = String(ent?.position?.abbreviation || ent?.athlete?.position?.abbreviation || "").toUpperCase();
+      if (pos === "G" && ent?.starter) {
+        const nm = String(ent?.athlete?.displayName || ent?.athlete?.fullName || "").trim();
+        if (nm) {
+          const meta = extractEspnAthleteMeta(ent.athlete, "nhl");
+          return { name: nm, playerId: meta.playerId, headshotUrl: meta.headshotUrl, confirmed: true, status: "Confirmed" };
+        }
+      }
+    }
+  }
+  return null;
+}
+
 function parseNhlInjuries(json) {
   const byTeam = {};
   if (!json || !Array.isArray(json.injuries)) return byTeam;
@@ -242,6 +280,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
   const calSp = catCalMap["NHL|GAME_LINE|Spread"] || null;
   const calTot = catCalMap["NHL|GAME_LINE|Total"] || null;
 
+  let goalieSummaryFetches = 0;
   for (const ev of events) {
     const comp = ev.competitions?.[0];
     if (!comp) continue;
@@ -348,14 +387,65 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
     const hInj = evalNhlSideInj(hInjList, homeTeam, homeAbbr, homeLogo, awayLogo, true);
     const hasOutShock = gameShocks.some((sh) => sh.status === "OUT" && sh.isFreshShock !== false);
 
-    // Back-to-back backup-goalie & skater fatigue adjustment (huge real factor in NHL!)
-    const b2bGoaliePenalty = (isB2b, teamObj) => {
-      if (!isB2b) return 0;
+    // Confirmed / Probable Starting Goalie Detection (0 extra subrequests from scoreboard; <= 4 T-50m summary lookups!)
+    let awayProbG = extractProbableGoalieFromComp(awayC);
+    let homeProbG = extractProbableGoalieFromComp(homeC);
+    const minsToPuckDrop = startMs ? ((startMs - nowMs) / 60000) : 999;
+    if (espnId && (!awayProbG || !homeProbG) && minsToPuckDrop <= 50 && minsToPuckDrop > 0 && goalieSummaryFetches < 4 && budget && budget.remaining(10) >= 1) {
+      goalieSummaryFetches++;
+      const sumJson = await fetchJsonSafe(`${ESPN_NHL}/summary?event=${encodeURIComponent(espnId)}`, budget);
+      if (sumJson) {
+        if (!awayProbG) awayProbG = extractGoalieFromSummary(sumJson, awayAbbr, canonNhlAbbr);
+        if (!homeProbG) homeProbG = extractGoalieFromSummary(sumJson, homeAbbr, canonNhlAbbr);
+      }
+    }
+
+    const resolveGoalieDrag = (probG, isB2b, teamObj, sideTeam, sideAbbr, sideLogo, oppTeamName, oppLogo, sideInjDefLoss, isHome) => {
+      const fatigue = (teamObj.gamesLast4d >= 3) ? 0.05 : 0;
+      if (probG && probG.name) {
+        const nk = norm(probG.name);
+        const rec = goaliePool[nk] || Object.values(goaliePool).find((x) => x && x.team === sideAbbr && x.name && playerMatch(x.name, nk)) || null;
+        if (rec && rec.gpTotal >= 3 && isFinite(Number(rec.gsaaPerStart))) {
+          const baseStarter = Number(teamObj.starterGsaa ?? 0);
+          const rawDelta = baseStarter - Number(rec.gsaaPerStart); // >0 means weaker backup starting!
+          // Avoid double-counting if team's starter injury already penalized defLoss
+          const netDelta = sideInjDefLoss > 0.08 ? Math.max(-0.22, rawDelta - sideInjDefLoss) : rawDelta;
+          const weight = probG.confirmed ? 0.85 : 0.60;
+          const adj = r3(Math.max(-0.28, Math.min(0.42, netDelta * weight)));
+          if (adj >= 0.14 && !gameShocks.some((sh) => sh.shockKey === `${gameKey}|${nk}`)) {
+            const winShift = r3(adj * 0.14);
+            gameShocks.push({
+              shockKey: `${gameKey}|G|${nk}`, sport: "NHL", gameKey, matchup: matchupStr, team: sideTeam, oppTeam: oppTeamName,
+              teamLogo: sideLogo, oppLogo, playerId: String(probG.playerId || rec.id || ""), headshotUrl: String(probG.headshotUrl || ""),
+              playerName: probG.name, position: "G",
+              status: probG.confirmed ? "OUT" : "QUESTIONABLE",
+              severity: adj >= 0.22 ? "HIGH" : "MEDIUM",
+              isFreshShock: true,
+              startMs, timeStr, impactMag: r2(adj), impactUnit: "goals", winShiftPct: winShift,
+              spreadDelta: isHome ? r2(-adj) : r2(adj),
+              mlDelta: isHome ? -winShift : winShift,
+              plainImpact: `${probG.confirmed ? "Confirmed" : "Probable"} backup start (${probG.name}) adds +${adj.toFixed(2)} xGA for ${sideTeam} · Helps ${oppTeamName} (+${(winShift * 100).toFixed(1)}% win)`,
+              summary: `🥅 ${probG.confirmed ? "Confirmed" : "Probable"} goalie ${probG.name} starts for ${sideTeam} (GSAA ${Number(rec.gsaaPerStart).toFixed(2)} vs starter ${baseStarter.toFixed(2)})`,
+              teammates: [], linkedSigKey: ""
+            });
+          }
+          return { drag: r3(adj + fatigue), label: `${probG.name} (${probG.confirmed ? "Confirmed" : "Prob"})` };
+        }
+        return { drag: fatigue, label: `${probG.name} (${probG.confirmed ? "Confirmed" : "Prob"})` };
+      }
+      // Fallback B2B backup-goalie probability adjustment when starter isn't announced yet
+      if (!isB2b) return { drag: fatigue, label: "" };
       const diff = Math.max(0.08, Math.min(0.38, (teamObj.starterGsaa ?? 0) - (teamObj.backupGsaa ?? -0.18)));
-      return r3(diff * 0.65);
+      return { drag: r3((diff * 0.65) + fatigue), label: "B2B Backup Risk" };
     };
-    const awayB2bGoalDrag = b2bGoaliePenalty(awayB2b, aBase) + ((aBase.gamesLast4d >= 3) ? 0.05 : 0);
-    const homeB2bGoalDrag = b2bGoaliePenalty(homeB2b, hBase) + ((hBase.gamesLast4d >= 3) ? 0.05 : 0);
+
+    const awayGInfo = resolveGoalieDrag(awayProbG, awayB2b, aBase, awayTeam, awayAbbr, awayLogo, homeTeam, homeLogo, aInj.defLoss, false);
+    const homeGInfo = resolveGoalieDrag(homeProbG, homeB2b, hBase, homeTeam, homeAbbr, homeLogo, awayTeam, awayLogo, hInj.defLoss, true);
+    const awayB2bGoalDrag = awayGInfo.drag;
+    const homeB2bGoalDrag = homeGInfo.drag;
+    const goalieMatchupNote = (awayGInfo.label || homeGInfo.label)
+      ? `${awayAbbr}: ${awayGInfo.label || "TBD"} vs ${homeAbbr}: ${homeGInfo.label || "TBD"}`
+      : "";
 
     const wSos = weights.w_net_rating ?? 0.92;
     const hcaGoals = hasBrain && isFinite(Number(brainAsset.empHca))
@@ -401,7 +491,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
       const list = [
         { label: hasBrain ? "SOS Expected Goals" : "Season Goals Diff", impactPts: r2((hBase.sosNet - aBase.sosNet) * s), detail: `${homeAbbr} ${hBase.sosOff.toFixed(2)} GF / ${hBase.sosDef.toFixed(2)} GA vs ${awayAbbr} ${aBase.sosOff.toFixed(2)} / ${aBase.sosDef.toFixed(2)}` },
         { label: "Home Ice Advantage", impactPts: r2(hcaGoals * s), detail: `${homeTeam} at home (+${hcaGoals.toFixed(2)} xG)` },
-        { label: "Rest & B2B Goalie Fatigue", impactPts: r2(((awayB2bGoalDrag - homeB2bGoalDrag) + restShift) * s), detail: (awayB2b || homeB2b) ? `${awayB2b ? `${awayAbbr} B2B` : ""}${awayB2b && homeB2b ? " · " : ""}${homeB2b ? `${homeAbbr} B2B` : ""}` : "Both teams rested" },
+        { label: goalieMatchupNote ? "Goalie Matchup & Rest" : "Rest & B2B Goalie Fatigue", impactPts: r2(((awayB2bGoalDrag - homeB2bGoalDrag) + restShift) * s), detail: goalieMatchupNote || ((awayB2b || homeB2b) ? `${awayB2b ? `${awayAbbr} B2B` : ""}${awayB2b && homeB2b ? " · " : ""}${homeB2b ? `${homeAbbr} B2B` : ""}` : "Both teams rested") },
         { label: "Injury / Goalie Shock", impactPts: r2(((aInj.defLoss - hInj.offLoss) - (hInj.defLoss - aInj.offLoss)) * s), detail: gameShocks.length ? gameShocks[0].summary : "Projected starters healthy" }
       ];
       if (mktInfo && mktInfo.marketWeight > 0) {
