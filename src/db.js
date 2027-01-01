@@ -90,9 +90,17 @@ export function getDefaultWeights(sport = "NBA") {
 }
 
 let _schemaReady = false;
+const SCHEMA_VER = "4.9.0";
 
 export async function ensureSchema(db) {
   if (_schemaReady) return;
+  try {
+    const verRow = await db.prepare("SELECT value FROM kv_state WHERE key = 'SCHEMA_VER'").first();
+    if (verRow && String(verRow.value || "").replace(/^"|"$/g, "") === SCHEMA_VER) {
+      _schemaReady = true;
+      return;
+    }
+  } catch {}
   await db.batch([
     db.prepare(`CREATE TABLE IF NOT EXISTS kv_state (
       key TEXT PRIMARY KEY, value TEXT NOT NULL, updated_at INTEGER NOT NULL
@@ -194,6 +202,11 @@ export async function ensureSchema(db) {
         .bind(JSON.stringify(DEFAULT_CFB_WEIGHTS), "CFB Gen 1 full-season FBS SOS bowl/CFP priors active. Full-slate retraining runs every 12 settled games.")
     ]);
   } catch {}
+  try {
+    await db.prepare(
+      "INSERT INTO kv_state (key, value, updated_at) VALUES ('SCHEMA_VER', ?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
+    ).bind(JSON.stringify(SCHEMA_VER), Date.now()).run();
+  } catch {}
   _schemaReady = true;
 }
 
@@ -208,6 +221,29 @@ export async function kvSetJson(db, key, val) {
     "INSERT INTO kv_state (key, value, updated_at) VALUES (?, ?, ?) " +
     "ON CONFLICT(key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at"
   ).bind(key, JSON.stringify(val), Date.now()).run();
+}
+
+export async function kvGetManyJson(db, keys = []) {
+  const uniq = Array.from(new Set((keys || []).filter(Boolean)));
+  const out = {};
+  if (!uniq.length) return out;
+  const ph = uniq.map(() => "?").join(",");
+  const res = await db.prepare(`SELECT key, value FROM kv_state WHERE key IN (${ph})`).bind(...uniq).all();
+  for (const row of (res?.results || [])) {
+    try { out[row.key] = JSON.parse(row.value); } catch { out[row.key] = null; }
+  }
+  return out;
+}
+
+export async function getAllActiveGenerations(db) {
+  const res = await db.prepare(
+    "SELECT sport, MAX(gen_num) AS gen_num FROM model_generations GROUP BY sport"
+  ).all();
+  const map = { NBA: 1, MCBB: 1, NHL: 1, CFB: 1, NFL: 1, TENNIS: 1 };
+  for (const r of (res?.results || [])) {
+    if (r && r.sport) map[String(r.sport).toUpperCase()] = Number(r.gen_num || 1);
+  }
+  return map;
 }
 
 export async function trackDailyQuota(db, dateIso, { writesAdded = 0, subrequestsUsed = 0, durationMs = 0, sport = "NBA" }) {
@@ -366,16 +402,22 @@ export async function getTodayScheduleForCadence(db, dateIso) {
 
 export async function getBoardPayload(db, dateIso) {
   const activeSports = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
-  const [lockedRes, meta, genNba, quota, ...rest] = await Promise.all([
+  const kvKeys = [
+    "LAST_SCAN_META",
+    "D1_QUOTA_DAY",
+    ...activeSports.map((sp) => `SLATE_${sp}`),
+    ...activeSports.map((sp) => `SIGNAL_WATCH_${sp}`)
+  ];
+  // Strictly <= 3 simultaneous D1 calls (comfortably inside Cloudflare D1's 6-connection cap!)
+  const [lockedRes, kvMap, genNba] = await Promise.all([
     db.prepare("SELECT rec_key, lock_reason, sport, espn_id, matchup, market_cat, market_type, player_name, stat_type, side, line_val, pick_label FROM public_record WHERE date_iso = ?").bind(dateIso).all(),
-    kvGetJson(db, "LAST_SCAN_META", null),
-    getActiveGeneration(db, "NBA"),
-    kvGetJson(db, "D1_QUOTA_DAY", null),
-    ...activeSports.map((sp) => kvGetJson(db, `SLATE_${sp}`, null)),
-    ...activeSports.map((sp) => kvGetJson(db, `SIGNAL_WATCH_${sp}`, null))
+    kvGetManyJson(db, kvKeys),
+    getActiveGeneration(db, "NBA")
   ]);
-  const snaps = rest.slice(0, activeSports.length);
-  const watchList = rest.slice(activeSports.length);
+  const meta = kvMap["LAST_SCAN_META"] || null;
+  const quota = kvMap["D1_QUOTA_DAY"] || null;
+  const snaps = activeSports.map((sp) => kvMap[`SLATE_${sp}`] || null);
+  const watchList = activeSports.map((sp) => kvMap[`SIGNAL_WATCH_${sp}`] || null);
 
   const nowMs = Date.now();
   const matchups = [];
@@ -512,7 +554,9 @@ function finalizeBucket(b, cal = null) {
 }
 
 export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
-  const [recRes, allTimeAgg, slateSizesRes, gradedGamesRes, gensRes, trainBySportRes, catCalMap, quota] = await Promise.all([
+  // Split into 2 crisp batches of 4 concurrent D1 queries (strictly <= 4 connections!) + exact lossless all-time ROI in SQL
+  const thVal = isFinite(Number(theta)) && Number(theta) >= 0 ? Number(theta) : DEFAULT_THETA;
+  const [recRes, allTimeAgg, slateSizesRes, gradedGamesRes] = await Promise.all([
     db.prepare("SELECT * FROM public_record ORDER BY locked_at DESC LIMIT 1500").all(),
     db.prepare(
       `SELECT
@@ -523,11 +567,17 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
          SUM(CASE WHEN result = 'Pending' THEN 1 ELSE 0 END) AS pending,
          AVG(CASE WHEN result IN ('Win','Loss') AND close_ask IS NOT NULL THEN (close_ask - entry_ask) END) AS avg_clv,
          AVG(CASE WHEN result IN ('Win','Loss') THEN (model_prob - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) * (model_prob - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) END) AS m_brier,
-         AVG(CASE WHEN result IN ('Win','Loss') THEN (entry_ask - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) * (entry_ask - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) END) AS p_brier
+         AVG(CASE WHEN result IN ('Win','Loss') THEN (entry_ask - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) * (entry_ask - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) END) AS p_brier,
+         AVG(CASE WHEN result = 'Win' AND entry_ask > 0.01 AND entry_ask < 0.99
+             THEN (1.0 / (entry_ask + (? * entry_ask * (1.0 - entry_ask)))) - 1.0
+             WHEN result = 'Loss' THEN -1.0 END) AS all_roi
        FROM public_record`
-    ).first(),
+    ).bind(thVal).first(),
     db.prepare("SELECT key, LENGTH(value) AS bytes, updated_at FROM kv_state WHERE key LIKE 'SLATE_%'").all(),
-    db.prepare("SELECT train_key, date_iso, sport, matchup, home_team, away_team, cal_home_prob, proj_home_margin, proj_away_score, proj_home_score, proj_total, pm_home_close, home_won, actual_home_margin, actual_away_score, actual_home_score, actual_total, graded_at FROM training_games WHERE graded_at IS NOT NULL AND home_won IS NOT NULL ORDER BY graded_at DESC LIMIT 600").all(),
+    db.prepare("SELECT train_key, date_iso, sport, matchup, home_team, away_team, cal_home_prob, proj_home_margin, proj_away_score, proj_home_score, proj_total, pm_home_close, home_won, actual_home_margin, actual_away_score, actual_home_score, actual_total, graded_at FROM training_games WHERE graded_at IS NOT NULL AND home_won IS NOT NULL ORDER BY graded_at DESC LIMIT 600").all()
+  ]);
+
+  const [gensRes, trainBySportRes, catCalMap, quota] = await Promise.all([
     db.prepare("SELECT * FROM model_generations ORDER BY sport ASC, gen_num ASC LIMIT 80").all(),
     db.prepare(
       `SELECT sport,
@@ -771,7 +821,7 @@ export async function getRecordAndLabPayload(db, theta = DEFAULT_THETA) {
   return {
     wins: allWins, losses: allLosses, voids: allVoids, pending: allPending, settled: allSettled, totalRows,
     winPct: allSettled ? r4(allWins / allSettled) : null,
-    flatRoi: settled ? r4(flatRoiSum / settled) : null,
+    flatRoi: (totalRows > rows.length && allTimeAgg?.all_roi != null) ? r4(Number(allTimeAgg.all_roi)) : (settled ? r4(flatRoiSum / settled) : null),
     avgClv: allClv,
     modelBrier: allMBrier,
     polyBrier: allPBrier,

@@ -250,7 +250,7 @@ export async function runTennisModel(db, dateIso, ymd, prevDateYmd, weights, bud
       trainKey: `TENNIS|${dateIso}|${m.espnId}`,
       dateIso, sport: "TENNIS", espnId: m.espnId, matchup: matchupStr,
       homeTeam: m.homeTeam, awayTeam: m.awayTeam,
-      rawHomeProb: r4(rawHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin: r2(eloDiff / 50),
+      rawHomeProb: r4(rawHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin: projScore.margin,
       projAwayScore: projScore.away, projHomeScore: projScore.home, projTotal: projScore.total,
       pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null, features: featureVec, startMs: m.startMs
     });
@@ -280,7 +280,7 @@ export async function runTennisModel(db, dateIso, ymd, prevDateYmd, weights, bud
       baseEdge: cls.netEdge, expRoi: cls.expRoi, tier: cls.tier,
       signalCategory: cls.category, categoryLabel: cls.categoryLabel,
       projScore, vis: { tour: m.tour, surface: m.surface, bestOf: m.bestOf, homeRank: profH?.rank || 0, awayRank: profA?.rank || 0, homeElo: Math.round(hOv), awayElo: Math.round(aOv), homeHard: Math.round(profH?.hardElo ?? hOv), awayHard: Math.round(profA?.hardElo ?? aOv), homeClay: Math.round(profH?.clayElo ?? hOv), awayClay: Math.round(profA?.clayElo ?? aOv), homeGrass: Math.round(profH?.grassElo ?? hOv), awayGrass: Math.round(profA?.grassElo ?? aOv), homeL10: profH?.l10Pct ?? 0.5, awayL10: profA?.l10Pct ?? 0.5 },
-      distType: "elo_tennis", projMu: r2((eloDiff * s) / 25), projSigma: 4.0,
+      distType: "elo_tennis", projMu: r2(projScore.margin * s), projSigma: 4.0,
       factors: [
         { label: `${surfLabel} Surface Elo`, impactPts: r2(((hSf - aSf) / 25) * s), detail: `${m.homeTeam} ${Math.round(hSf)} vs ${m.awayTeam} ${Math.round(aSf)} (${m.tour})` },
         { label: "Overall Tour Elo", impactPts: r2(((hOv - aOv) / 25) * s), detail: `Rank #${profH?.rank || "—"} (${Math.round(hOv)}) vs #${profA?.rank || "—"} (${Math.round(aOv)})` },

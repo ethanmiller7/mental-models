@@ -232,13 +232,14 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
       projTotal, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
     });
 
-    trainingGames.push({
+    const tgRec = {
       trainKey: `CFB|${dateIso}|${espnId || `${awayId}_${homeId}`}`,
       dateIso, sport: "CFB", espnId, matchup: matchupStr, homeTeam, awayTeam,
       rawHomeProb: r4(rawHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin,
       projAwayScore: projScore.away, projHomeScore: projScore.home, projTotal: projScore.total,
       pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null, features: featureVec, startMs
-    });
+    };
+    trainingGames.push(tgRec);
 
     const cH = classifySignalFull(calHomeWin, mlHomeAsk, DEFAULT_THETA);
     const cA = classifySignalFull(calAwayWin, mlAwayAsk, DEFAULT_THETA);
@@ -372,6 +373,7 @@ export async function runCfbModel(db, dateIso, ymd, prevDateYmd, weights, budget
           projTotal, calTotal: calTotSynced, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
         });
         Object.assign(projScore, syncedScore);
+        tgRec.projAwayScore = projScore.away; tgRec.projHomeScore = projScore.home; tgRec.projTotal = projScore.total;
 
         signals.push({
           sigKey: `${gameKey}|TOTAL|${tot.totalLine}`, gameKey, dateIso, sport: "CFB", espnId,

@@ -521,43 +521,40 @@ async function maybeAdvanceGenerationForSport(db, sport) {
  *   based on Model Brier vs Polymarket Brier and empirical calibration residual.
  */
 export async function updateCategoryCalibrations(db) {
-  const rows = (await db.prepare(
-    `SELECT sport, market_cat, market_type, stat_type, model_prob, entry_ask, close_ask, result
-     FROM public_record WHERE result IN ('Win', 'Loss')`
+  // Aggregate strictly inside D1 SQL (~25 rows returned instead of pulling entire ledger into JS RAM!)
+  const aggRows = (await db.prepare(
+    `SELECT
+       UPPER(COALESCE(sport, 'NBA')) AS sport,
+       COALESCE(market_cat, 'GAME_LINE') AS market_cat,
+       CASE WHEN COALESCE(market_cat, 'GAME_LINE') = 'PROP'
+            THEN COALESCE(NULLIF(stat_type, ''), NULLIF(market_type, ''), 'Other')
+            ELSE COALESCE(NULLIF(market_type, ''), 'ML') END AS sub_type,
+       COUNT(*) AS n,
+       SUM(CASE WHEN result = 'Win' THEN 1 ELSE 0 END) AS wins,
+       SUM(CASE WHEN result = 'Loss' THEN 1 ELSE 0 END) AS losses,
+       AVG((model_prob - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) * (model_prob - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END)) AS m_brier,
+       AVG((entry_ask - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END) * (entry_ask - CASE WHEN result = 'Win' THEN 1.0 ELSE 0.0 END)) AS p_brier,
+       AVG(model_prob) AS avg_prob,
+       AVG(CASE WHEN close_ask IS NOT NULL THEN (close_ask - entry_ask) END) AS avg_clv
+     FROM public_record
+     WHERE result IN ('Win', 'Loss')
+     GROUP BY sport, market_cat, sub_type`
   ).all()).results || [];
-
-  const groups = new Map();
-  for (const r of rows) {
-    const sp = String(r.sport || "NBA").toUpperCase();
-    const cat = String(r.market_cat || "GAME_LINE");
-    const sub = cat === "PROP" ? String(r.stat_type || r.market_type || "Other") : String(r.market_type || "ML");
-    const key = `${sp}|${cat}|${sub}`;
-    if (!groups.has(key)) {
-      groups.set(key, { key, sport: sp, marketCat: cat, subType: sub, wins: 0, losses: 0, mBrier: 0, pBrier: 0, probSum: 0, clvSum: 0, clvCnt: 0 });
-    }
-    const g = groups.get(key);
-    const y = r.result === "Win" ? 1 : 0;
-    const p = Number(r.model_prob || 0.5);
-    const ask = Number(r.entry_ask || 0.5);
-    if (y === 1) g.wins++; else g.losses++;
-    g.mBrier += Math.pow(p - y, 2);
-    g.pBrier += Math.pow(ask - y, 2);
-    g.probSum += p;
-    if (r.close_ask != null && isFinite(Number(r.close_ask))) {
-      g.clvSum += (Number(r.close_ask) - ask);
-      g.clvCnt++;
-    }
-  }
 
   const now = Date.now();
   const stmts = [];
-  for (const g of groups.values()) {
-    const n = g.wins + g.losses;
-    const mBrier = r4(g.mBrier / n);
-    const pBrier = r4(g.pBrier / n);
-    const avgClv = g.clvCnt ? r4(g.clvSum / g.clvCnt) : null;
+  for (const row of aggRows) {
+    const sp = String(row.sport || "NBA").toUpperCase();
+    const cat = String(row.market_cat || "GAME_LINE");
+    const sub = String(row.sub_type || "Other");
+    const g = { key: `${sp}|${cat}|${sub}`, sport: sp, marketCat: cat, subType: sub, wins: Number(row.wins || 0), losses: Number(row.losses || 0) };
+    const n = Number(row.n || (g.wins + g.losses));
+    if (n <= 0) continue;
+    const mBrier = r4(Number(row.m_brier || 0.25));
+    const pBrier = r4(Number(row.p_brier || 0.25));
+    const avgClv = row.avg_clv != null && isFinite(Number(row.avg_clv)) ? r4(Number(row.avg_clv)) : null;
     const winRate = g.wins / n;
-    const avgProb = g.probSum / n;
+    const avgProb = Number(row.avg_prob || 0.5);
 
     let mktAnchorDelta = 0;
     let probBias = 0;
@@ -596,7 +593,7 @@ export async function updateCategoryCalibrations(db) {
   for (let i = 0; i < stmts.length; i += 40) {
     await db.batch(stmts.slice(i, i + 40));
   }
-  return { updatedCategories: groups.size };
+  return { updatedCategories: aggRows.length };
 }
 
 async function gradeSport(db, sport, todayYmd, budget = null) {
@@ -653,17 +650,17 @@ async function gradeSport(db, sport, todayYmd, budget = null) {
           g = gradeGameLine(p, fg);
         }
       } else if (p.market_cat === "PROP" && sport === "NBA" && fg.espnId) {
-        if (!boxCache.has(fg.espnId) && boxCache.size < 5 && (!budget || budget.take(1) >= 1)) {
+        if (!boxCache.has(fg.espnId) && boxCache.size < 12 && (!budget || budget.take(1, 4) >= 1)) {
           boxCache.set(fg.espnId, await fetchEventBoxscorePlayers(fg.espnId));
         }
         g = gradePlayerProp(p, boxCache.get(fg.espnId));
       } else if (p.market_cat === "PROP" && sport === "NHL" && fg.espnId) {
-        if (!boxCache.has(fg.espnId) && boxCache.size < 5 && (!budget || budget.take(1) >= 1)) {
+        if (!boxCache.has(fg.espnId) && boxCache.size < 12 && (!budget || budget.take(1, 4) >= 1)) {
           boxCache.set(fg.espnId, await fetchNhlBoxscorePlayers(fg.espnId));
         }
         g = gradeNhlPlayerProp(p, boxCache.get(fg.espnId));
       } else if (p.market_cat === "PROP" && sport === "NFL" && fg.espnId) {
-        if (!boxCache.has(fg.espnId) && boxCache.size < 5 && (!budget || budget.take(1) >= 1)) {
+        if (!boxCache.has(fg.espnId) && boxCache.size < 12 && (!budget || budget.take(1, 4) >= 1)) {
           boxCache.set(fg.espnId, await fetchNflBoxscorePlayers(fg.espnId));
         }
         g = gradeNflPlayerProp(p, boxCache.get(fg.espnId));

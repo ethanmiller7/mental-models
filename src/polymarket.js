@@ -649,8 +649,18 @@ export async function fetchPolymarketLeague(leagueSlug, sportId, budget, todayGa
     } catch {}
   }
 
-  // Prioritize earliest-starting games first so imminent games ALWAYS get full Spread/Total hydration first!
-  matchedEvs.sort((a, b) => a.startMs - b.startMs);
+  // Prioritize imminent pre-game matchups (starting inside T-90m first, then soonest pre-game tip!)
+  // Guarantees huge 140+ game MCBB Saturday slates ALWAYS hydrate every game approaching its lock window!
+  const nowHydMs = Date.now();
+  matchedEvs.sort((a, b) => {
+    const aLive = a.startMs > 0 && a.startMs < nowHydMs ? 1 : 0;
+    const bLive = b.startMs > 0 && b.startMs < nowHydMs ? 1 : 0;
+    if (aLive !== bLive) return aLive - bLive;
+    const aImm = (a.startMs >= nowHydMs && (a.startMs - nowHydMs) <= 90 * 60000) ? 0 : 1;
+    const bImm = (b.startMs >= nowHydMs && (b.startMs - nowHydMs) <= 90 * 60000) ? 0 : 1;
+    if (aImm !== bImm) return aImm - bImm;
+    return a.startMs - b.startMs;
+  });
   const slugList = matchedEvs.map((x) => x.slug).slice(0, maxHydrate);
   const hydGrant = Math.min(slugList.length, budget.remaining(6));
   let hydOk = 0;
@@ -754,7 +764,7 @@ export async function fetchPolymarketNba(budget, todayGames = []) {
 }
 
 export async function fetchPolymarketMcbb(budget, todayGames = []) {
-  return fetchPolymarketLeague("cbb", "MCBB", budget, todayGames, { maxHydrate: 22, includeProps: false });
+  return fetchPolymarketLeague("cbb", "MCBB", budget, todayGames, { maxHydrate: 26, includeProps: false });
 }
 
 export async function fetchPolymarketNhl(budget, todayGames = []) {

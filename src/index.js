@@ -6,8 +6,8 @@
  */
 
 import {
-  ensureSchema, getActiveGeneration, getBoardPayload, getCategoryCalibrationMap,
-  getRecordAndLabPayload, getTodayScheduleForCadence, kvGetJson, kvSetJson,
+  ensureSchema, getActiveGeneration, getAllActiveGenerations, getBoardPayload, getCategoryCalibrationMap,
+  getRecordAndLabPayload, getTodayScheduleForCadence, kvGetJson, kvGetManyJson, kvSetJson,
   lockSignalsAndTrackClose, saveSportSlateSnapshot, trackDailyQuota
 } from "./db.js";
 import { runGradingAndLearning } from "./grading.js";
@@ -21,7 +21,7 @@ import { runNflModel } from "./models/nfl.js";
 import { runTennisModel } from "./models/tennis.js";
 import { SPORT_REGISTRY } from "./models/registry.js";
 
-const VERSION = "4.8.1";
+const VERSION = "4.9.0";
 const ACTIVE_SPORTS = SPORT_REGISTRY.filter((s) => s.active).map((s) => s.id);
 
 function jsonResp(data, status = 200) {
@@ -217,15 +217,13 @@ export default {
         }
 
         if (path === "/api/health" && request.method === "GET") {
-          const [meta, genNba, genMcbb, genNhl, genCfb, genNfl, genTen, quota, nbaBrain, mcbbBrain, nhlBrain, cfbBrain, nflBrain, tennisBrain] = await Promise.all([
-            kvGetJson(env.DB, "LAST_SCAN_META", null),
-            getActiveGeneration(env.DB, "NBA"),
-            getActiveGeneration(env.DB, "MCBB"),
-            getActiveGeneration(env.DB, "NHL"),
-            getActiveGeneration(env.DB, "CFB"),
-            getActiveGeneration(env.DB, "NFL"),
-            getActiveGeneration(env.DB, "TENNIS"),
-            kvGetJson(env.DB, "D1_QUOTA_DAY", null),
+          const [kvHealth, gensBySp] = await Promise.all([
+            kvGetManyJson(env.DB, ["LAST_SCAN_META", "D1_QUOTA_DAY"]),
+            getAllActiveGenerations(env.DB)
+          ]);
+          const meta = kvHealth["LAST_SCAN_META"] || null;
+          const quota = kvHealth["D1_QUOTA_DAY"] || null;
+          const [nbaBrain, mcbbBrain, nhlBrain, cfbBrain, nflBrain, tennisBrain] = await Promise.all([
             loadBundledBrain(env, "nba_brain.json"),
             loadBundledBrain(env, "mcbb_brain.json"),
             loadBundledBrain(env, "nhl_brain.json"),
@@ -238,11 +236,8 @@ export default {
             version: VERSION,
             cstDate: cst.dateIso,
             cstTime: cst.timeStr,
-            activeGeneration: genNba.genNum,
-            generationsBySport: {
-              NBA: genNba.genNum, MCBB: genMcbb.genNum, NHL: genNhl.genNum,
-              CFB: genCfb.genNum, NFL: genNfl.genNum, TENNIS: genTen.genNum
-            },
+            activeGeneration: gensBySp.NBA || 1,
+            generationsBySport: gensBySp,
             activeSports: ACTIVE_SPORTS,
             quantBrains: {
               NBA: summarizeBrain(nbaBrain, "NBA"),
@@ -273,7 +268,7 @@ export default {
       }
       return resp;
     }
-    return new Response("Mental Models V4.8.1 6-Sport Worker Online", { status: 200 });
+    return new Response("Mental Models V4.9.0 6-Sport Worker Online", { status: 200 });
   },
 
   async scheduled(event, env, ctx) {

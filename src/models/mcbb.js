@@ -267,14 +267,15 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
     });
 
     // Log EVERY matched MCBB game into unbiased full-slate training_games ledger
-    trainingGames.push({
+    const tgRec = {
       trainKey: `MCBB|${dateIso}|${espnId || `${awayId}_${homeId}`}`,
       dateIso, sport: "MCBB", espnId, matchup: matchupStr, homeTeam, awayTeam,
       rawHomeProb: r4(rawHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin,
       projAwayScore: projScore.away, projHomeScore: projScore.home, projTotal: projScore.total,
       pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null,
       features: featureVec, startMs
-    });
+    };
+    trainingGames.push(tgRec);
 
     const cHomeMl = classifySignalFull(calHomeWin, mlHomeAsk, DEFAULT_THETA);
     const cAwayMl = classifySignalFull(calAwayWin, mlAwayAsk, DEFAULT_THETA);
@@ -408,6 +409,7 @@ export async function runMcbbModel(db, dateIso, ymd, prevDateYmd, weights, budge
           projTotal, calTotal: calTotSynced, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
         });
         Object.assign(projScore, syncedScore);
+        tgRec.projAwayScore = projScore.away; tgRec.projHomeScore = projScore.home; tgRec.projTotal = projScore.total;
 
         signals.push({
           sigKey: `${gameKey}|TOTAL|${tot.totalLine}`, gameKey, dateIso, sport: "MCBB", espnId,

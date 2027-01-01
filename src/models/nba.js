@@ -681,8 +681,9 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
     const projHomeScore = projScore.home;
 
     // Record EVERY pre-tip NBA game into unbiased training_games ledger (even PASS games!)
+    let tgRec = null;
     if (!isStarted) {
-      trainingGames.push({
+      tgRec = {
         trainKey: `NBA|${dateIso}|${espnId || `${awayAbbr}_${homeAbbr}`}`,
         dateIso, sport: "NBA", espnId, matchup: matchupStr, homeTeam, awayTeam,
         rawHomeProb: r4(rawHomeWin),
@@ -692,7 +693,8 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
         pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null,
         features: featureVec,
         startMs
-      });
+      };
+      trainingGames.push(tgRec);
     }
 
     const cHomeMl = classifySignalFull(calHomeWin, mlHomeAsk, DEFAULT_THETA);
@@ -832,6 +834,7 @@ export async function runNbaModel(db, dateIso, ymd, prevDateYmd, weights, budget
           projTotal, calTotal: calTotSynced, rawHomeMargin: projHomeMargin, calHomeWinProb: calHomeWin, sigmaMargin
         });
         Object.assign(projScore, syncedScore);
+        if (tgRec) { tgRec.projAwayScore = projScore.away; tgRec.projHomeScore = projScore.home; tgRec.projTotal = projScore.total; }
         signals.push({
           sigKey: `${gameKey}|TOTAL|${bestTot.line}`, gameKey, dateIso, sport: "NBA", espnId,
           marketCat: "GAME_LINE", marketType: "Total", matchup: matchupStr,

@@ -1,5 +1,5 @@
 /**
- * public/app.js - Mental Models V4.8.1 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V4.9.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
@@ -464,6 +464,25 @@ function renderSteamPill(s) {
   return `<span class="steam-pill ${isUp ? "up" : "down"}" title="${esc(openTxt)}">${isUp ? "📈" : "📉"} ${fmtSignedPct(d, 1)} ${isUp ? "STEAM" : "DRIFT"}</span>`;
 }
 
+function getSameGameActiveCount(gameKey) {
+  if (!gameKey || !state.board) return 0;
+  const sigs = getPreGameSlate().signals || [];
+  let cnt = 0;
+  for (const raw of sigs) {
+    if (raw.gameKey !== gameKey) continue;
+    const en = enrichSignal(raw);
+    if (en.lockState === "LOCKED" || Boolean(getBetReadyBannerInfo(en))) cnt++;
+  }
+  return cnt;
+}
+
+function renderCorrBadge(s) {
+  if (!s || (!s.livePlayable && s.lockState !== "LOCKED")) return "";
+  const n = getSameGameActiveCount(s.gameKey);
+  if (n < 2) return "";
+  return `<span class="corr-pill" title="You have ${n} verified/locked plays on this same matchup — watch combined exposure">⚠ ${n} Picks Same Game</span>`;
+}
+
 function getWatchKey(s) {
   return s?.pmSlug ? `${s.pmSlug}|${s.side || ""}` : String(s?.sigKey || s?.pfKey || "");
 }
@@ -486,6 +505,7 @@ function toggleSavedKey(k) {
     const arr = Array.from(state.savedKeys).slice(-250);
     localStorage.setItem("mm_saved_v1", JSON.stringify(arr));
   } catch {}
+  updateAdvFilterBadges();
   renderActiveTab();
 }
 
@@ -622,6 +642,24 @@ async function loadAllData() {
   }
 }
 
+function updateAdvFilterBadges() {
+  const bCnt = (state.boardViewMode !== "CARDS" ? 1 : 0) + (state.catFilter !== "GAME_LINE" ? 1 : 0) +
+    (state.subcatFilter !== "ALL" ? 1 : 0) + (state.sideFilter !== "ALL" ? 1 : 0) +
+    (state.sortBy !== "EDGE" ? 1 : 0) + (state.showPass ? 1 : 0);
+  const bEl = $("#boardAdvCnt");
+  if (bEl) { bEl.textContent = String(bCnt); bEl.classList.toggle("hidden", bCnt === 0); }
+
+  const pCnt = (state.propsStatFilter !== "ALL" ? 1 : 0) + (state.propsSideFilter !== "ALL" ? 1 : 0) +
+    (state.propsSortBy !== "EDGE" ? 1 : 0) + (state.propsShowPass ? 1 : 0);
+  const pEl = $("#propsAdvCnt");
+  if (pEl) { pEl.textContent = String(pCnt); pEl.classList.toggle("hidden", pCnt === 0); }
+
+  const fCnt = (state.f100StatFilter !== "ALL" ? 1 : 0) + (state.f100SideFilter !== "ALL" ? 1 : 0) +
+    (state.f100SortBy !== "STREAK_DESC" ? 1 : 0) + (state.f100EdgeOnly ? 1 : 0);
+  const fEl = $("#f100AdvCnt");
+  if (fEl) { fEl.textContent = String(fCnt); fEl.classList.toggle("hidden", fCnt === 0); }
+}
+
 function renderAll() {
   renderChrome();
   renderSportPills();
@@ -645,6 +683,15 @@ function renderChrome() {
   if ($("#navCountProps")) $("#navCountProps").textContent = String(propEdges.length);
   if ($("#navCountForm100")) $("#navCountForm100").textContent = String(slate.perfectForm.length);
   if ($("#mobileForm100Count")) $("#mobileForm100Count").textContent = String(slate.perfectForm.length);
+  const readyAll = preSignals.filter((s) => Boolean(getBetReadyBannerInfo(s)));
+  const qReadyBtn = $("#qcmdBetReadyBtn");
+  if ($("#qcmdBetReadyTxt")) {
+    $("#qcmdBetReadyTxt").textContent = readyAll.length ? `${readyAll.length} Bet Ready Now` : "0 Bet Ready Yet";
+  }
+  if (qReadyBtn) qReadyBtn.classList.toggle("has-ready", readyAll.length > 0);
+  if ($("#qcmdPropsCnt")) $("#qcmdPropsCnt").textContent = String(propEdges.length);
+  if ($("#qcmdFormCnt")) $("#qcmdFormCnt").textContent = String(slate.perfectForm.length);
+  if ($("#qcmdShockCnt")) $("#qcmdShockCnt").textContent = String(slate.shocks.length);
   $("#navCountShocks").textContent = String(slate.shocks.length);
   if ($("#mobileShockCount")) $("#mobileShockCount").textContent = String(slate.shocks.length);
 }
@@ -753,19 +800,19 @@ function renderGameLineCardHtml(s) {
 
     <div class="nums-4">
       <div class="num-cell">
-        <span class="num-lbl">Model Win %</span>
+        <span class="num-lbl">Our Win %</span>
         <span class="num-val mono">${fmtPct(s.modelProb, 1)}</span>
       </div>
       <div class="num-cell">
-        <span class="num-lbl">PM-US Ask</span>
+        <span class="num-lbl">Market Price</span>
         <span class="num-val mono" style="color:var(--cyan)">${hasAsk ? fmtPct(s.pmAsk, 1) : "Open Soon"}</span>
       </div>
       <div class="num-cell">
-        <span class="num-lbl">Net Edge</span>
+        <span class="num-lbl">True Edge</span>
         <span class="num-val mono ${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "-"}</span>
       </div>
       <div class="num-cell">
-        <span class="num-lbl">Est. ROI</span>
+        <span class="num-lbl">Est. Return</span>
         <span class="num-val mono ${hasAsk && s.liveRoi > 0 ? "pos" : "muted"}">${hasAsk && s.liveRoi != null ? fmtSignedPct(s.liveRoi, 1) : "-"}</span>
       </div>
     </div>
@@ -773,6 +820,7 @@ function renderGameLineCardHtml(s) {
     <div class="card-foot">
       <span class="mono muted" style="font-size:12px;">Max Buy ≤ ${fmtPct(maxBuy, 1)}</span>
       ${renderSteamPill(s)}
+      ${renderCorrBadge(s)}
       ${renderLockPill(s)}
       ${s.shockTag ? `<span class="shock-pill">⚡ ${esc(s.shockTag)}</span>` : ""}
       <span class="card-cta-hint">Details →</span>
@@ -837,19 +885,19 @@ function renderPlayerProfileCardHtml(s) {
 
     <div class="nums-4">
       <div class="num-cell">
-        <span class="num-lbl">Model Win %</span>
+        <span class="num-lbl">Our Win %</span>
         <span class="num-val mono">${fmtPct(s.modelProb, 1)}</span>
       </div>
       <div class="num-cell">
-        <span class="num-lbl">PM-US Ask</span>
+        <span class="num-lbl">Market Price</span>
         <span class="num-val mono" style="color:var(--cyan)">${hasAsk ? fmtPct(s.pmAsk, 1) : "Open Soon"}</span>
       </div>
       <div class="num-cell">
-        <span class="num-lbl">Net Edge</span>
+        <span class="num-lbl">True Edge</span>
         <span class="num-val mono ${hasAsk && s.liveEdge > 0 ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(s.liveEdge, 1) : "-"}</span>
       </div>
       <div class="num-cell">
-        <span class="num-lbl">Est. ROI</span>
+        <span class="num-lbl">Est. Return</span>
         <span class="num-val mono ${hasAsk && s.liveRoi > 0 ? "pos" : "muted"}">${hasAsk && s.liveRoi != null ? fmtSignedPct(s.liveRoi, 1) : "-"}</span>
       </div>
     </div>
@@ -857,6 +905,7 @@ function renderPlayerProfileCardHtml(s) {
     <div class="card-foot">
       <span class="mono muted" style="font-size:12px;">Max Buy ≤ ${fmtPct(maxBuy, 1)}</span>
       ${renderSteamPill(s)}
+      ${renderCorrBadge(s)}
       ${renderLockPill(s)}
       ${s.shockTag ? `<span class="shock-pill">⚡ ${esc(s.shockTag)}</span>` : ""}
       <span class="card-cta-hint">Details →</span>
@@ -894,6 +943,7 @@ function sortSignalList(arr, sortKey) {
 /* ==================== TAB 1: BOARD (GAME LINES & OPTIONAL ALL MARKETS) ==================== */
 
 function renderBoard() {
+  updateAdvFilterBadges();
   const b = state.board;
   if (!b) return;
   const slate = getPreGameSlate();
@@ -1084,6 +1134,7 @@ function renderBoardByGame(box, games, allPreSignals, searchQuery = "") {
 /* ==================== TAB 1B: DEDICATED PLAYER PROPS SHOWROOM ==================== */
 
 function renderProps() {
+  updateAdvFilterBadges();
   const b = state.board;
   if (!b || !$("#propsCards")) return;
   const slate = getPreGameSlate();
@@ -1214,19 +1265,19 @@ function renderForm100CardHtml(item) {
 
     <div class="nums-4">
       <div class="num-cell">
-        <span class="num-lbl">Model Win %</span>
+        <span class="num-lbl">Our Win %</span>
         <span class="num-val mono">${fmtPct(item.modelProb, 1)}</span>
       </div>
       <div class="num-cell">
-        <span class="num-lbl">PM-US Ask</span>
+        <span class="num-lbl">Market Price</span>
         <span class="num-val mono" style="color:var(--cyan)">${hasAsk ? fmtPct(item.pmAsk, 1) : "Open Soon"}</span>
       </div>
       <div class="num-cell">
-        <span class="num-lbl">Net Edge</span>
+        <span class="num-lbl">True Edge</span>
         <span class="num-val mono ${hasAsk && item.livePlayable ? "pos" : "muted"}">${hasAsk ? fmtSignedPct(item.liveEdge, 1) : "-"}</span>
       </div>
       <div class="num-cell">
-        <span class="num-lbl">Est. ROI</span>
+        <span class="num-lbl">Est. Return</span>
         <span class="num-val mono ${hasAsk && item.livePlayable && item.liveRoi > 0 ? "pos" : "muted"}">${hasAsk && item.liveRoi != null ? fmtSignedPct(item.liveRoi, 1) : "-"}</span>
       </div>
     </div>
@@ -1240,6 +1291,7 @@ function renderForm100CardHtml(item) {
 }
 
 function renderForm100() {
+  updateAdvFilterBadges();
   const b = state.board;
   if (!b || !$("#f100Cards")) return;
   const slate = getPreGameSlate();
@@ -1407,7 +1459,7 @@ function renderVisuals() {
     visBrEl.classList.toggle("hidden", !visBrHtml);
   }
   $("#visPriceNumbers").innerHTML = `
-    <div class="num-cell"><span class="num-lbl">Model Win %</span><span class="num-val mono">${fmtPct(adjProb, 1)}</span></div>
+    <div class="num-cell"><span class="num-lbl">Our Win %</span><span class="num-val mono">${fmtPct(adjProb, 1)}</span></div>
     <div class="num-cell"><span class="num-lbl">Ask + Fee (${(feeOnly * 100).toFixed(1)}%)</span><span class="num-val mono" style="color:var(--cyan)">${fmtPct(effCost, 1)}</span></div>
     <div class="num-cell"><span class="num-lbl">Net Edge / ROI</span><span class="num-val mono ${vCls.playable ? "pos" : "neg"}">${fmtSignedPct(netEdge, 1)} <span style="font-size:12px;opacity:0.85">(${vCls.roi != null ? fmtSignedPct(vCls.roi, 0) : "-"})</span></span></div>
   `;
@@ -1416,12 +1468,55 @@ function renderVisuals() {
   $("#visSliderReadout").textContent = fmtPct(activeAsk, 1);
   $("#visMaxBuyLabel").textContent = `Max Buy: ${fmtPct(maxBuy, 1)}`;
 
-  $("#visThermoBar").innerHTML = `
-    <div class="thermo-track">
-      <div class="thermo-buyzone" style="width:${(maxBuy * 100).toFixed(1)}%"></div>
-      <div class="thermo-pin" style="left:${(activeAsk * 100).toFixed(1)}%" title="Simulated Ask"></div>
+  const heroBox = $("#visHeroBanner");
+  if (heroBox) {
+    if (sig.marketCat === "PROP") {
+      const oppTag = sig.playerOppAbbr ? `${sig.playerIsHome ? "vs" : "@"} ${sig.playerOppAbbr}` : sig.matchup;
+      heroBox.innerHTML = `<div class="vh-clash">
+        <div class="vh-side">
+          ${playerAvatarHtml(sig)}
+          <div style="min-width:0;">
+            <div class="vh-team-name">${esc(sig.playerName || sig.pickLabel)}</div>
+            <div class="muted" style="font-size:12px;">${esc(sig.playerPos ? `${sig.playerPos} · ` : "")}${esc(sig.playerTeam || "")} ${esc(oppTag)} · ${esc(sig.timeStr || "")}</div>
+          </div>
+        </div>
+        <div class="vh-center-score">
+          <span class="vh-score-lbl">MODEL PROJECTION</span>
+          <span class="vh-score-big">${sig.vis?.adjMu != null ? `${Number(sig.vis.adjMu).toFixed(1)} ${esc(sig.statType || "")}` : fmtPct(adjProb, 1)}</span>
+        </div>
+      </div>`;
+    } else {
+      const ps = sig.projScore;
+      const scStr = (ps && ps.away != null && ps.home != null) ? `${ps.away} – ${ps.home}` : (psText || "—");
+      heroBox.innerHTML = `<div class="vh-clash">
+        <div class="vh-side">
+          <div class="logo-box" style="width:36px;height:36px;">${logoHtml(sig.awayLogo, sig.awayTeam)}</div>
+          <div style="min-width:0;"><div class="vh-team-name">${esc(sig.awayTeam)}</div><div class="muted" style="font-size:11px;">Away</div></div>
+        </div>
+        <div class="vh-center-score">
+          <span class="vh-score-lbl">PROJECTED FINAL</span>
+          <span class="vh-score-big">${esc(scStr)}</span>
+        </div>
+        <div class="vh-side home">
+          <div style="min-width:0;"><div class="vh-team-name">${esc(sig.homeTeam)}</div><div class="muted" style="font-size:11px;">Home</div></div>
+          <div class="logo-box" style="width:36px;height:36px;">${logoHtml(sig.homeLogo, sig.homeTeam)}</div>
+        </div>
+      </div>`;
+    }
+  }
+
+  $("#visThermoBar").innerHTML = `<div class="edge-meter-wrap">
+    <div class="edge-meter-labels">
+      <span style="color:var(--cyan)">Market ${fmtPct(activeAsk, 1)}</span>
+      <span class="pos">Max Buy ≤ ${fmtPct(maxBuy, 1)}</span>
+      <span style="color:#FFF">Fair Value ${fmtPct(adjProb, 1)}</span>
     </div>
-  `;
+    <div class="edge-meter-track">
+      <div class="edge-meter-buyzone" style="width:${(maxBuy * 100).toFixed(1)}%"></div>
+      <div class="edge-meter-fair" style="left:${(adjProb * 100).toFixed(1)}%" title="Model Fair Value ${fmtPct(adjProb, 1)}"></div>
+      <div class="edge-meter-ask ${vCls.playable ? "" : "bad"}" style="left:${(activeAsk * 100).toFixed(1)}%" title="Market Price ${fmtPct(activeAsk, 1)}"></div>
+    </div>
+  </div>`;
 
   $("#visPricePlain").textContent = vCls.playable
     ? `Plain English: You are paying ${fmtPct(effCost, 1)} (including the ${(feeOnly * 100).toFixed(1)}% Polymarket fee) for a pick the model wins ${fmtPct(adjProb, 1)} of the time — a ${fmtSignedPct(netEdge, 1)} net edge (${fmtSignedPct(vCls.roi, 1)} est. ROI). Stop buying above ${fmtPct(maxBuy, 1)}.`
@@ -1552,21 +1647,47 @@ function renderBespokePrimaryVisual(sig, mu, prob, activeAsk) {
       const y = H - padB - h;
       const isHit = winOver ? (k >= wholeTarget) : (k < wholeTarget);
       const pctTxt = p >= 0.045 ? `${Math.round(p * 100)}%` : "";
-      return `<g>
+      return `<g class="pmf-bar-g" data-pmf-k="${k}" style="cursor:pointer;">
         <rect x="${x.toFixed(1)}" y="${y.toFixed(1)}" width="${bw.toFixed(1)}" height="${h.toFixed(1)}" rx="5"
-          fill="${isHit ? "url(#hitGrad)" : "#263248"}" stroke="${isHit ? "#34D399" : "none"}" stroke-opacity="0.5"/>
+          fill="${isHit ? "url(#hitGrad)" : "#252D3D"}" stroke="${isHit ? "#34D399" : "rgba(255,255,255,0.08)"}" stroke-opacity="0.65"/>
         ${pctTxt ? `<text x="${(x + bw / 2).toFixed(1)}" y="${(y - 5).toFixed(1)}" text-anchor="middle" fill="${isHit ? "#34D399" : "#94A3B8"}" font-size="10" font-weight="700" font-family="IBM Plex Mono">${pctTxt}</text>` : ""}
         <text x="${(x + bw / 2).toFixed(1)}" y="${H - 12}" text-anchor="middle" fill="${isHit ? "#FFF" : "#7C8CA3"}" font-size="11" font-weight="700" font-family="IBM Plex Mono">${k}</text>
       </g>`;
     }).join("");
 
     const cutX = padL + (wholeTarget - 0.5 + 0.5) * stepW;
-    $("#visSimChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}">
-      <defs><linearGradient id="hitGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34D399"/><stop offset="100%" stop-color="#059669" stop-opacity="0.7"/></linearGradient></defs>
+    const simWrap = $("#visSimChart");
+    simWrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+      <defs><linearGradient id="hitGrad" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34D399"/><stop offset="100%" stop-color="#059669" stop-opacity="0.72"/></linearGradient></defs>
       ${bars}
-      <line x1="${cutX.toFixed(1)}" y1="14" x2="${cutX.toFixed(1)}" y2="${H - padB + 4}" stroke="#FACC15" stroke-width="2" stroke-dasharray="4 3"/>
-      <text x="${Math.min(W - 65, Math.max(65, cutX)).toFixed(1)}" y="11" text-anchor="middle" fill="#FACC15" font-size="10.5" font-weight="800" font-family="IBM Plex Mono">${winOver ? `Needs ${wholeTarget}+` : `Needs 0–${wholeTarget - 1}`}</text>
-    </svg>`;
+      <line x1="${cutX.toFixed(1)}" y1="14" x2="${cutX.toFixed(1)}" y2="${H - padB + 4}" stroke="#FBBF24" stroke-width="2" stroke-dasharray="4 3"/>
+      <text x="${Math.min(W - 65, Math.max(65, cutX)).toFixed(1)}" y="11" text-anchor="middle" fill="#FBBF24" font-size="10.5" font-weight="800" font-family="IBM Plex Mono">${winOver ? `Needs ${wholeTarget}+` : `Needs 0–${wholeTarget - 1}`}</text>
+    </svg><div class="chart-tooltip hidden" id="visSimTip"></div>`;
+    const tip = simWrap.querySelector("#visSimTip");
+    simWrap.querySelectorAll("[data-pmf-k]").forEach((gEl) => {
+      const show = (ev) => {
+        const k = Number(gEl.dataset.pmfK);
+        const exactP = pmf[k] || 0;
+        const cumGe = pmf.slice(k).reduce((a, b) => a + b, 0);
+        const isHit = winOver ? (k >= wholeTarget) : (k < wholeTarget);
+        if (!tip) return;
+        tip.innerHTML = `
+          <div class="ct-head"><span class="mono" style="font-weight:800;color:#FFF">Exactly ${k} ${esc(sig.statType)}</span><span class="acc-pill ${isHit ? "bullseye" : "off"}">${isHit ? "CASHES" : "MISSES"}</span></div>
+          <div class="ct-grid">
+            <div class="ct-stat"><span class="ct-stat-lbl">Exact Chance</span><span class="ct-stat-val">${(exactP * 100).toFixed(1)}%</span></div>
+            <div class="ct-stat"><span class="ct-stat-lbl">${k}+ Chance</span><span class="ct-stat-val" style="color:var(--mint)">${(cumGe * 100).toFixed(1)}%</span></div>
+          </div>`;
+        tip.classList.remove("hidden");
+        const rect = simWrap.getBoundingClientRect();
+        const cxEv = ev.touches?.[0]?.clientX ?? ev.clientX;
+        const rx = cxEv - rect.left;
+        tip.style.left = `${Math.max(8, Math.min(rect.width - 210, rx > rect.width * 0.55 ? rx - 205 : rx + 12))}px`;
+        tip.style.top = "8px";
+      };
+      gEl.addEventListener("mouseenter", show);
+      gEl.addEventListener("touchstart", show, { passive: true });
+      gEl.addEventListener("mouseleave", () => tip?.classList.add("hidden"));
+    });
     $("#visRangeText").textContent = `Exact ${sig.distType === "poisson" ? "Poisson" : "NegBin"} Count Model · Avg ${lam.toFixed(2)} ${sig.statType}`;
     $("#visMathFormula").classList.toggle("hidden", !state.showMath);
     $("#visMathFormula").textContent = `Exact Discrete ${sig.distType.toUpperCase()}(μ = ${lam.toFixed(2)}) · Target: ${winOver ? `>= ${wholeTarget}` : `<= ${wholeTarget - 1}`} ${sig.statType}`;
@@ -1638,8 +1759,8 @@ function renderBespokePrimaryVisual(sig, mu, prob, activeAsk) {
       if (kn > lo + 1 && kn < hi - 1) {
         const kx = sx(kn);
         const hSpike = (Math.abs(kn) === 3 || Math.abs(kn) === 7) ? 16 : 9;
-        keyMarkersSvg += `<line x1="${kx.toFixed(1)}" y1="${baseY}" x2="${kx.toFixed(1)}" y2="${baseY - hSpike}" stroke="#A855F7" stroke-width="2" opacity="0.75"/>
-          <text x="${kx.toFixed(1)}" y="${baseY + 12}" text-anchor="middle" fill="#C084FC" font-size="9" font-family="IBM Plex Mono">${kn > 0 ? `+${kn}` : kn}</text>`;
+        keyMarkersSvg += `<line x1="${kx.toFixed(1)}" y1="${baseY}" x2="${kx.toFixed(1)}" y2="${baseY - hSpike}" stroke="#38BDF8" stroke-width="2" opacity="0.75"/>
+          <text x="${kx.toFixed(1)}" y="${baseY + 12}" text-anchor="middle" fill="#7DD3FC" font-size="9" font-family="IBM Plex Mono">${kn > 0 ? `+${kn}` : kn}</text>`;
       }
     }
   }
@@ -1655,22 +1776,64 @@ function renderBespokePrimaryVisual(sig, mu, prob, activeAsk) {
   $("#visSimHeadline").textContent = `${fmtPct(prob, 1)} Chance to Cash · Proj ${center >= 0 && isSpreadOrMl ? "+" : ""}${center.toFixed(1)}`;
   $("#visRangeText").textContent = `80% Likely Range: ${low80} to ${high80}`;
 
-  $("#visSimChart").innerHTML = `<svg viewBox="0 0 ${W} ${H}">
+  const simWrap = $("#visSimChart");
+  simWrap.innerHTML = `<svg viewBox="0 0 ${W} ${H}" id="visSmoothSvg">
     <defs>
-      <linearGradient id="areaHit" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34D399" stop-opacity="0.62"/><stop offset="100%" stop-color="#34D399" stop-opacity="0.06"/></linearGradient>
-      <linearGradient id="areaMiss" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#475569" stop-opacity="0.40"/><stop offset="100%" stop-color="#1E293B" stop-opacity="0.05"/></linearGradient>
+      <linearGradient id="areaHit" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#34D399" stop-opacity="0.58"/><stop offset="100%" stop-color="#34D399" stop-opacity="0.05"/></linearGradient>
+      <linearGradient id="areaMiss" x1="0" y1="0" x2="0" y2="1"><stop offset="0%" stop-color="#64748B" stop-opacity="0.34"/><stop offset="100%" stop-color="#1E293B" stop-opacity="0.04"/></linearGradient>
     </defs>
     <path d="${areaPath(missPts)}" fill="url(#areaMiss)"/>
     <path d="${areaPath(hitPts)}" fill="url(#areaHit)"/>
-    <path d="${strokePath}" fill="none" stroke="#E2E8F0" stroke-width="2" stroke-opacity="0.82"/>
+    <path d="${strokePath}" fill="none" stroke="#F8FAFC" stroke-width="2.1" stroke-opacity="0.90"/>
     ${keyMarkersSvg}
-    <line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${baseY}" stroke="#A855F7" stroke-width="1.5" stroke-dasharray="3 3" opacity="0.8"/>
-    <line x1="${tx.toFixed(1)}" y1="15" x2="${tx.toFixed(1)}" y2="${baseY + 3}" stroke="#FACC15" stroke-width="2.2" stroke-dasharray="4 3"/>
-    <text x="${Math.min(W - 60, Math.max(60, tx)).toFixed(1)}" y="11" text-anchor="middle" fill="#FACC15" font-size="10.5" font-weight="800" font-family="IBM Plex Mono">${esc(targetLabel)}</text>
-    <text x="${padL}" y="${H - 6}" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">${lo.toFixed(0)}</text>
-    <text x="${Math.min(W - 60, Math.max(60, cx)).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#C084FC" font-size="10.5" font-weight="700" font-family="IBM Plex Mono">Proj ${center.toFixed(1)}</text>
-    <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="#7C8CA3" font-size="10.5" font-family="IBM Plex Mono">${hi.toFixed(0)}</text>
-  </svg>`;
+    <line x1="${cx.toFixed(1)}" y1="${padT}" x2="${cx.toFixed(1)}" y2="${baseY}" stroke="#38BDF8" stroke-width="1.6" stroke-dasharray="3 3" opacity="0.88"/>
+    <line x1="${tx.toFixed(1)}" y1="15" x2="${tx.toFixed(1)}" y2="${baseY + 3}" stroke="#FBBF24" stroke-width="2.2" stroke-dasharray="4 3"/>
+    <line id="visSmoothCross" x1="0" y1="${padT}" x2="0" y2="${baseY}" stroke="#F8FAFC" stroke-width="1.2" stroke-dasharray="3 3" opacity="0"/>
+    <circle id="visSmoothDot" cx="0" cy="0" r="4.5" fill="#F8FAFC" stroke="#090B10" stroke-width="1.5" opacity="0"/>
+    <text x="${Math.min(W - 60, Math.max(60, tx)).toFixed(1)}" y="11" text-anchor="middle" fill="#FBBF24" font-size="10.5" font-weight="800" font-family="IBM Plex Mono">${esc(targetLabel)}</text>
+    <text x="${padL}" y="${H - 6}" fill="#8B97AD" font-size="10.5" font-family="IBM Plex Mono">${lo.toFixed(0)}</text>
+    <text x="${Math.min(W - 60, Math.max(60, cx)).toFixed(1)}" y="${H - 6}" text-anchor="middle" fill="#38BDF8" font-size="10.5" font-weight="700" font-family="IBM Plex Mono">Proj ${center.toFixed(1)}</text>
+    <text x="${W - padR}" y="${H - 6}" text-anchor="end" fill="#8B97AD" font-size="10.5" font-family="IBM Plex Mono">${hi.toFixed(0)}</text>
+    <rect id="visSmoothHit" x="${padL}" y="${padT}" width="${plotW}" height="${plotH}" fill="transparent" style="cursor:crosshair;"/>
+  </svg><div class="chart-tooltip hidden" id="visSimTip"></div>`;
+  const hitRect = simWrap.querySelector("#visSmoothHit");
+  const crossLn = simWrap.querySelector("#visSmoothCross");
+  const crossDot = simWrap.querySelector("#visSmoothDot");
+  const tip = simWrap.querySelector("#visSimTip");
+  if (hitRect && tip) {
+    const onMove = (ev) => {
+      const rect = simWrap.getBoundingClientRect();
+      const svgEl = simWrap.querySelector("#visSmoothSvg");
+      const sRect = svgEl.getBoundingClientRect();
+      const clientX = ev.touches?.[0]?.clientX ?? ev.clientX;
+      const svgX = ((clientX - sRect.left) / Math.max(1, sRect.width)) * W;
+      const frac = Math.max(0, Math.min(1, (svgX - padL) / plotW));
+      const idx = Math.min(pts.length - 1, Math.max(0, Math.round(frac * (pts.length - 1))));
+      const pt = pts[idx];
+      if (!pt) return;
+      const px = sx(pt.x), py = sy(pt.d);
+      const isCash = winAbove ? (pt.x >= targetThreshold) : (pt.x <= targetThreshold);
+      const z = (pt.x - center) / sigma;
+      const tailP = 0.5 * (1 - (z / Math.sqrt(1 + z * z * 0.42))); // fast visual tail estimate
+      const clearPct = Math.max(1, Math.min(99, Math.round((winAbove ? tailP : (1 - tailP)) * 100)));
+      crossLn.setAttribute("x1", px.toFixed(1)); crossLn.setAttribute("x2", px.toFixed(1)); crossLn.setAttribute("opacity", "0.75");
+      crossDot.setAttribute("cx", px.toFixed(1)); crossDot.setAttribute("cy", py.toFixed(1)); crossDot.setAttribute("opacity", "1");
+      tip.innerHTML = `
+        <div class="ct-head"><span class="mono" style="font-weight:800;color:#FFF">Outcome: ${pt.x >= 0 && isSpreadOrMl ? "+" : ""}${pt.x.toFixed(1)}</span><span class="acc-pill ${isCash ? "bullseye" : "off"}">${isCash ? "CASHES" : "MISSES"}</span></div>
+        <div class="ct-sub mono">${winAbove ? "≥" : "≤"} ${pt.x.toFixed(1)} approx. ~${clearPct}% · Target ${targetThreshold.toFixed(1)}</div>`;
+      tip.classList.remove("hidden");
+      const rx = clientX - rect.left;
+      tip.style.left = `${Math.max(8, Math.min(rect.width - 215, rx > rect.width * 0.55 ? rx - 210 : rx + 12))}px`;
+      tip.style.top = "8px";
+    };
+    hitRect.addEventListener("mousemove", onMove);
+    hitRect.addEventListener("touchmove", onMove, { passive: true });
+    hitRect.addEventListener("mouseleave", () => {
+      tip.classList.add("hidden");
+      crossLn?.setAttribute("opacity", "0");
+      crossDot?.setAttribute("opacity", "0");
+    });
+  }
 
   $("#visMathFormula").classList.toggle("hidden", !state.showMath);
   $("#visMathFormula").textContent = `${sig.distType.toUpperCase()} (μ = ${center.toFixed(2)}, σ = ${sigma.toFixed(2)}) · P(Cash) = ${fmtPct(prob, 2)} · Fee Curve C(p) = p + ${state.theta}·p·(1-p)`;
@@ -1929,6 +2092,17 @@ function renderPlainEnglishFactors(sig, adjProb, activeAsk, effCost, vCls) {
       : `<strong>Why ${esc(sig.pickLabel)} is a PASS right now:</strong> Even though ${mainPro} leans this way, the model's <strong>${fmtPct(adjProb, 1)}</strong> win chance isn't high enough to beat the <strong>${fmtPct(effCost, 1)}</strong> fee-adjusted cost.${mainCon}`;
   }
 
+  const pcBox = $("#visProsCons");
+  if (pcBox) {
+    const proItems = helpers.slice(0, 3).map((f) => `<li><strong>${esc(f.label)}:</strong> ${esc(f.detail || "")}</li>`).join("")
+      || `<li>Balanced model numbers supporting ${esc(sig.pickLabel)}.</li>`;
+    const conItems = hurters.slice(0, 3).map((f) => `<li><strong>${esc(f.label)}:</strong> ${esc(f.detail || "")}</li>`).join("")
+      || `<li>No major opposing model drag detected — watch live price vs Max Buy (${fmtPct(calcMaxBuy(adjProb, state.theta), 1)}).</li>`;
+    pcBox.innerHTML = `
+      <div class="pc-box pros"><div class="pc-head pos">✓ WHY WE LIKE THIS PICK</div><ul class="pc-list">${proItems}</ul></div>
+      <div class="pc-box cons"><div class="pc-head neg">⚠ MAIN WATCHOUTS</div><ul class="pc-list">${conItems}</ul></div>`;
+  }
+
   if ($("#visEdgeHeadline")) {
     $("#visEdgeHeadline").textContent = `What Helps vs. Hurts "${sig.pickLabel}"`;
   }
@@ -2113,6 +2287,12 @@ function renderLast10Section(sig) {
         <span class="plain-note">Green bars show games where <strong>${esc(sig.playerName)}</strong> would have cashed <strong>${esc(sig.pickLabel)}</strong> (${pickOver ? `${wholeT}+` : `Under ${wholeT}`} ${esc(stat)}).</span>
         <span class="mono" style="font-size:12.5px;">L${logs.length} Avg: <strong style="color:var(--amethyst-hi)">${avgVal} ${esc(stat)}</strong> · Line: <strong style="color:var(--gold)">${line}</strong></span>
       </div>
+      <div class="l10-bars-wrap-rel">
+        ${stat !== "DD" && stat !== "TD" ? (() => {
+          const linePct = Math.max(8, Math.min(92, Math.round((line / maxV) * 100)));
+          const topPx = Math.round(14 + 20 + (96 * (1 - linePct / 100)));
+          return `<div class="l10-target-line" style="top:${topPx}px"><span class="l10-target-tag">Line ${line}</span></div>`;
+        })() : ""}
       <div class="l10-bars-grid">
         ${logs.map((x) => {
           const v = Number(x.v || 0);
@@ -2126,7 +2306,7 @@ function renderLast10Section(sig) {
             <span class="l10-bar-date">${esc(x.d || "")}</span>
           </div>`;
         }).join("")}
-      </div>
+      </div></div>
     </div>`;
     return;
   }
@@ -3324,7 +3504,7 @@ function renderLabAccuracyPane(r, filteredPicks) {
   };
 
   const propRows = filteredPicks
-    .filter((p) => (p.result === "Win" || p.result === "Loss") && p.projMu != null && isFinite(p.projMu))
+    .filter((p) => (p.result === "Win" || p.result === "Loss") && p.projMu != null && isFinite(p.projMu) && p.statType !== "DD" && p.statType !== "TD")
     .map((p) => {
       const actual = extractActualFallback(p);
       if (actual == null || !isFinite(actual)) return null;
@@ -3684,6 +3864,8 @@ function bindEvents() {
       const activeIds = (state.board?.sports || []).filter((x) => x.active).map((x) => x.id);
       const targets = activeIds.length ? activeIds : ["NBA", "MCBB", "NHL", "CFB", "NFL", "TENNIS"];
       const failed = [];
+      let cachedCnt = 0;
+      let maxCooldown = 0;
       for (const sp of targets) {
         try {
           const resp = await fetch(`/api/refresh?sport=${encodeURIComponent(sp)}&grade=0`, { method: "POST" });
@@ -3691,12 +3873,16 @@ function bindEvents() {
             let reason = `HTTP ${resp.status}`;
             try { const ej = await resp.json(); if (ej?.error) reason = String(ej.error).slice(0, 60); } catch {}
             failed.push(`${sp} (${reason})`);
+          } else {
+            try {
+              const sj = await resp.json();
+              if (sj?.cached) { cachedCnt++; maxCooldown = Math.max(maxCooldown, Number(sj.cooldownSec || 0)); }
+            } catch {}
           }
         } catch {
           failed.push(sp);
         }
       }
-      // Run grading & category self-learning in its own clean Worker invocation (prevents >50 subrequest overflow!)
       try {
         const gResp = await fetch("/api/refresh?gradeOnly=1", { method: "POST" });
         if (!gResp.ok) failed.push("grading");
@@ -3704,10 +3890,13 @@ function bindEvents() {
         failed.push("grading");
       }
       await loadAllData();
-      toast(
-        failed.length === 0 ? `Synced ${targets.join(" + ")} & grades` : `Partial sync (issue: ${failed.join(", ")})`,
-        failed.length === 0 ? "ok" : "err"
-      );
+      if (failed.length > 0) {
+        toast(`Partial sync (issue: ${failed.join(", ")})`, "err");
+      } else if (cachedCnt === targets.length && maxCooldown > 0) {
+        toast(`Fresh cache active — next live pull in ${maxCooldown}s`, "ok");
+      } else {
+        toast(`Synced ${targets.join(" + ")} & grades`, "ok");
+      }
     } finally {
       if (b1) { b1.disabled = false; b1.textContent = "Sync Now"; }
       if (b2) { b2.disabled = false; b2.textContent = "Sync"; }
@@ -3960,6 +4149,50 @@ function bindEvents() {
     state.shocksSortBy = e.target.value;
     renderShocks();
   });
+
+  // Global Quick-Jump Command Strip
+  $("#qcmdBetReadyBtn")?.addEventListener("click", () => {
+    const preSigs = getPreGameSlate().signals.map(enrichSignal);
+    const hasLineReady = preSigs.some((s) => s.marketCat !== "PROP" && Boolean(getBetReadyBannerInfo(s)));
+    const hasPropReady = preSigs.some((s) => s.marketCat === "PROP" && Boolean(getBetReadyBannerInfo(s)));
+    if (!hasLineReady && hasPropReady) {
+      state.propsBetReadyOnly = true;
+      if ($("#propsBetReadyToggle")) $("#propsBetReadyToggle").checked = true;
+      switchTab("props");
+    } else {
+      state.boardBetReadyOnly = true;
+      state.catFilter = hasLineReady ? "GAME_LINE" : "ALL";
+      if ($("#boardBetReadyToggle")) $("#boardBetReadyToggle").checked = true;
+      $$("#boardCatCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.cat === state.catFilter));
+      switchTab("board");
+    }
+  });
+  $$("[data-qjump]").forEach((btn) => btn.addEventListener("click", () => {
+    const dest = btn.dataset.qjump;
+    if (dest === "accuracy") {
+      state.labSubtab = "ACCURACY";
+      switchTab("lab");
+      renderLab();
+    } else {
+      switchTab(dest);
+    }
+  }));
+
+  // Collapsible 2-Tier Filter Drawers (Board, Props, 100% Form)
+  const wireDrawer = (btnId, drawerId) => {
+    const btn = $(btnId);
+    const drw = $(drawerId);
+    if (!btn || !drw) return;
+    btn.addEventListener("click", () => {
+      const opening = drw.classList.contains("hidden");
+      drw.classList.toggle("hidden", !opening);
+      btn.classList.toggle("open", opening);
+      btn.setAttribute("aria-expanded", String(opening));
+    });
+  };
+  wireDrawer("#boardAdvBtn", "#boardAdvFilters");
+  wireDrawer("#propsAdvBtn", "#propsAdvFilters");
+  wireDrawer("#f100AdvBtn", "#f100AdvFilters");
 
   $("#boardBetReadyToggle")?.addEventListener("change", (e) => {
     state.boardBetReadyOnly = e.target.checked;

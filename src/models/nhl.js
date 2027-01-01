@@ -451,14 +451,15 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
     });
 
     // Log EVERY pre-tip NHL game into unbiased `training_games` ledger
-    trainingGames.push({
+    const tgRec = {
       trainKey: `NHL|${dateIso}|${espnId || `${awayAbbr}_${homeAbbr}`}`,
       dateIso, sport: "NHL", espnId, matchup: matchupStr, homeTeam, awayTeam,
       rawHomeProb: r4(pois.pHomeWin), calHomeProb: r4(calHomeWin), projHomeMargin: projGoalDiff,
       projAwayScore: projScore.away, projHomeScore: projScore.home, projTotal: projScore.total,
       pmHomeClose: isFinite(fairHomeMl) ? fairHomeMl : null,
       features: featureVec, startMs
-    });
+    };
+    trainingGames.push(tgRec);
 
     const cHomeMl = classifySignalFull(calHomeWin, mlHomeAsk, DEFAULT_THETA);
     const cAwayMl = classifySignalFull(calAwayWin, mlAwayAsk, DEFAULT_THETA);
@@ -588,6 +589,7 @@ export async function runNhlModel(db, dateIso, ymd, prevDateYmd, weights, budget
           projTotal: projFinalTotal, calTotal: calTotSynced, rawHomeMargin: projGoalDiff, calHomeWinProb: calHomeWin
         });
         Object.assign(projScore, syncedScore);
+        tgRec.projAwayScore = projScore.away; tgRec.projHomeScore = projScore.home; tgRec.projTotal = projScore.total;
 
         signals.push({
           sigKey: `${gameKey}|TOTAL|${tot.totalLine}`, gameKey, dateIso, sport: "NHL", espnId,

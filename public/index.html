@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.8.1" />
+  <link rel="stylesheet" href="/styles.css?v=4.9.0" />
 </head>
 <body>
   <div class="app-layout">
@@ -86,7 +86,7 @@
           <option value="0.10">App Tier 2 (0.10)</option>
           <option value="0.09">App Tier 3 (0.09)</option>
           <option value="0.0695">API Taker (0.0695)</option>
-          <option value="0.021">API Rebate (0.021)</option>
+          <option value="0.00">Maker Limit (0.00 · Free)</option>
         </select>
         <div class="rail-card-sub" id="feeImpactHint">Recalculates all edges &amp; max buy prices live.</div>
       </div>
@@ -123,11 +123,22 @@
             <option value="0.10">Fee 0.10</option>
             <option value="0.09">Fee 0.09</option>
             <option value="0.0695">API 0.0695</option>
-            <option value="0.021">Rebate 0.021</option>
+            <option value="0.00">Maker 0.00</option>
           </select>
           <button class="sync-btn" id="refreshBtnMobile">Sync</button>
         </div>
       </header>
+
+      <div class="quick-cmd-bar" id="quickCommandBar" aria-label="Quick Jump">
+        <button type="button" class="qcmd-pill qcmd-ready" id="qcmdBetReadyBtn">
+          <span class="qcmd-dot"></span>
+          <span id="qcmdBetReadyTxt">0 Bet Ready Now</span>
+        </button>
+        <button type="button" class="qcmd-pill" data-qjump="props">◎ Props <strong class="mono" id="qcmdPropsCnt">0</strong></button>
+        <button type="button" class="qcmd-pill" data-qjump="form100">🔥 100% Form <strong class="mono" id="qcmdFormCnt">0</strong></button>
+        <button type="button" class="qcmd-pill" data-qjump="shocks">⚡ Shocks <strong class="mono" id="qcmdShockCnt">0</strong></button>
+        <button type="button" class="qcmd-pill" data-qjump="accuracy">🎯 How Close?</button>
+      </div>
 
       <div id="maintBanner" class="maint-banner hidden">
         Polymarket US is currently in its weekly Thursday 6:00–8:00 AM ET maintenance window. Showing last cached prices.
@@ -168,8 +179,22 @@
           </div>
 
           <div class="filter-bar">
-            <div class="sport-pills" id="boardSportPills"></div>
-            <div class="filter-right">
+            <div class="filter-primary-row">
+              <div class="sport-pills" id="boardSportPills"></div>
+              <div class="filter-primary-actions">
+                <label class="toggle-inline quick-pill-toggle" title="Show only verified picks inside the lock window ready to bet right now">
+                  <input type="checkbox" id="boardBetReadyToggle" />
+                  <span>🟢 Bet Ready</span>
+                </label>
+                <label class="toggle-inline quick-pill-toggle" title="Show only picks you starred locally">
+                  <input type="checkbox" id="boardSavedOnlyToggle" />
+                  <span>★ Saved</span>
+                </label>
+                <input type="search" id="boardSearch" class="search-input" placeholder="Search team or player..." autocomplete="off" />
+                <button type="button" class="filter-drawer-btn" id="boardAdvBtn" aria-expanded="false">⚙ Filters &amp; Sort <span class="adv-cnt hidden mono" id="boardAdvCnt">0</span></button>
+              </div>
+            </div>
+            <div class="filter-adv-drawer hidden" id="boardAdvFilters">
               <div class="seg-ctrl" id="boardViewModeCtrl" title="Switch between individual pick cards or grouped by game">
                 <button class="seg active" data-bview="CARDS">Cards</button>
                 <button class="seg" data-bview="BY_GAME">By Game</button>
@@ -192,9 +217,9 @@
                 <option value="BET_READY">Sort: Bet Ready First</option>
                 <option value="L10_DESC">Sort: Highest L10 Hit Rate</option>
                 <option value="L10_ASC">Sort: Lowest L10 Hit Rate</option>
-                <option value="ROI">Sort: Best ROI</option>
+                <option value="ROI">Sort: Best Return %</option>
                 <option value="WIN_PROB">Sort: Highest Win %</option>
-                <option value="ASK_LOW">Sort: Lowest Ask</option>
+                <option value="ASK_LOW">Sort: Lowest Market Price</option>
                 <option value="TIME">Sort: Tip-Off Time</option>
                 <option value="SPORT">Sort: Sport (A–Z)</option>
                 <option value="SUBCAT">Sort: Line / Prop Type</option>
@@ -203,15 +228,6 @@
                 <input type="checkbox" id="showPassToggle" />
                 <span>Include Pass</span>
               </label>
-              <label class="toggle-inline" title="Show only verified picks inside the lock window ready to bet right now">
-                <input type="checkbox" id="boardBetReadyToggle" />
-                <span>🟢 Bet Ready</span>
-              </label>
-              <label class="toggle-inline" title="Show only picks you starred locally">
-                <input type="checkbox" id="boardSavedOnlyToggle" />
-                <span>★ Saved</span>
-              </label>
-              <input type="search" id="boardSearch" class="search-input" placeholder="Search team or player..." autocomplete="off" />
             </div>
           </div>
 
@@ -266,8 +282,22 @@
           </div>
 
           <div class="filter-bar">
-            <div class="sport-pills" id="propsSportPills"></div>
-            <div class="filter-right">
+            <div class="filter-primary-row">
+              <div class="sport-pills" id="propsSportPills"></div>
+              <div class="filter-primary-actions">
+                <label class="toggle-inline quick-pill-toggle" title="Show only verified props inside the lock window ready to bet right now">
+                  <input type="checkbox" id="propsBetReadyToggle" />
+                  <span>🟢 Bet Ready</span>
+                </label>
+                <label class="toggle-inline quick-pill-toggle" title="Show only props you starred locally">
+                  <input type="checkbox" id="propsSavedOnlyToggle" />
+                  <span>★ Saved</span>
+                </label>
+                <input type="search" id="propsSearch" class="search-input" placeholder="Search player, team, or stat..." autocomplete="off" />
+                <button type="button" class="filter-drawer-btn" id="propsAdvBtn" aria-expanded="false">⚙ Filters &amp; Sort <span class="adv-cnt hidden mono" id="propsAdvCnt">0</span></button>
+              </div>
+            </div>
+            <div class="filter-adv-drawer hidden" id="propsAdvFilters">
               <select id="propsStatSelect" class="sort-select mono" aria-label="Filter Prop Stat">
                 <option value="ALL" selected>All Prop Stats</option>
               </select>
@@ -281,9 +311,9 @@
                 <option value="BET_READY">Sort: Bet Ready First</option>
                 <option value="L10_DESC">Sort: Highest L10 Hit Rate</option>
                 <option value="L10_ASC">Sort: Lowest L10 Hit Rate</option>
-                <option value="ROI">Sort: Best ROI</option>
+                <option value="ROI">Sort: Best Return %</option>
                 <option value="WIN_PROB">Sort: Highest Win %</option>
-                <option value="ASK_LOW">Sort: Lowest Ask</option>
+                <option value="ASK_LOW">Sort: Lowest Market Price</option>
                 <option value="TIME">Sort: Tip-Off Time</option>
                 <option value="SPORT">Sort: Sport (A–Z)</option>
                 <option value="SUBCAT">Sort: Stat Type</option>
@@ -292,15 +322,6 @@
                 <input type="checkbox" id="propsShowPassToggle" />
                 <span>Include Pass</span>
               </label>
-              <label class="toggle-inline" title="Show only verified props inside the lock window ready to bet right now">
-                <input type="checkbox" id="propsBetReadyToggle" />
-                <span>🟢 Bet Ready</span>
-              </label>
-              <label class="toggle-inline" title="Show only props you starred locally">
-                <input type="checkbox" id="propsSavedOnlyToggle" />
-                <span>★ Saved</span>
-              </label>
-              <input type="search" id="propsSearch" class="search-input" placeholder="Search player, team, or stat..." autocomplete="off" />
             </div>
           </div>
 
@@ -343,19 +364,25 @@
           </div>
 
           <div class="filter-bar">
-            <div class="sport-pills" id="f100SportPills"></div>
-            <div class="filter-right">
+            <div class="filter-primary-row">
+              <div class="sport-pills" id="f100SportPills"></div>
+              <div class="filter-primary-actions">
+                <div class="seg-ctrl" id="f100MinStreakCtrl" title="Minimum consecutive 100% games">
+                  <button class="seg active" data-minstk="3">3+ Row</button>
+                  <button class="seg" data-minstk="4">4+</button>
+                  <button class="seg" data-minstk="5">5+</button>
+                  <button class="seg" data-minstk="7">7+</button>
+                  <button class="seg" data-minstk="10">10+</button>
+                  <button class="seg" data-minstk="15">15+</button>
+                </div>
+                <input type="search" id="f100Search" class="search-input" placeholder="Search player, team, or line..." autocomplete="off" />
+                <button type="button" class="filter-drawer-btn" id="f100AdvBtn" aria-expanded="false">⚙ More <span class="adv-cnt hidden mono" id="f100AdvCnt">0</span></button>
+              </div>
+            </div>
+            <div class="filter-adv-drawer hidden" id="f100AdvFilters">
               <select id="f100StatSelect" class="sort-select mono" aria-label="Filter 100% Form Stat">
                 <option value="ALL" selected>All Prop Lines</option>
               </select>
-              <div class="seg-ctrl" id="f100MinStreakCtrl" title="Minimum consecutive 100% games">
-                <button class="seg active" data-minstk="3">3+ Row</button>
-                <button class="seg" data-minstk="4">4+</button>
-                <button class="seg" data-minstk="5">5+</button>
-                <button class="seg" data-minstk="7">7+</button>
-                <button class="seg" data-minstk="10">10+</button>
-                <button class="seg" data-minstk="15">15+</button>
-              </div>
               <div class="seg-ctrl" id="f100SideCtrl">
                 <button class="seg active" data-fside="ALL">All</button>
                 <button class="seg" data-fside="over">Overs</button>
@@ -365,7 +392,7 @@
                 <option value="STREAK_DESC" selected>Sort: Longest Streak</option>
                 <option value="EDGE">Sort: Best Model Edge</option>
                 <option value="WIN_PROB">Sort: Highest Model Win %</option>
-                <option value="ASK_LOW">Sort: Lowest Ask</option>
+                <option value="ASK_LOW">Sort: Lowest Market Price</option>
                 <option value="TIME">Sort: Tip-Off Time</option>
                 <option value="SPORT">Sort: Sport (A–Z)</option>
               </select>
@@ -373,7 +400,6 @@
                 <input type="checkbox" id="f100EdgeOnlyToggle" />
                 <span>Model Edge Only</span>
               </label>
-              <input type="search" id="f100Search" class="search-input" placeholder="Search player, team, or line..." autocomplete="off" />
             </div>
           </div>
 
@@ -414,6 +440,7 @@
                 </div>
               </div>
 
+              <div id="visHeroBanner" class="vis-hero-banner"></div>
               <div id="visBetReadyBanner" class="hidden"></div>
               <div class="price-summary-row" id="visPriceNumbers"></div>
 
@@ -454,7 +481,7 @@
                 <button class="ghost-btn" id="mathToggleBtn">Show Math Formula</button>
               </div>
 
-              <div class="sim-svg-wrap" id="visSimChart"></div>
+              <div class="sim-svg-wrap chart-stage" id="visSimChart"></div>
               <div class="sim-legend" id="visSimLegend">
                 <span><i class="swatch sw-hit"></i>Cashes Pick</span>
                 <span><i class="swatch sw-miss"></i>Misses Pick</span>
@@ -488,6 +515,7 @@
                 </label>
               </div>
               <div class="edge-story-box" id="visEdgeStory">Select any pick to see an instant plain-English explanation of what helps or hurts it.</div>
+              <div class="pros-cons-grid" id="visProsCons"></div>
               <div class="tug-header mono">
                 <span class="neg">← HURTS YOUR PICK</span>
                 <span class="muted">NEUTRAL (0)</span>
@@ -988,6 +1016,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.8.1"></script>
+  <script type="module" src="/app.js?v=4.9.0"></script>
 </body>
 </html>

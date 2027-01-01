@@ -39,10 +39,7 @@
 html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--font-sans); font-size: 14px; line-height: 1.5; -webkit-font-smoothing: antialiased; }
 
 body {
-  background-image:
-    radial-gradient(ellipse 900px 480px at 14% -8%, rgba(168, 85, 247, 0.14), transparent 60%),
-    radial-gradient(ellipse 760px 420px at 88% 4%, rgba(56, 189, 248, 0.08), transparent 62%),
-    linear-gradient(180deg, #070911 0%, #090C16 100%);
+  background-image: radial-gradient(circle at 50% -10%, rgba(255, 255, 255, 0.045), transparent 52%), radial-gradient(circle at 100% 0%, rgba(56, 189, 248, 0.03), transparent 45%);
   background-attachment: fixed;
 }
 
@@ -2124,4 +2121,580 @@ input[type="range"]::-moz-range-thumb {
   .bet-ready-main {
     font-size: 12px;
   }
+}
+
+
+/* =======================================================================================
+   V4.9.0 "OBSIDIAN CARBON & CRISP IVORY" COMPLETE VISUAL SYSTEM OVERHAUL
+   - Eliminates purple overload (>90% reduction — Amethyst reserved strictly for Brand & MENTAL tier)
+   - High-contrast architectural dark surfaces, razor-sharp hairlines, & semantic signal colors
+   - Effortless Command Strip + 2-Tier Filter Drawers + Bloomberg/Apple Sports Visuals Studio
+   ======================================================================================= */
+
+:root {
+  --bg: #080A0F;
+  --surface: #0F131C;
+  --surface-2: #151A26;
+  --surface-3: #1B2231;
+  --border: rgba(255, 255, 255, 0.085);
+  --border-hi: rgba(255, 255, 255, 0.18);
+  --text: #F8FAFC;
+  --text-soft: #CBD5E1;
+  --muted: #8B97AD;
+  /* Surgical Amethyst (used sparingly ONLY for Brand & MENTAL tier!) */
+  --amethyst: #A855F7;
+  --amethyst-hi: #E2E8F0;
+  --amethyst-dim: rgba(255, 255, 255, 0.07);
+  --mint: #34D399;
+  --mint-dim: rgba(16, 185, 129, 0.14);
+  --cyan: #38BDF8;
+  --gold: #FBBF24;
+  --gold-dim: rgba(251, 191, 36, 0.14);
+  --rose: #FB7185;
+  --rose-dim: rgba(244, 63, 94, 0.14);
+  --shadow: 0 12px 32px rgba(0, 0, 0, 0.48);
+}
+
+body {
+  background-color: #080A0F;
+  background-image:
+    radial-gradient(ellipse 900px 420px at 50% -6%, rgba(255, 255, 255, 0.04), transparent 70%),
+    radial-gradient(circle at 95% 4%, rgba(56, 189, 248, 0.03), transparent 42%);
+}
+
+/* Crisp Architectural Sidebar & Topbar (Zero Purple Wash) */
+.rail {
+  background: #0B0E15;
+  border-right: 1px solid rgba(255, 255, 255, 0.075);
+}
+.brand-mark {
+  box-shadow: 0 6px 20px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(168, 85, 247, 0.25);
+}
+.rail-btn {
+  color: #94A3B8;
+  border-radius: 11px;
+}
+.rail-btn:hover {
+  background: rgba(255, 255, 255, 0.05);
+  color: #F8FAFC;
+}
+.rail-btn.active {
+  background: #F8FAFC;
+  color: #090B10;
+  box-shadow: 0 4px 16px rgba(255, 255, 255, 0.12);
+}
+.rail-btn.active .rail-count {
+  background: #090B10;
+  color: #F8FAFC;
+  border-color: transparent;
+}
+.rail-card {
+  background: #111520;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.sync-btn {
+  background: #F8FAFC;
+  color: #090B10;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+}
+.sync-btn:hover {
+  background: #FFFFFF;
+  filter: none;
+}
+
+.topbar {
+  background: rgba(8, 10, 15, 0.90);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.075);
+}
+
+/* Global Quick-Jump Command Strip (Instant 1-Tap Access to Key Views!) */
+.quick-cmd-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 26px;
+  background: rgba(13, 17, 26, 0.88);
+  border-bottom: 1px solid rgba(255, 255, 255, 0.065);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.quick-cmd-bar::-webkit-scrollbar { display: none; }
+.qcmd-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.035);
+  color: #CBD5E1;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.14s ease;
+}
+.qcmd-pill:hover {
+  background: rgba(255, 255, 255, 0.09);
+  border-color: rgba(255, 255, 255, 0.22);
+  color: #FFF;
+}
+.qcmd-pill.qcmd-ready {
+  border-color: rgba(52, 211, 153, 0.36);
+  background: rgba(16, 185, 129, 0.12);
+  color: #6EE7B7;
+}
+.qcmd-pill.qcmd-ready.has-ready {
+  border-color: rgba(52, 211, 153, 0.65);
+  background: rgba(16, 185, 129, 0.22);
+  color: #ECFDF5;
+}
+.qcmd-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #34D399;
+  box-shadow: 0 0 8px #34D399;
+}
+
+/* Crisp Neutral Active Pills & Segmented Controls (Zero Purple!) */
+.sp-pill {
+  background: rgba(255, 255, 255, 0.035);
+  border: 1px solid rgba(255, 255, 255, 0.09);
+  color: #CBD5E1;
+}
+.sp-pill:hover {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(255, 255, 255, 0.20);
+  color: #FFF;
+}
+.sp-pill.active {
+  background: #F8FAFC;
+  color: #090B10;
+  border-color: #F8FAFC;
+  box-shadow: 0 3px 12px rgba(255, 255, 255, 0.14);
+}
+.seg-ctrl {
+  background: #0B0E16;
+  border: 1px solid rgba(255, 255, 255, 0.09);
+}
+.seg {
+  color: #94A3B8;
+}
+.seg:hover { color: #FFF; }
+.seg.active {
+  background: #F8FAFC;
+  color: #090B10;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.32);
+}
+.lab-subtab.active, .gen-btn.active {
+  background: #F8FAFC;
+  color: #090B10;
+  border-color: #F8FAFC;
+  box-shadow: 0 3px 12px rgba(255, 255, 255, 0.12);
+}
+
+/* 2-Tier Clean Filter Bar + Collapsible Power Drawer */
+.filter-bar {
+  background: #0F131C;
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.filter-primary-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  width: 100%;
+}
+.filter-primary-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-left: auto;
+}
+.filter-drawer-btn {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 8px 13px;
+  border-radius: 10px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.045);
+  color: #F8FAFC;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 700;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.14s ease;
+}
+.filter-drawer-btn:hover,
+.filter-drawer-btn.open {
+  background: rgba(255, 255, 255, 0.11);
+  border-color: rgba(255, 255, 255, 0.28);
+}
+.adv-cnt {
+  display: inline-grid;
+  place-items: center;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: #34D399;
+  color: #06281E;
+  font-size: 10.5px;
+  font-weight: 800;
+}
+.filter-adv-drawer {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  flex-wrap: wrap;
+  padding-top: 10px;
+  border-top: 1px solid rgba(255, 255, 255, 0.075);
+}
+.quick-pill-toggle {
+  padding: 6px 10px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  background: rgba(255, 255, 255, 0.035);
+}
+.search-input:focus, .sort-select:focus, .fee-select:focus, .vis-select:focus, .kelly-input:focus {
+  border-color: rgba(255, 255, 255, 0.42);
+  box-shadow: 0 0 0 3px rgba(255, 255, 255, 0.08);
+}
+
+/* Architectural Cards — Matte Carbon, Crisp Borders, Surgical Accents Only */
+.sig-card, .vis-card, .kpi-box, .game-card, .results-filter-panel {
+  background: #10141E;
+  background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.025) 0%, rgba(255, 255, 255, 0) 45%);
+  border: 1px solid rgba(255, 255, 255, 0.085);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05), 0 10px 28px rgba(0, 0, 0, 0.42);
+}
+.sig-card:hover {
+  border-color: rgba(255, 255, 255, 0.22);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08), 0 14px 34px rgba(0, 0, 0, 0.52);
+}
+.sig-card.is-mental {
+  animation: none !important;
+  border-color: rgba(168, 85, 247, 0.34);
+  background-image: linear-gradient(180deg, rgba(168, 85, 247, 0.055) 0%, rgba(255, 255, 255, 0) 35%);
+}
+.sig-card.is-abs {
+  border-color: rgba(251, 191, 36, 0.44);
+  background-image: linear-gradient(180deg, rgba(251, 191, 36, 0.065) 0%, rgba(255, 255, 255, 0) 35%);
+}
+.sig-card.is-mental::before {
+  background: linear-gradient(90deg, #9333EA, #C084FC);
+}
+
+/* De-purpled Matchup Bar, Player Hero, Tags & Callouts */
+.t-side.backed {
+  background: rgba(52, 211, 153, 0.10);
+  border-color: rgba(52, 211, 153, 0.34);
+}
+.t-side.backed .t-role { color: #34D399; }
+
+.prop-hero {
+  background: #0B0E16;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.player-avatar-wrap {
+  background: radial-gradient(circle at 50% 25%, rgba(255, 255, 255, 0.11), #111623);
+  border: 1.5px solid rgba(255, 255, 255, 0.18);
+  box-shadow: 0 6px 16px rgba(0, 0, 0, 0.45);
+}
+.player-avatar-fb { color: #E2E8F0; }
+.prop-pos-chip {
+  background: rgba(255, 255, 255, 0.08);
+  color: #E2E8F0;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+}
+.cat-chip.prop {
+  background: rgba(56, 189, 248, 0.12);
+  color: #7DD3FC;
+  border-color: rgba(56, 189, 248, 0.28);
+}
+.tag-amethyst {
+  background: rgba(255, 255, 255, 0.08);
+  color: #E2E8F0;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+}
+.card-cta-hint { color: #94A3B8; }
+.clickable-card:hover .card-cta-hint { color: #F8FAFC; }
+
+.nugget-spotlight {
+  background: #10141E;
+  border: 1px solid rgba(255, 255, 255, 0.10);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.40);
+}
+.nugget-card:hover { border-color: rgba(255, 255, 255, 0.22); }
+.nugget-card.tone-amethyst { border-left: 3px solid #94A3B8; }
+.game-card.has-edge {
+  border-color: rgba(52, 211, 153, 0.34);
+  box-shadow: inset 3px 0 0 #34D399, inset 0 1px 0 rgba(255, 255, 255, 0.05), var(--shadow);
+}
+.matchup-nug-teaser { background: rgba(255, 255, 255, 0.025); }
+
+.form-edge-callout {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.16), rgba(56, 189, 248, 0.10));
+  border: 1px solid rgba(52, 211, 153, 0.40);
+  color: #ECFDF5;
+}
+.streak-banner {
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.16), rgba(255, 255, 255, 0.03));
+  border: 1px solid rgba(52, 211, 153, 0.32);
+}
+
+/* Same-Game Correlation Caution Badge */
+.corr-pill {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  padding: 2px 7px;
+  border-radius: 999px;
+  background: rgba(251, 191, 36, 0.14);
+  color: #FCD34D;
+  border: 1px solid rgba(251, 191, 36, 0.38);
+  white-space: nowrap;
+}
+
+/* Crisp White-on-Obsidian Range Slider (Replaces Purple Thumb) */
+input[type="range"] {
+  background: linear-gradient(90deg, rgba(52, 211, 153, 0.45), rgba(148, 163, 184, 0.25), rgba(244, 63, 94, 0.40));
+}
+input[type="range"]::-webkit-slider-thumb {
+  background: #FFFFFF;
+  border: 2.5px solid #090B10;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.65), 0 0 0 2px rgba(255, 255, 255, 0.28);
+}
+input[type="range"]::-moz-range-thumb {
+  background: #FFFFFF;
+  border: 2.5px solid #090B10;
+  box-shadow: 0 2px 12px rgba(0, 0, 0, 0.65);
+}
+
+/* Clean Mobile Dock Active State (Pure Ivory Contrast) */
+.dock-btn.active {
+  color: #F8FAFC;
+  background: rgba(255, 255, 255, 0.11);
+}
+.vis-back-btn {
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(255, 255, 255, 0.06);
+  color: #F8FAFC;
+}
+.vis-back-btn:hover { background: rgba(255, 255, 255, 0.14); }
+
+/* ========================= COMPLETE VISUALS STUDIO OVERHAUL STYLES ========================= */
+
+.vis-hero-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  flex-wrap: wrap;
+  padding: 14px 16px;
+  border-radius: 14px;
+  background: linear-gradient(135deg, #0B0E16, #141A28);
+  border: 1px solid rgba(255, 255, 255, 0.10);
+}
+.vh-clash {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+}
+.vh-side {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  flex: 1;
+}
+.vh-side.home { justify-content: flex-end; text-align: right; }
+.vh-team-name {
+  font-family: var(--font-display);
+  font-size: 15.5px;
+  font-weight: 800;
+  color: #FFF;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.vh-center-score {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 7px 14px;
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.05);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  flex-shrink: 0;
+}
+.vh-score-big {
+  font-family: var(--font-mono);
+  font-size: 16px;
+  font-weight: 800;
+  color: #FFF;
+  letter-spacing: 0.02em;
+}
+.vh-score-lbl {
+  font-family: var(--font-mono);
+  font-size: 9.5px;
+  color: #94A3B8;
+  letter-spacing: 0.06em;
+}
+
+/* Reimagined Dual-Marker Edge Meter */
+.edge-meter-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #0B0E16;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+.edge-meter-labels {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+  font-family: var(--font-mono);
+  font-size: 11px;
+}
+.edge-meter-track {
+  position: relative;
+  height: 14px;
+  border-radius: 999px;
+  background: #1A2130;
+  overflow: visible;
+}
+.edge-meter-buyzone {
+  position: absolute;
+  top: 0; bottom: 0; left: 0;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(16, 185, 129, 0.25), rgba(52, 211, 153, 0.55));
+}
+.edge-meter-fair {
+  position: absolute;
+  top: -3px; bottom: -3px;
+  width: 3px;
+  border-radius: 2px;
+  background: #F8FAFC;
+  box-shadow: 0 0 8px rgba(255, 255, 255, 0.65);
+  transform: translateX(-50%);
+}
+.edge-meter-ask {
+  position: absolute;
+  top: -4px;
+  width: 14px; height: 22px;
+  border-radius: 6px;
+  background: #38BDF8;
+  border: 2px solid #090B10;
+  box-shadow: 0 0 10px rgba(56, 189, 248, 0.75);
+  transform: translateX(-50%);
+}
+.edge-meter-ask.bad {
+  background: #FB7185;
+  box-shadow: 0 0 10px rgba(251, 113, 133, 0.75);
+}
+
+/* Card 4 Plain-English Pros vs. Watchouts Grid */
+.pros-cons-grid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.pc-box {
+  padding: 11px 13px;
+  border-radius: 12px;
+  background: #0B0E16;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.pc-box.pros { border-left: 3px solid #34D399; }
+.pc-box.cons { border-left: 3px solid #FB7185; }
+.pc-head {
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+}
+.pc-list {
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  font-size: 12.5px;
+  color: #CBD5E1;
+  line-height: 1.42;
+}
+
+/* Card 5 Player Prop Last-10 Horizontal Dashed Target Line */
+.l10-bars-wrap-rel {
+  position: relative;
+}
+.l10-target-line {
+  position: absolute;
+  left: 10px;
+  right: 10px;
+  border-top: 2px dashed #FBBF24;
+  pointer-events: none;
+  z-index: 3;
+}
+.l10-target-tag {
+  position: absolute;
+  right: 4px;
+  top: -18px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+  font-weight: 800;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: rgba(11, 14, 22, 0.92);
+  color: #FBBF24;
+  border: 1px solid rgba(251, 191, 36, 0.45);
+}
+
+@media (max-width: 820px) {
+  .quick-cmd-bar {
+    padding: 8px 12px;
+    gap: 6px;
+  }
+  .qcmd-pill {
+    padding: 6px 10px;
+    font-size: 11.5px;
+  }
+  .filter-primary-actions {
+    margin-left: 0;
+    width: 100%;
+  }
+  .filter-drawer-btn {
+    flex: 1;
+    justify-content: center;
+  }
+  .pros-cons-grid {
+    grid-template-columns: 1fr;
+  }
+  .vh-clash {
+    flex-direction: column;
+    align-items: stretch;
+    gap: 8px;
+  }
+  .vh-side.home { justify-content: flex-start; text-align: left; }
+  .vh-center-score { flex-direction: row; justify-content: space-between; width: 100%; }
 }
