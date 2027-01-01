@@ -15,7 +15,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
   <link href="https://fonts.googleapis.com/css2?family=Bricolage+Grotesque:wght@600;700;800&family=DM+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@500;600;700&display=swap" rel="stylesheet" />
-  <link rel="stylesheet" href="/styles.css?v=4.9.0" />
+  <link rel="stylesheet" href="/styles.css?v=4.9.1" />
 </head>
 <body>
   <div class="app-layout">
@@ -102,7 +102,8 @@
 
     <!-- ==================== MAIN WORKSPACE ==================== -->
     <div class="main-col">
-      <!-- TOP CONTEXT BAR + CLICKABLE TIER GUIDE -->
+      <!-- UNIFIED STICKY CHROME: TOPBAR + QUICK-JUMP COMMAND STRIP -->
+      <div class="sticky-chrome">
       <header class="topbar">
         <div class="topbar-left">
           <h1 class="page-title" id="pageTitle">Today's Board</h1>
@@ -138,6 +139,7 @@
         <button type="button" class="qcmd-pill" data-qjump="form100">🔥 100% Form <strong class="mono" id="qcmdFormCnt">0</strong></button>
         <button type="button" class="qcmd-pill" data-qjump="shocks">⚡ Shocks <strong class="mono" id="qcmdShockCnt">0</strong></button>
         <button type="button" class="qcmd-pill" data-qjump="accuracy">🎯 How Close?</button>
+      </div>
       </div>
 
       <div id="maintBanner" class="maint-banner hidden">
@@ -1016,6 +1018,6 @@
 
   <div class="toast-stack" id="toastStack"></div>
 
-  <script type="module" src="/app.js?v=4.9.0"></script>
+  <script type="module" src="/app.js?v=4.9.1"></script>
 </body>
 </html>

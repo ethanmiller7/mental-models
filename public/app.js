@@ -1,5 +1,5 @@
 /**
- * public/app.js - Mental Models V4.9.0 Client (6-Sport Visuals Studio + Open ROI Results Lab)
+ * public/app.js - Mental Models V4.9.1 Client (6-Sport Visuals Studio + Open ROI Results Lab)
  */
 
 const state = {
@@ -464,16 +464,26 @@ function renderSteamPill(s) {
   return `<span class="steam-pill ${isUp ? "up" : "down"}" title="${esc(openTxt)}">${isUp ? "📈" : "📉"} ${fmtSignedPct(d, 1)} ${isUp ? "STEAM" : "DRIFT"}</span>`;
 }
 
+let _sameGameCacheKey = "";
+let _sameGameCounts = new Map();
+
 function getSameGameActiveCount(gameKey) {
   if (!gameKey || !state.board) return 0;
-  const sigs = getPreGameSlate().signals || [];
-  let cnt = 0;
-  for (const raw of sigs) {
-    if (raw.gameKey !== gameKey) continue;
-    const en = enrichSignal(raw);
-    if (en.lockState === "LOCKED" || Boolean(getBetReadyBannerInfo(en))) cnt++;
+  const key = `${state.board.updatedAtMs || 0}|${state.theta}|${Math.floor(Date.now() / 30000)}`;
+  if (key !== _sameGameCacheKey) {
+    const map = new Map();
+    const sigs = getPreGameSlate().signals || [];
+    for (const raw of sigs) {
+      if (!raw || !raw.gameKey) continue;
+      const en = enrichSignal(raw);
+      if (en.lockState === "LOCKED" || Boolean(getBetReadyBannerInfo(en))) {
+        map.set(raw.gameKey, (map.get(raw.gameKey) || 0) + 1);
+      }
+    }
+    _sameGameCounts = map;
+    _sameGameCacheKey = key;
   }
-  return cnt;
+  return _sameGameCounts.get(gameKey) || 0;
 }
 
 function renderCorrBadge(s) {
@@ -584,6 +594,21 @@ function renderActiveTab() {
   else if (state.tab === "lab") renderLab();
 }
 
+function syncQuickCmdActiveState() {
+  const readyBtn = $("#qcmdBetReadyBtn");
+  const isReadyFilterOn = (state.tab === "board" && state.boardBetReadyOnly) || (state.tab === "props" && state.propsBetReadyOnly);
+  if (readyBtn) readyBtn.classList.toggle("is-filtering", isReadyFilterOn);
+
+  $$("#quickCommandBar [data-qjump]").forEach((btn) => {
+    const dest = btn.dataset.qjump;
+    let isAct = false;
+    if (dest === "accuracy") isAct = state.tab === "lab" && state.labSubtab === "ACCURACY";
+    else if (dest === "props") isAct = state.tab === "props" && !state.propsBetReadyOnly;
+    else isAct = state.tab === dest;
+    btn.classList.toggle("active", isAct);
+  });
+}
+
 function switchTab(tab, restoreScroll = null) {
   const safeTab = (tab === "matchups" || !$(`#view-${tab}`)) ? "form100" : tab;
   state.tab = safeTab;
@@ -595,6 +620,7 @@ function switchTab(tab, restoreScroll = null) {
   });
   $("#mobileShocksBtn")?.classList.toggle("active", safeTab === "shocks");
   $("#mobileForm100Btn")?.classList.toggle("active", safeTab === "form100");
+  syncQuickCmdActiveState();
   $$(".view").forEach((v) => v.classList.toggle("active", v.id === `view-${safeTab}`));
   renderActiveTab();
   if (restoreScroll != null) {
@@ -694,6 +720,7 @@ function renderChrome() {
   if ($("#qcmdShockCnt")) $("#qcmdShockCnt").textContent = String(slate.shocks.length);
   $("#navCountShocks").textContent = String(slate.shocks.length);
   if ($("#mobileShockCount")) $("#mobileShockCount").textContent = String(slate.shocks.length);
+  syncQuickCmdActiveState();
 }
 
 function renderSportPills() {
@@ -1029,10 +1056,24 @@ function renderBoard() {
   }
 
   if (!list.length) {
-    cardsBox.innerHTML = `<div class="empty-card">
-      <strong style="color:var(--text);display:block;margin-bottom:6px;">No edges clear the current Polymarket US fee tier right now</strong>
-      Toggle <strong>Include Pass</strong> above, switch to <strong>By Game</strong> view, or open the <strong>Props</strong> / <strong>100% Form</strong> tabs.
-    </div>`;
+    if (state.boardBetReadyOnly) {
+      cardsBox.innerHTML = `<div class="empty-card">
+        <strong style="color:var(--text);display:block;margin-bottom:6px;">No Game Lines are inside a verified lock window right now</strong>
+        <p style="margin-bottom:10px;">Picks flip <strong>🟢 Bet Ready</strong> inside each sport's pre-start window (T-20m NBA/NHL · T-25m Tennis · T-30m MCBB · T-35m CFB · T-40m NFL).</p>
+        <button type="button" class="ghost-btn" id="clearBoardBetReadyBtn">Show All Live Edges</button>
+      </div>`;
+      $("#clearBoardBetReadyBtn")?.addEventListener("click", () => {
+        state.boardBetReadyOnly = false;
+        if ($("#boardBetReadyToggle")) $("#boardBetReadyToggle").checked = false;
+        syncQuickCmdActiveState();
+        renderBoard();
+      });
+    } else {
+      cardsBox.innerHTML = `<div class="empty-card">
+        <strong style="color:var(--text);display:block;margin-bottom:6px;">No edges clear the current Polymarket US fee tier right now</strong>
+        Toggle <strong>Include Pass</strong> inside <strong>⚙ Filters &amp; Sort</strong>, switch to <strong>By Game</strong> view, or open the <strong>Props</strong> / <strong>100% Form</strong> tabs.
+      </div>`;
+    }
     return;
   }
 
@@ -1186,10 +1227,24 @@ function renderProps() {
 
   const box = $("#propsCards");
   if (!list.length) {
-    box.innerHTML = `<div class="empty-card">
-      <strong style="color:var(--text);display:block;margin-bottom:6px;">No player prop edges match your current filters</strong>
-      Toggle <strong>Include Pass</strong> above to browse every live NBA, NHL, and NFL player profile card on today's slate.
-    </div>`;
+    if (state.propsBetReadyOnly) {
+      box.innerHTML = `<div class="empty-card">
+        <strong style="color:var(--text);display:block;margin-bottom:6px;">No Player Props are inside a verified lock window right now</strong>
+        <p style="margin-bottom:10px;">Props light up <strong>🟢 Bet Ready</strong> automatically inside T-20m (NBA/NHL) and T-40m (NFL).</p>
+        <button type="button" class="ghost-btn" id="clearPropsBetReadyBtn">Show All Prop Edges</button>
+      </div>`;
+      $("#clearPropsBetReadyBtn")?.addEventListener("click", () => {
+        state.propsBetReadyOnly = false;
+        if ($("#propsBetReadyToggle")) $("#propsBetReadyToggle").checked = false;
+        syncQuickCmdActiveState();
+        renderProps();
+      });
+    } else {
+      box.innerHTML = `<div class="empty-card">
+        <strong style="color:var(--text);display:block;margin-bottom:6px;">No player prop edges match your current filters</strong>
+        Toggle <strong>Include Pass</strong> inside <strong>⚙ Filters &amp; Sort</strong> to browse every live NBA, NHL, and NFL player profile card on today's slate.
+      </div>`;
+    }
     return;
   }
 
@@ -1383,6 +1438,9 @@ function renderVisuals() {
     $("#visTitle").textContent = "Awaiting live pre-game data";
     $("#visPriceNumbers").innerHTML = "";
     $("#visSimChart").innerHTML = `<div class="empty-card">No pre-game markets available right now.</div>`;
+    if ($("#visHeroBanner")) $("#visHeroBanner").innerHTML = "";
+    if ($("#visBetReadyBanner")) $("#visBetReadyBanner").classList.add("hidden");
+    if ($("#visProsCons")) $("#visProsCons").innerHTML = "";
     if ($("#visDeepBody")) $("#visDeepBody").innerHTML = "";
     $("#visFactorsList").innerHTML = "";
     return;
@@ -1827,6 +1885,7 @@ function renderBespokePrimaryVisual(sig, mu, prob, activeAsk) {
       tip.style.top = "8px";
     };
     hitRect.addEventListener("mousemove", onMove);
+    hitRect.addEventListener("touchstart", onMove, { passive: true });
     hitRect.addEventListener("touchmove", onMove, { passive: true });
     hitRect.addEventListener("mouseleave", () => {
       tip.classList.add("hidden");
@@ -2287,26 +2346,24 @@ function renderLast10Section(sig) {
         <span class="plain-note">Green bars show games where <strong>${esc(sig.playerName)}</strong> would have cashed <strong>${esc(sig.pickLabel)}</strong> (${pickOver ? `${wholeT}+` : `Under ${wholeT}`} ${esc(stat)}).</span>
         <span class="mono" style="font-size:12.5px;">L${logs.length} Avg: <strong style="color:var(--amethyst-hi)">${avgVal} ${esc(stat)}</strong> · Line: <strong style="color:var(--gold)">${line}</strong></span>
       </div>
-      <div class="l10-bars-wrap-rel">
-        ${stat !== "DD" && stat !== "TD" ? (() => {
-          const linePct = Math.max(8, Math.min(92, Math.round((line / maxV) * 100)));
-          const topPx = Math.round(14 + 20 + (96 * (1 - linePct / 100)));
-          return `<div class="l10-target-line" style="top:${topPx}px"><span class="l10-target-tag">Line ${line}</span></div>`;
-        })() : ""}
       <div class="l10-bars-grid">
-        ${logs.map((x) => {
-          const v = Number(x.v || 0);
-          const pctH = Math.max(8, Math.round((v / maxV) * 100));
-          const isHit = x.hit === 1;
-          const lblVal = (stat === "DD" || stat === "TD") ? (v >= 1 ? "YES" : "NO") : String(v);
-          return `<div class="l10-bar-col" title="${esc(`${x.d} vs ${x.o}: ${v} ${stat} (${isHit ? "HIT" : "MISS"})`)}">
-            <span class="l10-bar-val ${isHit ? "pos" : "muted"}">${esc(lblVal)}</span>
-            <div class="l10-bar-track"><div class="l10-bar-fill ${isHit ? "hit" : "miss"}" style="height:${pctH}%"></div></div>
-            <span class="l10-bar-opp">${esc(x.o || "OPP")}</span>
-            <span class="l10-bar-date">${esc(x.d || "")}</span>
-          </div>`;
-        }).join("")}
-      </div></div>
+        ${(() => {
+          const showCut = stat !== "DD" && stat !== "TD" && isFinite(line) && line > 0;
+          const linePct = showCut ? Math.max(6, Math.min(94, Math.round((line / maxV) * 100))) : 0;
+          return logs.map((x) => {
+            const v = Number(x.v || 0);
+            const pctH = Math.max(8, Math.round((v / maxV) * 100));
+            const isHit = x.hit === 1;
+            const lblVal = (stat === "DD" || stat === "TD") ? (v >= 1 ? "YES" : "NO") : String(v);
+            return `<div class="l10-bar-col" title="${esc(`${x.d} vs ${x.o}: ${v} ${stat} (${isHit ? "HIT" : "MISS"})`)}">
+              <span class="l10-bar-val ${isHit ? "pos" : "muted"}">${esc(lblVal)}</span>
+              <div class="l10-bar-track">${showCut ? `<div class="l10-bar-cut" style="bottom:${linePct}%"></div>` : ""}<div class="l10-bar-fill ${isHit ? "hit" : "miss"}" style="height:${pctH}%"></div></div>
+              <span class="l10-bar-opp">${esc(x.o || "OPP")}</span>
+              <span class="l10-bar-date">${esc(x.d || "")}</span>
+            </div>`;
+          }).join("");
+        })()}
+      </div>
     </div>`;
     return;
   }
@@ -4048,6 +4105,7 @@ function bindEvents() {
   });
   $$("#labSubtabCtrl .lab-subtab").forEach((btn) => btn.addEventListener("click", () => {
     state.labSubtab = btn.dataset.labtab;
+    syncQuickCmdActiveState();
     renderLab();
   }));
   $$("#labDateCtrl .seg").forEach((btn) => btn.addEventListener("click", () => {
@@ -4150,33 +4208,94 @@ function bindEvents() {
     renderShocks();
   });
 
-  // Global Quick-Jump Command Strip
-  $("#qcmdBetReadyBtn")?.addEventListener("click", () => {
-    const preSigs = getPreGameSlate().signals.map(enrichSignal);
-    const hasLineReady = preSigs.some((s) => s.marketCat !== "PROP" && Boolean(getBetReadyBannerInfo(s)));
-    const hasPropReady = preSigs.some((s) => s.marketCat === "PROP" && Boolean(getBetReadyBannerInfo(s)));
-    if (!hasLineReady && hasPropReady) {
-      state.propsBetReadyOnly = true;
-      if ($("#propsBetReadyToggle")) $("#propsBetReadyToggle").checked = true;
-      switchTab("props");
-    } else {
-      state.boardBetReadyOnly = true;
-      state.catFilter = hasLineReady ? "GAME_LINE" : "ALL";
-      if ($("#boardBetReadyToggle")) $("#boardBetReadyToggle").checked = true;
-      $$("#boardCatCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.cat === state.catFilter));
-      switchTab("board");
+  // Global Quick-Jump Command Strip (Bulletproof Event Delegation + Reversible Smart Toggle!)
+  $("#quickCommandBar")?.addEventListener("click", (e) => {
+    const btn = e.target?.closest?.("button");
+    if (!btn) return;
+
+    if (btn.id === "qcmdBetReadyBtn") {
+      const currentlyFiltering = (state.tab === "board" && state.boardBetReadyOnly) || (state.tab === "props" && state.propsBetReadyOnly);
+      if (currentlyFiltering) {
+        state.boardBetReadyOnly = false;
+        state.propsBetReadyOnly = false;
+        if ($("#boardBetReadyToggle")) $("#boardBetReadyToggle").checked = false;
+        if ($("#propsBetReadyToggle")) $("#propsBetReadyToggle").checked = false;
+        syncQuickCmdActiveState();
+        renderActiveTab();
+        toast("Showing all actionable edges", "ok");
+        return;
+      }
+
+      const preSigs = getPreGameSlate().signals.map(enrichSignal);
+      const hasLineReady = preSigs.some((s) => s.marketCat !== "PROP" && Boolean(getBetReadyBannerInfo(s)));
+      const hasPropReady = preSigs.some((s) => s.marketCat === "PROP" && Boolean(getBetReadyBannerInfo(s)));
+
+      if (!hasLineReady && !hasPropReady) {
+        state.boardBetReadyOnly = false;
+        state.propsBetReadyOnly = false;
+        if ($("#boardBetReadyToggle")) $("#boardBetReadyToggle").checked = false;
+        if ($("#propsBetReadyToggle")) $("#propsBetReadyToggle").checked = false;
+        if (state.tab !== "board" && state.tab !== "props") switchTab("board");
+        else { syncQuickCmdActiveState(); renderActiveTab(); }
+        toast("0 picks inside a lock window right now — showing live edges", "ok");
+        return;
+      }
+
+      if (!hasLineReady && hasPropReady) {
+        // Clear blocking Props filters so ready props are GUARANTEED visible!
+        state.propsSportFilter = "ALL";
+        state.propsStatFilter = "ALL";
+        state.propsSideFilter = "ALL";
+        state.propsTierFilter = "ALL";
+        state.propsSavedOnly = false;
+        state.propsSearch = "";
+        state.propsBetReadyOnly = true;
+        state.propsLimit = 0;
+        if ($("#propsSavedOnlyToggle")) $("#propsSavedOnlyToggle").checked = false;
+        if ($("#propsSearch")) $("#propsSearch").value = "";
+        if ($("#propsBetReadyToggle")) $("#propsBetReadyToggle").checked = true;
+        $$("#propsSideCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.pside === "ALL"));
+        $$("#propsMobileTierBar .tg-chip").forEach((x) => x.classList.toggle("active", x.dataset.propsTier === "ALL"));
+        renderSportPills();
+        switchTab("props");
+      } else {
+        // Clear blocking Board filters; show ALL markets if BOTH lines & props are ready!
+        state.sportFilter = "ALL";
+        state.subcatFilter = "ALL";
+        state.sideFilter = "ALL";
+        state.tierFilter = "ALL";
+        state.boardSavedOnly = false;
+        state.search = "";
+        state.boardViewMode = "CARDS";
+        state.catFilter = (hasLineReady && hasPropReady) ? "ALL" : "GAME_LINE";
+        state.boardBetReadyOnly = true;
+        state.boardLimit = 0;
+        if ($("#boardSavedOnlyToggle")) $("#boardSavedOnlyToggle").checked = false;
+        if ($("#boardSearch")) $("#boardSearch").value = "";
+        if ($("#boardBetReadyToggle")) $("#boardBetReadyToggle").checked = true;
+        $$("#boardCatCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.cat === state.catFilter));
+        $$("#boardSideCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.side === "ALL"));
+        $$("#boardViewModeCtrl .seg").forEach((x) => x.classList.toggle("active", x.dataset.bview === "CARDS"));
+        $$("#tierGuideBar .tg-chip, #boardMobileTierBar .tg-chip").forEach((x) => x.classList.toggle("active", x.dataset.tierFilter === "ALL"));
+        renderSportPills();
+        switchTab("board");
+      }
+      return;
     }
-  });
-  $$("[data-qjump]").forEach((btn) => btn.addEventListener("click", () => {
+
     const dest = btn.dataset.qjump;
+    if (!dest) return;
     if (dest === "accuracy") {
       state.labSubtab = "ACCURACY";
       switchTab("lab");
-      renderLab();
     } else {
+      if (dest === "props") {
+        state.propsBetReadyOnly = false;
+        if ($("#propsBetReadyToggle")) $("#propsBetReadyToggle").checked = false;
+      }
       switchTab(dest);
     }
-  }));
+  });
 
   // Collapsible 2-Tier Filter Drawers (Board, Props, 100% Form)
   const wireDrawer = (btnId, drawerId) => {
@@ -4197,11 +4316,13 @@ function bindEvents() {
   $("#boardBetReadyToggle")?.addEventListener("change", (e) => {
     state.boardBetReadyOnly = e.target.checked;
     state.boardLimit = 0;
+    syncQuickCmdActiveState();
     renderBoard();
   });
   $("#propsBetReadyToggle")?.addEventListener("change", (e) => {
     state.propsBetReadyOnly = e.target.checked;
     state.propsLimit = 0;
+    syncQuickCmdActiveState();
     renderProps();
   });
   $("#boardSavedOnlyToggle")?.addEventListener("change", (e) => {
